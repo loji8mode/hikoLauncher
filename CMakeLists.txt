@@ -1,0 +1,97 @@
+cmake_minimum_required(VERSION 3.21)
+project(hikoLauncher VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
+set(CMAKE_AUTOUIC ON)
+
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Svg Sql)
+
+set(HIKO_CORE_SOURCES
+    src/core/Models.h
+    src/core/BackendBoundary.h
+    src/core/MockData.h
+    src/core/MockData.cpp
+    src/core/AppState.h
+    src/core/AppState.cpp
+)
+
+set(HIKO_GUI_SOURCES
+    src/theme/ThemeManager.h
+    src/theme/ThemeManager.cpp
+    src/widgets/IconFactory.h
+    src/widgets/IconFactory.cpp
+    src/widgets/Badge.h
+    src/widgets/Badge.cpp
+    src/widgets/EmptyErrorLoading.h
+    src/widgets/LogViewerWidget.h
+    src/widgets/LogViewerWidget.cpp
+    src/widgets/SettingsSection.h
+    src/widgets/SettingsSection.cpp
+    src/widgets/VersionSelectorWidget.h
+    src/widgets/VersionSelectorWidget.cpp
+    src/widgets/TrayManager.h
+    src/widgets/TrayManager.cpp
+    src/dialogs/SystemDialogs.h
+    src/dialogs/SystemDialogs.cpp
+    src/dialogs/AccountManagerDialog.h
+    src/dialogs/AccountManagerDialog.cpp
+    src/dialogs/CreateInstanceDialog.h
+    src/dialogs/CreateInstanceDialog.cpp
+    src/dialogs/DependencyDialog.h
+    src/dialogs/DependencyDialog.cpp
+    src/dialogs/ContentDetailDialog.h
+    src/dialogs/ContentDetailDialog.cpp
+    src/dialogs/TemplateEditorDialog.h
+    src/dialogs/TemplateEditorDialog.cpp
+    src/dialogs/ServerModAnalysisDialog.h
+    src/dialogs/ServerModAnalysisDialog.cpp
+    src/dialogs/CreateServerWizard.h
+    src/dialogs/CreateServerWizard.cpp
+    src/dialogs/ServerManagerDialog.h
+    src/dialogs/ServerManagerDialog.cpp
+    src/dialogs/InstanceVersionEditorDialog.h
+    src/dialogs/InstanceVersionEditorDialog.cpp
+    src/pages/HomePlayPage.h
+    src/pages/HomePlayPage.cpp
+    src/pages/VersionsPage.h
+    src/pages/VersionsPage.cpp
+    src/pages/InstancesPage.h
+    src/pages/InstancesPage.cpp
+    src/pages/ContentBrowserPage.h
+    src/pages/ContentBrowserPage.cpp
+    src/pages/TemplatesPage.h
+    src/pages/TemplatesPage.cpp
+    src/pages/LocalServersPage.h
+    src/pages/LocalServersPage.cpp
+    src/pages/DownloadsTasksPage.h
+    src/pages/DownloadsTasksPage.cpp
+    src/pages/BackupsPage.h
+    src/pages/BackupsPage.cpp
+    src/pages/SettingsPage.h
+    src/pages/SettingsPage.cpp
+    src/mainwindow/MainWindow.h
+    src/mainwindow/MainWindow.cpp
+    assets/resources.qrc
+)
+
+add_library(hiko_core STATIC ${HIKO_CORE_SOURCES})
+target_link_libraries(hiko_core PUBLIC Qt6::Core Qt6::Sql)
+target_include_directories(hiko_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+
+add_executable(hikoLauncher
+    src/main.cpp
+    ${HIKO_GUI_SOURCES}
+)
+target_link_libraries(hikoLauncher PRIVATE hiko_core Qt6::Widgets Qt6::Gui Qt6::Svg)
+target_compile_options(hikoLauncher PRIVATE -Wall -Wextra)
+
+# Lightweight test target
+enable_testing()
+add_executable(hiko_models_test tests/test_models.cpp)
+target_link_libraries(hiko_models_test PRIVATE hiko_core Qt6::Core)
+add_test(NAME hiko_models_test COMMAND hiko_models_test)

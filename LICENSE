@@ -1,0 +1,22 @@
+hikoLauncher — Native Linux-first Minecraft Launcher
+Copyright (C) 2026 hikoLauncher Contributors
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, version 3 of the License (GPL-3.0-only).
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+Upstream Attribution & Planned Technical Foundation:
+- Future Minecraft backend functionality is planned to build upon and reference
+  Prism Launcher (https://github.com/PrismLauncher/PrismLauncher, GPL-3.0-only)
+  and its upstream MultiMC heritage (Apache-2.0).
+- hikoLauncher does not use Prism Launcher trademarks, logos, or API credentials.
+- Minecraft is a trademark of Mojang Synergies AB. hikoLauncher is an independent
+  project not affiliated with Mojang or Microsoft.

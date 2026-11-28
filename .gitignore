@@ -1,0 +1,11 @@
+build/
+build-*/
+CMakeUserPresets.json
+*.user
+*.autosave
+.cache/
+.vscode/
+.idea/
+archives/*.tar.gz
+*.png
+!assets/**/*.png
