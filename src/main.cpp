@@ -47,10 +47,14 @@ int main(int argc, char* argv[]) {
     QCommandLineOption verifyVanillaOpt("verify-vanilla",
                                         "Run real end-to-end Vanilla Minecraft 1.21.4 install, launch, main-menu, reuse, offline & repair verification.",
                                         "dir");
+    QCommandLineOption verifyFabricOpt("verify-fabric",
+                                       "Run real end-to-end Fabric Minecraft 1.21.1 install, launch, manual mod, warm/offline & repair verification.",
+                                       "dir");
     parser.addOption(dataDirOpt);
     parser.addOption(startupUpdateOpt);
     parser.addOption(tourDirOpt);
     parser.addOption(verifyVanillaOpt);
+    parser.addOption(verifyFabricOpt);
     parser.process(app);
 
     const QString customDataDir = parser.isSet(dataDirOpt) ? parser.value(dataDirOpt) : QString();
@@ -604,6 +608,397 @@ int main(int argc, char* argv[]) {
             // 7. Final Home Installed screenshot (showing Installed badge + real Last Played timestamp + Play button!)
             win.navigateTo(hiko::MainWindow::PageHome);
             snap("05_m22_home_installed_ready.png");
+
+            win.forceCloseWithoutPrompt();
+            app.quit();
+        });
+    } else if (parser.isSet(verifyFabricOpt)) {
+        win.setSuppressModalPopups(true);
+        const QString outDir = parser.value(verifyFabricOpt);
+        QDir().mkpath(outDir);
+
+        QTimer::singleShot(400, [&]() {
+            auto snap = [&](const QString& file, QWidget* target = nullptr) {
+                QApplication::processEvents();
+                QApplication::processEvents();
+                QWidget* w = target ? target : static_cast<QWidget*>(&win);
+                w->grab().save(outDir + "/" + file);
+            };
+            auto findX11WindowByTitle = [](const QString& needle) -> QString {
+                QProcess p;
+                p.start("xwininfo", {"-tree", "-root"});
+                if (!p.waitForFinished(3000)) return {};
+                const QString out = QString::fromUtf8(p.readAllStandardOutput());
+                static const QRegularExpression rx(QStringLiteral("(0x[0-9a-fA-F]+)\\s+\"([^\"]+)\":"));
+                for (const QString& line : out.split('\n')) {
+                    if (!line.contains(needle, Qt::CaseInsensitive)) continue;
+                    const auto m = rx.match(line);
+                    if (m.hasMatch()) return m.captured(1);
+                }
+                return {};
+            };
+
+            win.resize(1366, 768);
+            QApplication::processEvents();
+
+            // Wait for background Java discovery & Mojang manifest
+            if (state.javaService().isScanning() || state.versionService().versions().isEmpty()) {
+                QEventLoop waitLoop;
+                auto checkDone = [&]() {
+                    if (!state.javaService().isScanning() && !state.versionService().versions().isEmpty()) waitLoop.quit();
+                };
+                QObject::connect(&state.javaService(), &hiko::JavaRuntimeService::scanFinished, &waitLoop, [&](int, int) { checkDone(); });
+                QObject::connect(&state.versionService(), &hiko::MinecraftVersionService::versionsChanged, &waitLoop, checkDone);
+                QTimer::singleShot(12000, &waitLoop, &QEventLoop::quit);
+                waitLoop.exec();
+            }
+
+            // 1. Fetch live official Fabric metadata for 1.21.1 AND verify 1.7.10 is honestly unsupported
+            hiko::LoaderVersionQueryResult fabRes;
+            hiko::LoaderVersionQueryResult unsupRes;
+            {
+                QEventLoop metaLoop;
+                bool got1211 = false, got1710 = false;
+                QObject::connect(&state.loaderMetadataService(), &hiko::LoaderMetadataService::versionsUpdated,
+                                 &metaLoop, [&](hiko::LoaderType l, const QString& mc, const hiko::LoaderVersionQueryResult& r) {
+                    if (l != hiko::LoaderType::Fabric) return;
+                    if (r.state == hiko::LoaderQueryState::Loading) return;
+                    if (mc == "1.21.1") { fabRes = r; got1211 = true; }
+                    if (mc == "1.7.10") { unsupRes = r; got1710 = true; }
+                    if (got1211 && got1710) metaLoop.quit();
+                });
+                state.loaderMetadataService().fetchVersionsForMinecraft(hiko::LoaderType::Fabric, "1.21.1", false, true);
+                state.loaderMetadataService().fetchVersionsForMinecraft(hiko::LoaderType::Fabric, "1.7.10", false, true);
+                QTimer::singleShot(15000, &metaLoop, &QEventLoop::quit);
+                metaLoop.exec();
+            }
+            QString chosenFabricVer;
+            for (const auto& v : fabRes.versions) {
+                if (v.stable) { chosenFabricVer = v.version; break; }
+            }
+            if (chosenFabricVer.isEmpty() && !fabRes.versions.isEmpty()) chosenFabricVer = fabRes.versions.first().version;
+            std::cout << "[FABRIC-E2E] Upstream Fabric 1.21.1 versions=" << fabRes.versions.size()
+                      << " chosenStable=" << chosenFabricVer.toStdString()
+                      << " unsupported_1.7.10_state=" << static_cast<int>(unsupRes.state) << "\n" << std::flush;
+            if (chosenFabricVer.isEmpty()) {
+                std::cerr << "[FABRIC-E2E] Failed to retrieve official Fabric versions for 1.21.1\n";
+                win.forceCloseWithoutPrompt();
+                app.exit(2);
+                return;
+            }
+
+            // 2. Local account + Fabric 1.21.1 profile
+            QString accId;
+            for (const auto& acc : state.accounts()) {
+                if (acc.username == "Nelyvant") { accId = acc.id; break; }
+            }
+            if (accId.isEmpty()) accId = state.addLocalAccount("Nelyvant", "#72D6A0");
+            state.setActiveAccount(accId);
+            state.settings().maxConcurrentDownloads = 8;
+            state.notifySettingsChanged();
+
+            QString pid1;
+            for (const auto& t : state.targets()) {
+                if (t.name == "Fabric 1.21.1 Verify" && t.loader == hiko::LoaderType::Fabric) { pid1 = t.id; break; }
+            }
+            if (pid1.isEmpty()) {
+                hiko::GameProfile fp;
+                fp.name = "Fabric 1.21.1 Verify";
+                fp.mcVersion = "1.21.1";
+                fp.origin = hiko::ProfileOrigin::CustomProfile;
+                fp.loader = hiko::LoaderType::Fabric;
+                fp.loaderVersion = chosenFabricVer;
+                fp.iconKey = "fabric";
+                fp.coverKey = "sakura_grove";
+                fp.sourceMetadata = "Fabric Meta Official";
+                pid1 = state.addProfile(fp, true);
+            } else {
+                state.setSelectedTarget(pid1);
+                // Ensure clean no-mods state before ColdNoMods step
+                QDir(state.findTarget(pid1)->gameDir + "/mods").removeRecursively();
+                QDir().mkpath(state.findTarget(pid1)->gameDir + "/mods");
+                state.profileRepository().refreshDiskContent(pid1);
+            }
+            win.navigateTo(hiko::MainWindow::PageHome);
+            QApplication::processEvents();
+
+            // Helper for KohikoDE workspace routing (kohiko.conf routes Minecraft* 1.21.1 to workspace 3)
+            auto getCurrentKohikoWs = []() -> int {
+                QProcess p;
+                p.start("kohikoctl", {"monitors"});
+                if (!p.waitForFinished(2000)) return -1;
+                const QString out = QString::fromUtf8(p.readAllStandardOutput());
+                static const QRegularExpression rx(QStringLiteral("\"workspace\"\\s*:\\s*(\\d+)"));
+                const auto m = rx.match(out);
+                return m.hasMatch() ? m.captured(1).toInt() : -1;
+            };
+            const int origWs = getCurrentKohikoWs();
+            auto switchKohikoWs = [](int ws) {
+                if (ws > 0) QProcess::execute("kohikoctl", {"dispatch", "workspace", QString::number(ws)});
+            };
+
+            const auto eff = state.resolveEffectiveLaunchConfig(*state.findTarget(pid1));
+            std::cout << "[FABRIC-E2E] Profile ready: " << pid1.toStdString()
+                      << " MC=1.21.1 Fabric=" << chosenFabricVer.toStdString()
+                      << " Java=" << eff.javaSelection.executablePath.toStdString()
+                      << " (" << eff.javaSelection.version.toStdString() << ")"
+                      << " origWs=" << origWs << "\n" << std::flush;
+
+            // Helper to run install/launch, wait for gui.png-atlas + splash fade, inspect logs, and close cleanly
+            auto runFabricLaunch = [&](const QString& tag, const QString& menuShot, const QString& logShot,
+                                       bool* sawFabricLoaderOut, bool* sawModOut, double* installSecOut, double* totalSecOut,
+                                       qint64* dlBytesOut, int* totalFilesOut) -> bool {
+                QElapsedTimer timer;
+                timer.start();
+                double instSec = 0.0;
+                qint64 peakDl = 0;
+                int totalFiles = 0;
+                bool ready = false, seenAtlas = false, failed = false;
+                bool sawFabric = false, sawLithium = false;
+                QString failReason;
+
+                QEventLoop loop;
+                QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::progressChanged,
+                                 &loop, [&](const hiko::LaunchProgressInfo& info) {
+                    if (info.downloadedBytes > peakDl) peakDl = info.downloadedBytes;
+                    if (info.totalFiles > totalFiles) totalFiles = info.totalFiles;
+                    if (info.phase == hiko::LaunchWorkflowPhase::Launching && instSec == 0.0) {
+                        instSec = timer.elapsed() / 1000.0;
+                        // Switch to workspace 3 where KohikoDE routes Minecraft* 1.21.1 so GLFW maps immediately
+                        switchKohikoWs(3);
+                    }
+                });
+                QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::gameLogAdded,
+                                 &loop, [&](const QString&, const hiko::LogEntry& entry) {
+                    if (entry.message.contains("fabricloader", Qt::CaseInsensitive) ||
+                        entry.message.contains("Loading Minecraft 1.21.1 with Fabric Loader", Qt::CaseInsensitive)) {
+                        sawFabric = true;
+                    }
+                    if (entry.message.contains("lithium", Qt::CaseInsensitive)) {
+                        sawLithium = true;
+                    }
+                    if (entry.message.contains("gui.png-atlas", Qt::CaseInsensitive)) {
+                        seenAtlas = true;
+                    }
+                });
+                QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::gameReadyConfirmed,
+                                 &loop, [&](const QString&) { ready = true; loop.quit(); });
+                QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::operationFailed,
+                                 &loop, [&](const QString&, const QString& t, const QString& m) {
+                    failed = true; failReason = t + ": " + m; loop.quit();
+                });
+                QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::gameExited,
+                                 &loop, [&](const QString&, const hiko::CrashDiagnosticReport& rep) {
+                    if (!ready) { failed = true; failReason = rep.category + ": " + rep.summary; loop.quit(); }
+                });
+                QTimer::singleShot(300000, &loop, &QEventLoop::quit);
+
+                QString startErr;
+                if (!state.startInstallAndPlay(pid1, &startErr)) {
+                    std::cerr << "[FABRIC-E2E] " << tag.toStdString() << " start failed: " << startErr.toStdString() << "\n";
+                    return false;
+                }
+                loop.exec();
+                if (!ready || failed) {
+                    switchKohikoWs(origWs);
+                    std::cerr << "[FABRIC-E2E] " << tag.toStdString() << " failed: " << failReason.toStdString() << "\n";
+                    return false;
+                }
+                const double totSec = timer.elapsed() / 1000.0;
+
+                if (!seenAtlas) {
+                    QEventLoop aw;
+                    QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::gameLogAdded,
+                                     &aw, [&](const QString&, const hiko::LogEntry& entry) {
+                        if (entry.message.contains("fabricloader", Qt::CaseInsensitive)) sawFabric = true;
+                        if (entry.message.contains("lithium", Qt::CaseInsensitive)) sawLithium = true;
+                        if (entry.message.contains("gui.png-atlas", Qt::CaseInsensitive)) { seenAtlas = true; aw.quit(); }
+                    });
+                    QTimer::singleShot(12000, &aw, &QEventLoop::quit);
+                    aw.exec();
+                }
+                {
+                    QEventLoop fw;
+                    QTimer::singleShot(4500, &fw, &QEventLoop::quit);
+                    fw.exec();
+                }
+
+                // Also scan full profile logs to be 100% certain
+                for (const auto& le : state.launcherService().gameLogsForProfile(pid1)) {
+                    if (le.message.contains("fabricloader", Qt::CaseInsensitive) ||
+                        le.message.contains("Fabric Loader", Qt::CaseInsensitive)) sawFabric = true;
+                    if (le.message.contains("lithium", Qt::CaseInsensitive)) sawLithium = true;
+                }
+
+                if (!menuShot.isEmpty()) {
+                    const QString mcWinId = findX11WindowByTitle("Minecraft");
+                    std::cout << "[FABRIC-E2E] " << tag.toStdString() << " X11 win=" << mcWinId.toStdString()
+                              << " seenAtlas=" << (seenAtlas ? "true" : "false") << "\n" << std::flush;
+                    if (!mcWinId.isEmpty()) {
+                        QProcess::execute("wmctrl", {"-i", "-a", mcWinId});
+                        QEventLoop settle;
+                        QTimer::singleShot(1000, &settle, &QEventLoop::quit);
+                        settle.exec();
+                        // scrot captures full unoccluded OpenGL framebuffer on workspace 3
+                        QProcess::execute("scrot", {"-o", outDir + "/" + menuShot});
+                    }
+                }
+                // Restore user's original KohikoDE workspace before capturing Qt dialogs & closing
+                switchKohikoWs(origWs);
+                if (!logShot.isEmpty()) {
+                    hiko::InstanceVersionEditorDialog ed(&state, pid1, 10, &win);
+                    ed.show();
+                    snap(logShot, &ed);
+                    ed.close();
+                }
+
+                // Close game cleanly
+                if (state.launcherService().isRunningGame()) {
+                    QEventLoop ex;
+                    bool exited = false;
+                    QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::gameExited,
+                                     &ex, [&](const QString&, const hiko::CrashDiagnosticReport&) { exited = true; ex.quit(); });
+                    const QString mcWinId = findX11WindowByTitle("Minecraft");
+                    if (!mcWinId.isEmpty()) QProcess::execute("wmctrl", {"-i", "-c", mcWinId});
+                    else state.launcherService().stopRunningGame(false);
+                    QTimer::singleShot(10000, &ex, &QEventLoop::quit);
+                    ex.exec();
+                    if (!exited && state.launcherService().isRunningGame()) {
+                        state.launcherService().stopRunningGame(false);
+                        QEventLoop ex2;
+                        QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::gameExited,
+                                         &ex2, [&](const QString&, const hiko::CrashDiagnosticReport&) { ex2.quit(); });
+                        QTimer::singleShot(6000, &ex2, &QEventLoop::quit);
+                        ex2.exec();
+                    }
+                }
+
+                if (sawFabricLoaderOut) *sawFabricLoaderOut = sawFabric;
+                if (sawModOut) *sawModOut = sawLithium;
+                if (installSecOut) *installSecOut = instSec;
+                if (totalSecOut) *totalSecOut = totSec;
+                if (dlBytesOut) *dlBytesOut = peakDl;
+                if (totalFilesOut) *totalFilesOut = totalFiles;
+                std::cout << "[FABRIC-E2E] " << tag.toStdString()
+                          << " OK! installSec=" << instSec << " totalSec=" << totSec
+                          << " dlBytes=" << peakDl << " files=" << totalFiles
+                          << " sawFabric=" << (sawFabric ? "true" : "false")
+                          << " sawLithium=" << (sawLithium ? "true" : "false") << "\n" << std::flush;
+                return true;
+            };
+
+            // 3. Cold Install & First Launch (NO MODS)
+            bool sawFab1 = false, sawMod1 = false;
+            double coldInst = 0, coldTot = 0;
+            qint64 coldBytes = 0;
+            int coldFiles = 0;
+            if (!runFabricLaunch("ColdNoMods", "01_m23a_fabric_main_menu.png", "02_m23a_fabric_logs_nomods.png",
+                                 &sawFab1, &sawMod1, &coldInst, &coldTot, &coldBytes, &coldFiles)) {
+                win.forceCloseWithoutPrompt();
+                app.exit(3);
+                return;
+            }
+
+            // 4. Manually install official Lithium mod JAR into profile's mods/ folder
+            const QString modsDir = state.findTarget(pid1)->gameDir + "/mods";
+            QDir().mkpath(modsDir);
+            const QString modJarPath = modsDir + "/lithium-fabric-0.15.4+mc1.21.1.jar";
+            const int curlRc = QProcess::execute("curl", {
+                "-fsSL", "--max-time", "30", "-o", modJarPath,
+                "https://cdn.modrinth.com/data/gvQqBUqZ/versions/N08Z8wog/lithium-fabric-0.15.4%2Bmc1.21.1.jar"
+            });
+            state.profileRepository().refreshDiskContent(pid1);
+            const int detectedMods = state.findTarget(pid1)->mods.size();
+            std::cout << "[FABRIC-E2E] Manual Mod Install: curlRc=" << curlRc
+                      << " jarExists=" << (QFileInfo::exists(modJarPath) ? "true" : "false")
+                      << " detectedModsInProfile=" << detectedMods << "\n" << std::flush;
+
+            {
+                hiko::InstanceVersionEditorDialog ed(&state, pid1, 1, &win);
+                ed.show();
+                snap("03_m23a_fabric_profile_mods.png", &ed);
+                ed.close();
+            }
+
+            // 5. Warm Launch WITH Lithium mod manually installed
+            bool sawFab2 = false, sawMod2 = false;
+            double warmInst = 0, warmTot = 0;
+            qint64 warmBytes = 0;
+            int warmFiles = 0;
+            if (!runFabricLaunch("WarmWithLithium", "", "04_m23a_fabric_with_lithium_logs.png",
+                                 &sawFab2, &sawMod2, &warmInst, &warmTot, &warmBytes, &warmFiles)) {
+                win.forceCloseWithoutPrompt();
+                app.exit(4);
+                return;
+            }
+
+            // 6. Offline Relaunch WITH Lithium mod
+            state.setOfflineMode(true);
+            bool sawFabOff = false, sawModOff = false;
+            double offInst = 0, offTot = 0;
+            qint64 offBytes = 0;
+            int offFiles = 0;
+            if (!runFabricLaunch("OfflineWithLithium", "", "",
+                                 &sawFabOff, &sawModOff, &offInst, &offTot, &offBytes, &offFiles)) {
+                win.forceCloseWithoutPrompt();
+                app.exit(5);
+                return;
+            }
+            state.setOfflineMode(false);
+
+            // 7. Shared Cache Reuse (2nd Fabric 1.21.1 profile)
+            hiko::GameProfile fp2;
+            fp2.name = "Fabric 1.21.1 Second";
+            fp2.mcVersion = "1.21.1";
+            fp2.origin = hiko::ProfileOrigin::CustomProfile;
+            fp2.loader = hiko::LoaderType::Fabric;
+            fp2.loaderVersion = chosenFabricVer;
+            const QString pid2 = state.addProfile(fp2, false);
+            {
+                QEventLoop rl;
+                bool ok = false; QString sum;
+                QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::repairFinished,
+                                 &rl, [&](const QString&, bool o, const QString& s) { ok = o; sum = s; rl.quit(); });
+                QTimer::singleShot(30000, &rl, &QEventLoop::quit);
+                state.startVerifyOrRepair(pid2);
+                rl.exec();
+                std::cout << "[FABRIC-E2E] Shared Reuse Profile 2: ok=" << (ok ? "true" : "false")
+                          << " summary=" << sum.toStdString() << "\n" << std::flush;
+            }
+
+            // 8. Targeted Repair: corrupt fabric-loader JAR, verify 1 file repaired & world + mod JAR intact!
+            const QString worldFile = state.findTarget(pid1)->gameDir + "/saves/FabricTestWorld/level.dat";
+            QDir().mkpath(QFileInfo(worldFile).absolutePath());
+            {
+                QFile wf(worldFile);
+                if (wf.open(QIODevice::WriteOnly)) { wf.write("fabric-world-safe"); wf.close(); }
+            }
+            const QString fabLoaderJar = state.dataPaths().sharedLibrariesDir() + "/" +
+                                         hiko::MinecraftMetadata::mavenNameToRelativePath("net.fabricmc:fabric-loader:" + chosenFabricVer);
+            {
+                QFile fj(fabLoaderJar);
+                if (fj.open(QIODevice::WriteOnly | QIODevice::Truncate)) { fj.write("BAD-NOT-ZIP"); fj.close(); }
+            }
+            {
+                QEventLoop rl;
+                bool ok = false; QString sum;
+                QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::repairFinished,
+                                 &rl, [&](const QString&, bool o, const QString& s) { ok = o; sum = s; rl.quit(); });
+                QTimer::singleShot(30000, &rl, &QEventLoop::quit);
+                state.startVerifyOrRepair(pid1);
+                rl.exec();
+                QFile checkWf(worldFile);
+                const bool worldOk = checkWf.exists() && checkWf.open(QIODevice::ReadOnly) && checkWf.readAll() == "fabric-world-safe";
+                const bool modOk = QFileInfo::exists(modJarPath) && QFileInfo(modJarPath).size() > 10000;
+                std::cout << "[FABRIC-E2E] Targeted Repair: ok=" << (ok ? "true" : "false")
+                          << " worldIntact=" << (worldOk ? "true" : "false")
+                          << " modIntact=" << (modOk ? "true" : "false")
+                          << " summary=" << sum.toStdString() << "\n" << std::flush;
+            }
+
+            // 9. Capture Home showing Installed Fabric profile with 1 local mod
+            win.navigateTo(hiko::MainWindow::PageHome);
+            snap("05_m23a_fabric_home_installed.png");
 
             win.forceCloseWithoutPrompt();
             app.quit();

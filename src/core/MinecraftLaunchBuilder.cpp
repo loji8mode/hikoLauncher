@@ -127,7 +127,7 @@ BuiltLaunchCommand MinecraftLaunchBuilder::buildCommand(const LaunchBuildInput& 
         }
     }
     const QString cleanClientJar = QDir::cleanPath(input.clientJarPath);
-    if (!cleanClientJar.isEmpty() && !seenCp.contains(cleanClientJar)) {
+    if (!meta.skipVanillaClientJarOnClasspath && !cleanClientJar.isEmpty() && !seenCp.contains(cleanClientJar)) {
         cpEntries.push_back(cleanClientJar);
     }
 
@@ -138,7 +138,7 @@ BuiltLaunchCommand MinecraftLaunchBuilder::buildCommand(const LaunchBuildInput& 
     QMap<QString, QString> vars;
     vars.insert("natives_directory", input.nativesDirectory);
     vars.insert("launcher_name", "hikoLauncher");
-    vars.insert("launcher_version", "0.2.2");
+    vars.insert("launcher_version", "0.2.3");
     vars.insert("classpath", classpathStr);
     vars.insert("classpath_separator", ":");
     vars.insert("library_directory", input.librariesDirectory);

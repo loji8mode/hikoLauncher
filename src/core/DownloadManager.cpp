@@ -45,6 +45,14 @@ bool DownloadManager::isFileValidOnDisk(const QString& filePath,
         if (actual.isEmpty() || actual.compare(expectedSha1.trimmed(), Qt::CaseInsensitive) != 0) {
             return false;
         }
+    } else if (expectedSize < 0) {
+        if (fi.size() <= 0) return false;
+        if (filePath.endsWith(".jar", Qt::CaseInsensitive) || filePath.endsWith(".zip", Qt::CaseInsensitive)) {
+            QFile f(filePath);
+            if (!f.open(QIODevice::ReadOnly)) return false;
+            const QByteArray magic = f.read(2);
+            if (magic.size() != 2 || magic[0] != 'P' || magic[1] != 'K') return false;
+        }
     }
     return true;
 }

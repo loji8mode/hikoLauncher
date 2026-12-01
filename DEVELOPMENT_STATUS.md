@@ -1,8 +1,22 @@
 # hikoLauncher — Development Status (`DEVELOPMENT_STATUS.md`)
 
 **Date:** 2026-12-01  
-**Current Milestone:** Milestone 2.2 — Real Vanilla Minecraft Installation and Launching (`v0.2.2`)  
-**Status:** Complete, Automated-Tested (23 Suites), Live End-to-End Verified (Real Vanilla Minecraft 1.21.4 Main Menu Confirmed), & Visually Inspected — Awaiting User Review & Approval
+**Current Milestone:** Milestone 2.3A — Fabric Support (in progress toward `v0.2.3`)  
+**Status:** Milestone 2.3A (Fabric) Complete, Automated-Tested (26 Suites), Live End-to-End Verified (`Fabric 0.20.1` + `Minecraft 1.21.1` + `Lithium 0.15.4+mc1.21.1`), & Checkpointed (`milestone-2.3a-fabric`). Proceeding to Milestone 2.3B (Forge) & 2.3C (NeoForge).
+
+## Milestone 2.3A — Fabric Live Verification Summary (`1.21.1` + `Fabric 0.20.1`)
+
+- **Upstream Metadata:** Official Fabric Meta (`https://meta.fabricmc.net/v2/versions/loader/1.21.1` — 255 versions returned, selected latest stable `0.20.1`; `profile/json` cached atomically in `shared/loaders/fabric/profiles/1.21.1__0.20.1.json`).
+- **Java Runtime Used:** `/usr/lib/jvm/java-21-openjdk/bin/java` (`21.0.13.1`, auto-selected).
+- **Cold Download (`1.21.1` + `Fabric 0.20.1`):** `3,956` files (~`889 MB` total: `799 MB` assets, `64 MB` libraries incl. `fabric-loader-0.20.1.jar` `1.9 MB`, `sponge-mixin` `1.5 MB`, `ASM 9.10.1` replacing Vanilla `ASM 9.6`, `intermediary`, plus `26 MB` client JAR) in ~`100s`.
+- **No-Mods Launch:** Confirmed `Loading Minecraft 1.21.1 with Fabric Loader 0.20.1` (`4 mods`), reached live rendered screen (`01_m23a_fabric_main_menu.png`) in `14.7s` warm (`0.8s` verify + `13.9s` startup).
+- **Manual Mod Verification (`Lithium 0.15.4+mc1.21.1`):** Manually dropped official `lithium-fabric-0.15.4+mc1.21.1.jar` (`778.8 KB`, zero deps, Modrinth CDN) into `<gameDir>/mods/`; Profile Editor detected `1 mod` (`03_m23a_fabric_profile_mods.png`), and relaunch logs confirmed `Loading 5 mods: - fabricloader 0.20.1, - lithium 0.15.4+mc1.21.1` (`15.8s` warm).
+- **Offline Relaunch:** `Offline Mode = true` relaunched Fabric `1.21.1` + Lithium cleanly in `16.6s` (`sawFabric=true sawLithium=true`).
+- **Shared Cache Reuse (2nd Fabric `1.21.1` Profile):** `0 B` downloaded, `3,956` files reused in `0.7s`.
+- **Targeted Repair:** Corrupted `fabric-loader-0.20.1.jar` repaired (`1` file / `1.9 MB` re-downloaded, `3,955` reused in `1.3s`) while keeping disposable world AND Lithium mod JAR 100% intact.
+- **Automated Tests:** `26/26` suites passed (`ctest` `0.83s`, 0 warnings).
+
+## Previous Verified Baseline (Milestone 2.2 — Vanilla `1.21.4`)
 
 ## Verified Build & Automated Test Results
 

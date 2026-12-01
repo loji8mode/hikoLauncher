@@ -100,6 +100,20 @@ QString MinecraftMetadata::mavenNameToRelativePath(const QString& mavenName) {
     return DataPaths::isSafeRelativePath(rel) ? rel : QString();
 }
 
+QString MinecraftMetadata::mavenCoordinateKey(const QString& mavenName) {
+    // Strip @ext and version -> group:artifact[:classifier] for deduplication & replacement
+    QString spec = mavenName.trimmed();
+    const int atIdx = spec.indexOf('@');
+    if (atIdx > 0) spec = spec.left(atIdx);
+    const QStringList parts = spec.split(':');
+    if (parts.size() < 3) return spec.toLower();
+    QString key = parts[0] + ":" + parts[1];
+    if (parts.size() >= 4 && !parts[3].isEmpty()) {
+        key += ":" + parts[3];
+    }
+    return key.toLower();
+}
+
 static QVector<MetadataRule> parseRulesArray(const QJsonArray& arr) {
     QVector<MetadataRule> out;
     out.reserve(arr.size());
@@ -178,6 +192,7 @@ bool MinecraftMetadata::parseVersionPackageJson(const QByteArray& rawJson,
     const QJsonObject root = doc.object();
     VersionPackageMetadata meta;
     meta.id = root.value("id").toString().trimmed();
+    meta.baseVersionId = meta.id;
     meta.type = root.value("type").toString("release").trimmed();
     meta.mainClass = root.value("mainClass").toString().trimmed();
     meta.assetsId = root.value("assets").toString().trimmed();
@@ -327,6 +342,219 @@ bool MinecraftMetadata::parseVersionPackageJson(const QByteArray& rawJson,
     }
 
     if (out) *out = meta;
+    return true;
+}
+
+bool MinecraftMetadata::parseLoaderOverlayJson(const QByteArray& rawJson,
+                                               LoaderType loader,
+                                               LoaderOverlayMetadata* out,
+                                               QString* errorOut,
+                                               const PlatformRuleContext& ctx) {
+    QJsonParseError pe;
+    const QJsonDocument doc = QJsonDocument::fromJson(rawJson, &pe);
+    if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
+        if (errorOut) *errorOut = "Invalid loader metadata JSON: " + pe.errorString();
+        return false;
+    }
+
+    const QJsonObject root = doc.object();
+    LoaderOverlayMetadata ov;
+    ov.loader = loader;
+    ov.id = root.value("id").toString().trimmed();
+    ov.inheritsFrom = root.value("inheritsFrom").toString().trimmed();
+    ov.mainClass = root.value("mainClass").toString().trimmed();
+
+    if (ov.id.isEmpty() || !DataPaths::isValidVersionId(ov.id)) {
+        if (errorOut) *errorOut = "Loader metadata contains missing or unsafe 'id'.";
+        return false;
+    }
+    if (!ov.inheritsFrom.isEmpty() && !DataPaths::isValidVersionId(ov.inheritsFrom)) {
+        if (errorOut) *errorOut = "Loader metadata contains unsafe 'inheritsFrom'.";
+        return false;
+    }
+    if (ov.mainClass.isEmpty()) {
+        if (errorOut) *errorOut = "Loader metadata is missing required 'mainClass'.";
+        return false;
+    }
+
+    const QString defaultRepo = (loader == LoaderType::Fabric)
+                                    ? QString("https://maven.fabricmc.net/")
+                                    : (loader == LoaderType::NeoForge
+                                           ? QString("https://maven.neoforged.net/releases/")
+                                           : QString("https://maven.minecraftforge.net/"));
+
+    const QJsonArray libsArr = root.value("libraries").toArray();
+    ov.libraries.reserve(libsArr.size());
+    for (const auto& lv : libsArr) {
+        if (!lv.isObject()) continue;
+        const QJsonObject lObj = lv.toObject();
+        LibrarySpec lib;
+        lib.name = lObj.value("name").toString().trimmed();
+        if (lib.name.isEmpty()) continue;
+
+        if (lObj.contains("rules") && lObj.value("rules").isArray()) {
+            lib.rules = parseRulesArray(lObj.value("rules").toArray());
+        }
+
+        const QJsonObject lDl = lObj.value("downloads").toObject();
+        if (lDl.contains("artifact") && lDl.value("artifact").isObject()) {
+            const QJsonObject aObj = lDl.value("artifact").toObject();
+            const QString relPath = aObj.value("path").toString().trimmed();
+            const QString url = aObj.value("url").toString().trimmed();
+            if (!DataPaths::isSafeRelativePath(relPath)) {
+                if (errorOut) *errorOut = "Blocked unsafe library path in loader metadata: " + relPath;
+                return false;
+            }
+            lib.artifact.path = relPath;
+            lib.artifact.sha1 = aObj.value("sha1").toString().trimmed().toLower();
+            lib.artifact.size = static_cast<qint64>(aObj.value("size").toDouble(0));
+            if (url.isEmpty()) {
+                // Forge/NeoForge processor-generated local artifact (stored in shared/libraries/<path>)
+                lib.artifact.isLocalGenerated = true;
+            } else if (url.startsWith("https://")) {
+                lib.artifact.url = url;
+            } else {
+                if (errorOut) *errorOut = "Blocked non-HTTPS library URL in loader metadata: " + url;
+                return false;
+            }
+        } else if (!lDl.contains("classifiers")) {
+            // Fabric flat library format: { name, url, sha1?, size? }
+            const QString relPath = mavenNameToRelativePath(lib.name);
+            if (relPath.isEmpty()) {
+                if (errorOut) *errorOut = "Invalid Maven coordinate in loader metadata: " + lib.name;
+                return false;
+            }
+            const QString baseUrl = lObj.value("url").toString(defaultRepo).trimmed();
+            if (!baseUrl.startsWith("https://")) {
+                if (errorOut) *errorOut = "Blocked non-HTTPS repository URL in loader metadata: " + baseUrl;
+                return false;
+            }
+            lib.artifact.path = relPath;
+            lib.artifact.url = baseUrl.endsWith('/') ? (baseUrl + relPath) : (baseUrl + "/" + relPath);
+            lib.artifact.sha1 = lObj.value("sha1").toString().trimmed().toLower();
+            lib.artifact.size = static_cast<qint64>(lObj.value("size").toDouble(0));
+        }
+
+        const QJsonObject nativesMap = lObj.value("natives").toObject();
+        if (nativesMap.contains(ctx.osName)) {
+            const QString classKey = resolveNativeClassifierTemplate(nativesMap.value(ctx.osName).toString().trimmed(), ctx);
+            const QJsonObject classifiers = lDl.value("classifiers").toObject();
+            if (!classKey.isEmpty() && classifiers.contains(classKey) && classifiers.value(classKey).isObject()) {
+                const QJsonObject nObj = classifiers.value(classKey).toObject();
+                const QString nPath = nObj.value("path").toString().trimmed();
+                const QString nUrl = nObj.value("url").toString().trimmed();
+                if (DataPaths::isSafeRelativePath(nPath) && nUrl.startsWith("https://")) {
+                    lib.hasNativeClassifier = true;
+                    lib.nativeClassifierKey = classKey;
+                    lib.nativeArtifact.path = nPath;
+                    lib.nativeArtifact.url = nUrl;
+                    lib.nativeArtifact.sha1 = nObj.value("sha1").toString().trimmed().toLower();
+                    lib.nativeArtifact.size = static_cast<qint64>(nObj.value("size").toDouble(0));
+                }
+            }
+        }
+
+        ov.libraries.push_back(lib);
+    }
+
+    if (root.contains("arguments") && root.value("arguments").isObject()) {
+        ov.usesModernArguments = true;
+        const QJsonObject argsObj = root.value("arguments").toObject();
+        ov.jvmArguments = parseArgumentsArray(argsObj.value("jvm").toArray());
+        ov.gameArguments = parseArgumentsArray(argsObj.value("game").toArray());
+    } else if (root.contains("minecraftArguments") && root.value("minecraftArguments").isString()) {
+        ov.usesModernArguments = false;
+        ov.legacyMinecraftArguments = root.value("minecraftArguments").toString().trimmed();
+    }
+
+    // Modern Forge / NeoForge BootstrapLauncher provides its own patched client JAR on module/classpath
+    if ((loader == LoaderType::Forge || loader == LoaderType::NeoForge) &&
+        (ov.mainClass.contains("bootstraplauncher", Qt::CaseInsensitive) ||
+         ov.mainClass.contains("cpw.mods.bootstraplauncher", Qt::CaseInsensitive))) {
+        ov.skipVanillaClientJarOnClasspath = true;
+    }
+
+    if (out) *out = ov;
+    return true;
+}
+
+bool MinecraftMetadata::mergeLoaderOverlay(const VersionPackageMetadata& baseMc,
+                                           const LoaderOverlayMetadata& overlay,
+                                           VersionPackageMetadata* mergedOut,
+                                           QString* errorOut) {
+    if (!overlay.inheritsFrom.isEmpty() && overlay.inheritsFrom != baseMc.id) {
+        if (errorOut) {
+            *errorOut = QString("Loader metadata targets Minecraft %1, which does not match profile version %2.")
+                            .arg(overlay.inheritsFrom, baseMc.id);
+        }
+        return false;
+    }
+
+    VersionPackageMetadata merged = baseMc;
+    if (merged.baseVersionId.isEmpty()) merged.baseVersionId = baseMc.id;
+    if (!overlay.id.isEmpty()) merged.id = overlay.id;
+    if (!overlay.mainClass.isEmpty()) merged.mainClass = overlay.mainClass;
+    merged.mergedLoader = overlay.loader;
+    merged.mergedLoaderVersion = overlay.loaderVersion;
+    if (overlay.skipVanillaClientJarOnClasspath) {
+        merged.skipVanillaClientJarOnClasspath = true;
+    }
+
+    // 1. Merge libraries using Prism-style group:artifact[:classifier] deduplication & replacement:
+    //    overlay library replaces any base library with the same coordinate key in-place so conflicting
+    //    versions (e.g., ASM 9.6 vs ASM 9.10.1) never coexist on the classpath.
+    QHash<QString, int> keyToIndex;
+    QVector<LibrarySpec> mergedLibs;
+    mergedLibs.reserve(baseMc.libraries.size() + overlay.libraries.size());
+    for (const auto& bl : baseMc.libraries) {
+        const QString key = mavenCoordinateKey(bl.name);
+        if (!key.isEmpty() && keyToIndex.contains(key)) {
+            mergedLibs[keyToIndex.value(key)] = bl;
+        } else {
+            if (!key.isEmpty()) keyToIndex.insert(key, mergedLibs.size());
+            mergedLibs.push_back(bl);
+        }
+    }
+    for (const auto& ol : overlay.libraries) {
+        const QString key = mavenCoordinateKey(ol.name);
+        if (!key.isEmpty() && keyToIndex.contains(key)) {
+            mergedLibs[keyToIndex.value(key)] = ol;
+        } else {
+            if (!key.isEmpty()) keyToIndex.insert(key, mergedLibs.size());
+            mergedLibs.push_back(ol);
+        }
+    }
+    merged.libraries = mergedLibs;
+
+    // 2. Merge JVM & Game arguments cleanly
+    if (overlay.usesModernArguments) {
+        for (const auto& ja : overlay.jvmArguments) {
+            merged.jvmArguments.push_back(ja);
+        }
+        for (const auto& ga : overlay.gameArguments) {
+            merged.gameArguments.push_back(ga);
+        }
+    } else if (!overlay.legacyMinecraftArguments.isEmpty()) {
+        merged.usesModernArguments = false;
+        merged.legacyMinecraftArguments = overlay.legacyMinecraftArguments;
+    }
+
+    // 3. Respect loader minimum Java requirement when stricter than base
+    if (overlay.minJavaMajor > 0 && overlay.minJavaMajor > merged.javaRequirement.minMajor) {
+        merged.javaRequirement.minMajor = overlay.minJavaMajor;
+        if (merged.javaRequirement.recommendedMajor < overlay.minJavaMajor) {
+            merged.javaRequirement.recommendedMajor = overlay.minJavaMajor;
+        }
+        if (merged.javaRequirement.maxMajor > 0 && merged.javaRequirement.maxMajor < overlay.minJavaMajor) {
+            merged.javaRequirement.maxMajor = overlay.minJavaMajor;
+        }
+        merged.javaRequirement.summary = QString("%1 requires Java %2+ (%3)")
+                                             .arg(loaderName(overlay.loader))
+                                             .arg(overlay.minJavaMajor)
+                                             .arg(merged.javaRequirement.summary);
+    }
+
+    if (mergedOut) *mergedOut = merged;
     return true;
 }
 

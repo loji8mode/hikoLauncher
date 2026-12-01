@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased — 2.3A] — 2026-12-01 — Milestone 2.3A: Real Fabric Mod Loader Support
+
+### Added
+- **Unified Mod Loader Metadata & Overlay Merging (`src/core/LoaderMetadataService.*`, `src/core/MinecraftMetadata.*`):** Official Fabric Meta API integration (`https://meta.fabricmc.net/` + `https://maven.fabricmc.net/`), persistent atomic offline cache (`shared/loaders/fabric/`), Prism-informed Maven `group:artifact[:classifier]` library deduplication & conflict replacement (e.g. Fabric ASM `9.10.1` cleanly replacing Vanilla ASM `9.6`), mainClass override (`KnotClient`), JVM/game argument merging, and distinct loader installation phases.
+- **Real Loader Selection & Manual Mod Controls (`src/dialogs/CreateInstanceDialog.*`, `src/dialogs/InstanceVersionEditorDialog.*`):** Asynchronous compatible Fabric loader version selection, unsupported MC version feedback, confirmation + state invalidation when changing profile MC/loader versions (preserving all mutable files), real `+ Local JAR` copy into `<gameDir>/mods/`, and `Refresh` disk rescan.
+- **Automated Tests & Live Fabric Verification:** Expanded to 26 test suites + live `--verify-fabric` verification of `Fabric 0.20.1` on Minecraft `1.21.1` (cold install, no-mods launch, manual `Lithium 0.15.4+mc1.21.1` install & load confirmation, warm + offline relaunch, shared reuse `0 B`, and targeted repair).
+
 ## [0.2.2] — 2026-12-01 — Milestone 2.2: Real Vanilla Minecraft Installation & Launching
 
 ### Added

@@ -23,10 +23,11 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
       m_profileRepo(&m_database, &m_paths, this),
       m_accountRepo(&m_database, &m_paths, this),
       m_versionService(&m_database, &m_paths, this),
+      m_loaderMetaService(&m_paths, this),
       m_javaService(&m_database, &m_paths, this),
       m_javaInstaller(&m_paths, &m_javaService, this),
       m_launcherService(&m_paths, &m_profileRepo, &m_accountRepo, &m_versionService,
-                        &m_javaService, &m_settings, &m_systemInfo, this) {
+                        &m_loaderMetaService, &m_javaService, &m_settings, &m_systemInfo, this) {
     m_systemInfo = MockData::probeSystemReadOnly();
 
     // Remaining prototype mock subsystems (catalog, presets, servers, backups)
@@ -55,6 +56,7 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
     connect(&m_profileRepo, &ProfileRepository::logMessage, this, &AppState::addLog);
     connect(&m_accountRepo, &AccountRepository::logMessage, this, &AppState::addLog);
     connect(&m_versionService, &MinecraftVersionService::logMessage, this, &AppState::addLog);
+    connect(&m_loaderMetaService, &LoaderMetadataService::logMessage, this, &AppState::addLog);
     connect(&m_javaService, &JavaRuntimeService::logMessage, this, &AppState::addLog);
     connect(&m_javaInstaller, &JavaInstallerService::logMessage, this, &AppState::addLog);
     connect(&m_launcherService, &MinecraftLauncherService::logMessage, this, &AppState::addLog);
@@ -69,6 +71,9 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
             case LaunchWorkflowPhase::Checking:
             case LaunchWorkflowPhase::WaitingForJava:
             case LaunchWorkflowPhase::Downloading:
+            case LaunchWorkflowPhase::DownloadingLoader:
+            case LaunchWorkflowPhase::PreparingInstaller:
+            case LaunchWorkflowPhase::ProcessingLoader:
             case LaunchWorkflowPhase::Verifying:
             case LaunchWorkflowPhase::Preparing: m_launchPhase = LaunchPhase::Preparing; break;
             case LaunchWorkflowPhase::Launching: m_launchPhase = LaunchPhase::Launching; break;
@@ -115,7 +120,9 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
         };
 
         if (info.phase == LaunchWorkflowPhase::Checking || info.phase == LaunchWorkflowPhase::Downloading ||
-            info.phase == LaunchWorkflowPhase::Verifying || info.phase == LaunchWorkflowPhase::Preparing) {
+            info.phase == LaunchWorkflowPhase::DownloadingLoader || info.phase == LaunchWorkflowPhase::PreparingInstaller ||
+            info.phase == LaunchWorkflowPhase::ProcessingLoader || info.phase == LaunchWorkflowPhase::Verifying ||
+            info.phase == LaunchWorkflowPhase::Preparing) {
             upsertTask(TaskState::Active);
         } else if (info.phase == LaunchWorkflowPhase::Launching || info.phase == LaunchWorkflowPhase::Running) {
             for (const auto& t : m_tasks) {

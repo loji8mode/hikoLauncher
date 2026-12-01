@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Models.h"
+
 #include <QString>
 
 namespace hiko {
@@ -32,6 +34,12 @@ public:
     QString sharedVersionJarPath(const QString& versionId) const;
     QString sharedLogConfigsDir() const;
     QString sharedJavaDir() const;
+    QString sharedLoadersDir() const;
+    QString sharedLoaderDir(LoaderType loader) const;
+    QString sharedLoaderCacheDir(LoaderType loader) const;
+    QString sharedLoaderProfileJsonPath(LoaderType loader, const QString& mcVersion, const QString& loaderVersion) const;
+    QString sharedLoaderInstallersDir(LoaderType loader) const;
+    QString sharedLoaderGeneratedDir(LoaderType loader, const QString& mcVersion, const QString& loaderVersion) const;
     QString mediaDir() const;
     QString iconsDir() const;
     QString coversDir() const;
@@ -49,6 +57,7 @@ public:
     // Security & path safety validators (§12)
     static bool isValidProfileId(const QString& profileId);
     static bool isValidVersionId(const QString& versionId);
+    static bool isValidLoaderVersion(const QString& loaderVersion);
     static bool isSafeRelativePath(const QString& relPath);
     static bool isPathStrictlyInside(const QString& parentDir, const QString& candidatePath);
     static bool safeRemoveDirectoryInside(const QString& expectedParentDir,

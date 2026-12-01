@@ -40,11 +40,16 @@ private:
     QWidget* buildBackupsPage();
     QWidget* buildLogsPage();
     void refreshEffectiveConfigPreview();
-    void commitTargetChanges();
+    void refreshEditorLoaderVersions(bool forceRefresh = false);
+    void applyEditorLoaderQueryResult(LoaderType loader, const QString& mcVersion, const LoaderVersionQueryResult& result);
+    bool commitTargetChanges();
 
     AppState* m_state = nullptr;
     QString m_targetId;
     LaunchTarget m_working;
+    QString m_origMcVersion;
+    LoaderType m_origLoader = LoaderType::Vanilla;
+    QString m_origLoaderVersion;
 
     QListWidget* m_sectionList = nullptr;
     QStackedWidget* m_stack = nullptr;
@@ -59,7 +64,9 @@ private:
     QLabel* m_coverPreviewLbl = nullptr;
     QComboBox* m_mcVerCombo = nullptr;
     QComboBox* m_loaderCombo = nullptr;
-    QLineEdit* m_loaderVerEdit = nullptr;
+    QComboBox* m_loaderVerCombo = nullptr;
+    QPushButton* m_refreshLoaderBtn = nullptr;
+    QLabel* m_loaderStatusLbl = nullptr;
 
     // Mods (§17)
     QLineEdit* m_modSearch = nullptr;

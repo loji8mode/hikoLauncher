@@ -25,6 +25,7 @@ MinecraftLauncherService::MinecraftLauncherService(const DataPaths* paths,
                                                    ProfileRepository* profiles,
                                                    AccountRepository* accounts,
                                                    MinecraftVersionService* versions,
+                                                   LoaderMetadataService* loaderMeta,
                                                    JavaRuntimeService* javaService,
                                                    const GlobalSettings* settings,
                                                    const SystemProbeInfo* sysInfo,
@@ -34,6 +35,7 @@ MinecraftLauncherService::MinecraftLauncherService(const DataPaths* paths,
       m_profiles(profiles),
       m_accounts(accounts),
       m_versions(versions),
+      m_loaderMeta(loaderMeta),
       m_javaService(javaService),
       m_settings(settings),
       m_sysInfo(sysInfo),
@@ -183,14 +185,15 @@ QVector<DownloadRequest> MinecraftLauncherService::collectRequiredDownloads(cons
                                                                             const PlatformRuleContext& ctx) {
     QVector<DownloadRequest> list;
 
-    // 1. Client JAR
-    if (meta.clientJar.isValid()) {
+    // 1. Client JAR (uses base Vanilla MC version ID even when merged with a mod loader)
+    const QString baseId = meta.baseVersionId.isEmpty() ? meta.id : meta.baseVersionId;
+    if (meta.clientJar.hasRemoteDownload()) {
         DownloadRequest r;
         r.url = meta.clientJar.url;
-        r.destPath = paths.sharedVersionJarPath(meta.id);
+        r.destPath = paths.sharedVersionJarPath(baseId);
         r.expectedSha1 = meta.clientJar.sha1;
         r.expectedSize = meta.clientJar.size;
-        r.label = QString("Minecraft %1 client.jar").arg(meta.id);
+        r.label = QString("Minecraft %1 client.jar").arg(baseId);
         list.push_back(r);
     }
 
@@ -205,10 +208,10 @@ QVector<DownloadRequest> MinecraftLauncherService::collectRequiredDownloads(cons
         list.push_back(r);
     }
 
-    // 3. Platform-filtered libraries & legacy native classifiers
+    // 3. Platform-filtered libraries & legacy native classifiers (skip local processor-generated jars)
     const auto libs = MinecraftMetadata::selectLibrariesForPlatform(meta, ctx);
     for (const auto& lib : libs) {
-        if (lib.artifact.isValid()) {
+        if (lib.artifact.hasRemoteDownload()) {
             DownloadRequest r;
             r.url = lib.artifact.url;
             r.destPath = paths.sharedLibrariesDir() + "/" + lib.artifact.path;
@@ -217,7 +220,7 @@ QVector<DownloadRequest> MinecraftLauncherService::collectRequiredDownloads(cons
             r.label = lib.name;
             list.push_back(r);
         }
-        if (lib.hasNativeClassifier && lib.nativeArtifact.isValid()) {
+        if (lib.hasNativeClassifier && lib.nativeArtifact.hasRemoteDownload()) {
             DownloadRequest r;
             r.url = lib.nativeArtifact.url;
             r.destPath = paths.sharedLibrariesDir() + "/" + lib.nativeArtifact.path;
@@ -269,13 +272,22 @@ bool MinecraftLauncherService::beginWorkflow(const QString& profileId, bool laun
         return false;
     }
 
-    // Honest Milestone 2.2 boundary: Vanilla only (mod loaders are Milestone 2.3)
-    if (prof->loader != LoaderType::Vanilla) {
-        const QString err = QString("%1 mod loader installation and launching is scheduled for Milestone 2.3.\n\n"
-                                    "Milestone 2.2 supports installing and launching Vanilla Minecraft profiles.")
+    // Sub-milestone 2.3A supports Vanilla + Fabric; Forge (2.3B) & NeoForge (2.3C) follow next
+    if (prof->loader == LoaderType::Forge || prof->loader == LoaderType::NeoForge) {
+        const QString err = QString("%1 mod loader support is being implemented in the next sub-milestone (2.3B/2.3C).\n\n"
+                                    "Currently supported: Vanilla and Fabric.")
                                 .arg(loaderName(prof->loader));
         if (immediateError) *immediateError = err;
         return false;
+    }
+    if (prof->loader != LoaderType::Vanilla) {
+        if (prof->loaderVersion.trimmed().isEmpty() || !DataPaths::isValidLoaderVersion(prof->loaderVersion)) {
+            const QString err = QString("This %1 profile does not have a valid loader version selected.\n\n"
+                                        "Open Edit → General to choose a compatible %1 version for Minecraft %2.")
+                                    .arg(loaderName(prof->loader), prof->mcVersion);
+            if (immediateError) *immediateError = err;
+            return false;
+        }
     }
 
     if (!DataPaths::isValidVersionId(prof->mcVersion)) {
@@ -337,9 +349,10 @@ void MinecraftLauncherService::stepLoadOrFetchVersionJson() {
             const QByteArray raw = f.readAll();
             VersionPackageMetadata parsed;
             if (MinecraftMetadata::parseVersionPackageJson(raw, &parsed)) {
+                m_activeBaseVersionMeta = parsed;
                 m_activeVersionMeta = parsed;
                 m_versions->ingestVersionPackageJson(verId, raw, manifestEntry ? manifestEntry->sha1 : QString());
-                stepLoadOrFetchAssetIndex();
+                stepLoadOrFetchLoaderMetadata();
                 return;
             }
         }
@@ -420,6 +433,7 @@ void MinecraftLauncherService::stepLoadOrFetchVersionJson() {
             sf.commit();
         }
 
+        m_activeBaseVersionMeta = parsed;
         m_activeVersionMeta = parsed;
         m_versions->ingestVersionPackageJson(verId, payload, expectedSha1);
         emit logMessage(LogSeverity::Info, "Metadata",
@@ -428,8 +442,57 @@ void MinecraftLauncherService::stepLoadOrFetchVersionJson() {
                             .arg(parsed.libraries.size())
                             .arg(parsed.javaRequirement.recommendedMajor));
 
-        stepLoadOrFetchAssetIndex();
+        stepLoadOrFetchLoaderMetadata();
     });
+}
+
+void MinecraftLauncherService::stepLoadOrFetchLoaderMetadata() {
+    if (m_activeProfileCopy.loader == LoaderType::Vanilla) {
+        stepLoadOrFetchAssetIndex();
+        return;
+    }
+
+    if (!m_loaderMeta) {
+        failWorkflow("Mod Loader Service Unavailable", "Loader metadata service is not initialized.", ProfileInstallState::Failed);
+        return;
+    }
+
+    const QString mcVer = m_activeProfileCopy.mcVersion;
+    const QString loaderVer = m_activeProfileCopy.loaderVersion;
+
+    if (m_activeProfileCopy.loader == LoaderType::Fabric) {
+        setPhase(LaunchWorkflowPhase::DownloadingLoader,
+                 QString("Resolving Fabric Loader %1 metadata for Minecraft %2...").arg(loaderVer, mcVer), 12);
+        m_loaderMeta->fetchFabricProfileOverlay(
+            mcVer, loaderVer, m_offlineMode,
+            [this, mcVer, loaderVer](bool ok, const LoaderOverlayMetadata& ov, const QString& err) {
+                if (m_cancelled) {
+                    setPhase(LaunchWorkflowPhase::Idle, "Cancelled", 0);
+                    return;
+                }
+                if (!ok) {
+                    failWorkflow("Fabric Metadata Error", err, ProfileInstallState::Failed);
+                    return;
+                }
+                VersionPackageMetadata merged;
+                QString mergeErr;
+                if (!MinecraftMetadata::mergeLoaderOverlay(m_activeBaseVersionMeta, ov, &merged, &mergeErr)) {
+                    failWorkflow("Loader Merge Failed", mergeErr, ProfileInstallState::Failed);
+                    return;
+                }
+                m_activeVersionMeta = merged;
+                emit logMessage(LogSeverity::Info, "ModLoader",
+                                QString("Merged Fabric Loader %1 onto Minecraft %2 (mainClass=%3, total libraries=%4).")
+                                    .arg(loaderVer, mcVer, merged.mainClass)
+                                    .arg(merged.libraries.size()));
+                stepLoadOrFetchAssetIndex();
+            });
+        return;
+    }
+
+    failWorkflow("Unsupported Loader",
+                 QString("Mod loader %1 is not yet enabled.").arg(loaderName(m_activeProfileCopy.loader)),
+                 ProfileInstallState::Failed);
 }
 
 void MinecraftLauncherService::stepLoadOrFetchAssetIndex() {
@@ -562,10 +625,14 @@ void MinecraftLauncherService::stepVerifyAndDownloadFiles() {
 void MinecraftLauncherService::stepPrepareAndLaunch() {
     setPhase(LaunchWorkflowPhase::Preparing, "Preparing natives and launch arguments...", 96);
 
+    const QString baseId = m_activeVersionMeta.baseVersionId.isEmpty() ? m_activeVersionMeta.id : m_activeVersionMeta.baseVersionId;
     const QString gameDir = m_activeProfileCopy.gameDir;
-    const QString nativesDir = m_paths->profileNativesDir(m_activeProfileId) + "/" + m_activeVersionMeta.id;
+    const QString nativesDir = m_paths->profileNativesDir(m_activeProfileId) + "/" + baseId;
     QDir().mkpath(gameDir);
     QDir().mkpath(nativesDir);
+    if (m_activeProfileCopy.loader != LoaderType::Vanilla) {
+        QDir().mkpath(gameDir + "/mods");
+    }
 
     // 1. Safely extract legacy native classifier JARs (e.g. LWJGL 2 natives-linux) into profile-isolated nativesDir
     const auto platformCtx = PlatformRuleContext::currentLinux();
@@ -611,7 +678,7 @@ void MinecraftLauncherService::stepPrepareAndLaunch() {
     buildIn.assetsRootDirectory = m_paths->sharedAssetsDir();
     buildIn.gameAssetsDirectory = gameAssetsDir;
     buildIn.librariesDirectory = m_paths->sharedLibrariesDir();
-    buildIn.clientJarPath = m_paths->sharedVersionJarPath(m_activeVersionMeta.id);
+    buildIn.clientJarPath = m_paths->sharedVersionJarPath(baseId);
     if (m_activeVersionMeta.logging.present && !m_activeVersionMeta.logging.fileId.isEmpty()) {
         buildIn.logConfigFilePath = m_paths->sharedLogConfigsDir() + "/" + m_activeVersionMeta.logging.fileId;
     }
@@ -740,7 +807,6 @@ void MinecraftLauncherService::launchGameProcess(const BuiltLaunchCommand& cmd) 
                              m_activeEffectiveConfig.javaSelection.version));
 
     m_gameProcess->start();
-    m_readinessFallbackTimer.start();
 }
 
 void MinecraftLauncherService::appendGameOutputLine(const QString& rawLine, bool isStderr) {
@@ -824,10 +890,12 @@ void MinecraftLauncherService::appendGameOutputLine(const QString& rawLine, bool
 
     // Observe real Minecraft runtime readiness signals (never mark Running just because QProcess started!)
     if (!m_readinessConfirmed && m_phase == LaunchWorkflowPhase::Launching) {
-        if (line.contains("LWJGL Version", Qt::CaseInsensitive) ||
-            line.contains("Setting user:", Qt::CaseInsensitive) ||
-            line.contains("Backend library: LWJGL", Qt::CaseInsensitive)) {
+        if (!m_seenLwjglOrUser &&
+            (line.contains("LWJGL Version", Qt::CaseInsensitive) ||
+             line.contains("Setting user:", Qt::CaseInsensitive) ||
+             line.contains("Backend library: LWJGL", Qt::CaseInsensitive))) {
             m_seenLwjglOrUser = true;
+            m_readinessFallbackTimer.start(15000);
         }
         if (line.contains("OpenAL initialized", Qt::CaseInsensitive) ||
             line.contains("Sound engine started", Qt::CaseInsensitive) ||
@@ -864,6 +932,9 @@ void MinecraftLauncherService::cancelActiveOperation() {
         m_metaReply = nullptr;
         r->abort();
         r->deleteLater();
+    }
+    if (m_loaderMeta) {
+        m_loaderMeta->cancelPendingOverlayRequest();
     }
     if (m_downloader.isRunning()) {
         m_downloader.cancel();
@@ -991,6 +1062,20 @@ CrashDiagnosticReport MinecraftLauncherService::analyzeFailureOutput(int exitCod
                joined.contains("Failed to create window", Qt::CaseInsensitive)) {
         rep.category = "Graphics Initialization Failure";
         rep.summary = "Minecraft failed to initialize OpenGL / GLFW display context under the current graphical session.";
+    } else if (joined.contains("Incompatible mods found", Qt::CaseInsensitive) ||
+               joined.contains("Mod resolution failed", Qt::CaseInsensitive) ||
+               joined.contains("Missing or unsupported mandatory dependencies", Qt::CaseInsensitive) ||
+               joined.contains("requires version", Qt::CaseInsensitive)) {
+        rep.category = "Incompatible or Missing Mod Dependencies";
+        rep.summary = "The mod loader detected missing dependencies or incompatible mods in the profile's mods/ folder. "
+                      "Check Profile Logs for exact mod IDs and versions; your mods were not modified.";
+    } else if (joined.contains("MixinApplyError", Qt::CaseInsensitive) ||
+               joined.contains("MixinTransformerError", Qt::CaseInsensitive) ||
+               joined.contains("ModLoadingException", Qt::CaseInsensitive) ||
+               (joined.contains("FabricLoader", Qt::CaseInsensitive) && joined.contains("Uncaught exception", Qt::CaseInsensitive))) {
+        rep.category = "Mod Loader / Mod Startup Failure";
+        rep.summary = "A mod or Mixin failed during mod loader initialization. Inspect Profile Logs for the offending mod; "
+                      "your installed mods remain untouched.";
     } else if (joined.contains("NoClassDefFoundError", Qt::CaseInsensitive) ||
                joined.contains("ClassNotFoundException", Qt::CaseInsensitive)) {
         rep.category = "Missing Libraries";

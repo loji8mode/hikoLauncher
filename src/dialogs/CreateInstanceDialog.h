@@ -26,6 +26,7 @@ private slots:
     void rebuildVersions();
     void updateMetadataStatus();
     void updateLoaderVersions();
+    void applyLoaderQueryResult(LoaderType loader, const QString& mcVersion, const LoaderVersionQueryResult& result);
     void refreshVisualPreviews();
 
 private:
@@ -53,6 +54,8 @@ private:
 
     QComboBox* m_loaderCombo = nullptr;
     QComboBox* m_loaderVersionCombo = nullptr;
+    QPushButton* m_refreshLoaderBtn = nullptr;
+    QLabel* m_loaderStatusLbl = nullptr;
     QComboBox* m_duplicateCombo = nullptr;
 
     QCheckBox* m_globalJavaCheck = nullptr;

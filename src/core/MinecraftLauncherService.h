@@ -6,6 +6,7 @@
 #include "DownloadManager.h"
 #include "JavaRuntimeService.h"
 #include "LaunchConfig.h"
+#include "LoaderMetadataService.h"
 #include "MinecraftLaunchBuilder.h"
 #include "MinecraftMetadata.h"
 #include "MinecraftVersionService.h"
@@ -28,6 +29,9 @@ enum class LaunchWorkflowPhase {
     Checking,
     WaitingForJava,
     Downloading,
+    DownloadingLoader,
+    PreparingInstaller,
+    ProcessingLoader,
     Verifying,
     Preparing,
     Launching,
@@ -69,6 +73,7 @@ public:
                                       ProfileRepository* profiles,
                                       AccountRepository* accounts,
                                       MinecraftVersionService* versions,
+                                      LoaderMetadataService* loaderMeta,
                                       JavaRuntimeService* javaService,
                                       const GlobalSettings* settings,
                                       const SystemProbeInfo* sysInfo,
@@ -118,6 +123,7 @@ signals:
 private:
     bool beginWorkflow(const QString& profileId, bool launchAfterInstall, QString* immediateError);
     void stepLoadOrFetchVersionJson();
+    void stepLoadOrFetchLoaderMetadata();
     void stepLoadOrFetchAssetIndex();
     void stepVerifyAndDownloadFiles();
     void stepPrepareAndLaunch();
@@ -133,6 +139,7 @@ private:
     ProfileRepository* m_profiles = nullptr;
     AccountRepository* m_accounts = nullptr;
     MinecraftVersionService* m_versions = nullptr;
+    LoaderMetadataService* m_loaderMeta = nullptr;
     JavaRuntimeService* m_javaService = nullptr;
     const GlobalSettings* m_settings = nullptr;
     const SystemProbeInfo* m_sysInfo = nullptr;
@@ -149,6 +156,7 @@ private:
 
     QString m_activeProfileId;
     GameProfile m_activeProfileCopy;
+    VersionPackageMetadata m_activeBaseVersionMeta;
     VersionPackageMetadata m_activeVersionMeta;
     AssetIndexData m_activeAssetIndex;
     EffectiveLaunchConfig m_activeEffectiveConfig;

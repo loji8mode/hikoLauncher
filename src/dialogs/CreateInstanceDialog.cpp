@@ -166,12 +166,20 @@ CreateInstanceDialog::CreateInstanceDialog(AppState* state,
     m_loaderCombo->setCurrentIndex(0);
 
     m_loaderVersionCombo = new QComboBox(verTab);
+    m_refreshLoaderBtn = new QPushButton("Refresh", verTab);
+    m_refreshLoaderBtn->setToolTip("Refresh compatible loader versions from official upstream metadata");
     loaderRow->addWidget(new QLabel("Loader:", verTab));
     loaderRow->addWidget(m_loaderCombo);
     loaderRow->addSpacing(10);
     loaderRow->addWidget(new QLabel("Loader Version:", verTab));
     loaderRow->addWidget(m_loaderVersionCombo, 1);
+    loaderRow->addWidget(m_refreshLoaderBtn);
     vl->addLayout(loaderRow);
+
+    m_loaderStatusLbl = new QLabel(verTab);
+    m_loaderStatusLbl->setObjectName("MutedText");
+    m_loaderStatusLbl->setWordWrap(true);
+    vl->addWidget(m_loaderStatusLbl);
 
     tabs->addTab(verTab, "Minecraft Version && Loader");
 
@@ -263,7 +271,19 @@ CreateInstanceDialog::CreateInstanceDialog(AppState* state,
     connect(m_chkRelease, &QCheckBox::toggled, this, &CreateInstanceDialog::rebuildVersions);
     connect(m_chkSnapshot, &QCheckBox::toggled, this, &CreateInstanceDialog::rebuildVersions);
     connect(m_chkHistorical, &QCheckBox::toggled, this, &CreateInstanceDialog::rebuildVersions);
+    connect(m_versionList, &QListWidget::currentItemChanged, this, [this](QListWidgetItem*, QListWidgetItem*) {
+        updateLoaderVersions();
+    });
     connect(m_loaderCombo, &QComboBox::currentIndexChanged, this, &CreateInstanceDialog::updateLoaderVersions);
+    connect(m_refreshLoaderBtn, &QPushButton::clicked, this, [this]() {
+        const auto loader = static_cast<LoaderType>(m_loaderCombo->currentData().toInt());
+        const QString selVer = m_versionList->currentItem() ? m_versionList->currentItem()->data(Qt::UserRole).toString() : QString();
+        if (loader != LoaderType::Vanilla && !selVer.isEmpty()) {
+            m_state->loaderMetadataService().fetchVersionsForMinecraft(loader, selVer, m_state->isOfflineMode(), true);
+        }
+    });
+    connect(&m_state->loaderMetadataService(), &LoaderMetadataService::versionsUpdated,
+            this, &CreateInstanceDialog::applyLoaderQueryResult);
     connect(cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
 
     connect(createBtn, &QPushButton::clicked, this, [this]() {
@@ -309,12 +329,23 @@ CreateInstanceDialog::CreateInstanceDialog(AppState* state,
         const QString selVer = selItem->data(Qt::UserRole).toString();
         const auto verCat = static_cast<VersionCategory>(selItem->data(Qt::UserRole + 1).toInt());
         const auto loader = static_cast<LoaderType>(m_loaderCombo->currentData().toInt());
+        const QString selLoaderVer = (loader == LoaderType::Vanilla)
+                                         ? QString()
+                                         : m_loaderVersionCombo->currentData().toString().trimmed();
+
+        if (loader != LoaderType::Vanilla && selLoaderVer.isEmpty()) {
+            QMessageBox::warning(this, "Select Compatible Loader Version",
+                                 QString("Please wait for compatible %1 versions to load for Minecraft %2, "
+                                         "or select a Minecraft version supported by %1.")
+                                     .arg(loaderName(loader), selVer));
+            return;
+        }
 
         GameProfile prof;
         prof.mcVersion = selVer;
         prof.category = verCat;
         prof.loader = loader;
-        prof.loaderVersion.clear(); // Honest: no fabricated loader versions in Milestone 2.0
+        prof.loaderVersion = selLoaderVer;
         prof.iconKey = m_iconCombo->currentText();
         prof.coverKey = m_coverCombo->currentData().toString();
         prof.installState = ProfileInstallState::NotInstalled;
@@ -464,14 +495,86 @@ void CreateInstanceDialog::rebuildVersions() {
 void CreateInstanceDialog::updateLoaderVersions() {
     m_loaderVersionCombo->clear();
     const auto loader = static_cast<LoaderType>(m_loaderCombo->currentData().toInt());
+    const QString selVer = m_versionList->currentItem() ? m_versionList->currentItem()->data(Qt::UserRole).toString() : QString();
+
     if (loader == LoaderType::Vanilla) {
-        m_loaderVersionCombo->addItem("None (Pure Vanilla)");
+        m_loaderVersionCombo->addItem("None (Pure Vanilla)", "");
         m_loaderVersionCombo->setEnabled(false);
-    } else {
-        // Honest (§10): do not fabricate loader versions until real loader metadata APIs are implemented
-        m_loaderVersionCombo->addItem("Loader version metadata pending (Milestone 2.1)");
-        m_loaderVersionCombo->setEnabled(false);
+        m_refreshLoaderBtn->setEnabled(false);
+        m_loaderStatusLbl->setText("Pure official Mojang Vanilla Minecraft.");
+        m_loaderStatusLbl->setStyleSheet("");
+        return;
     }
+
+    if (selVer.isEmpty()) {
+        m_loaderVersionCombo->addItem("Select a Minecraft version first", "");
+        m_loaderVersionCombo->setEnabled(false);
+        m_refreshLoaderBtn->setEnabled(false);
+        m_loaderStatusLbl->setText("Choose a Minecraft version above to load compatible loader versions.");
+        m_loaderStatusLbl->setStyleSheet("");
+        return;
+    }
+
+    m_refreshLoaderBtn->setEnabled(!m_state->isOfflineMode());
+    const auto cached = m_state->loaderMetadataService().cachedVersions(loader, selVer);
+    if (cached.state != LoaderQueryState::Idle) {
+        applyLoaderQueryResult(loader, selVer, cached);
+    }
+    m_state->loaderMetadataService().fetchVersionsForMinecraft(loader, selVer, m_state->isOfflineMode(), false);
+}
+
+void CreateInstanceDialog::applyLoaderQueryResult(LoaderType loader,
+                                                  const QString& mcVersion,
+                                                  const LoaderVersionQueryResult& result) {
+    const auto curLoader = static_cast<LoaderType>(m_loaderCombo->currentData().toInt());
+    const QString curMc = m_versionList->currentItem() ? m_versionList->currentItem()->data(Qt::UserRole).toString() : QString();
+    if (loader != curLoader || mcVersion != curMc) return;
+
+    const QString prevVer = m_loaderVersionCombo->currentData().toString();
+    m_loaderVersionCombo->clear();
+
+    if (result.state == LoaderQueryState::Loading && result.versions.isEmpty()) {
+        m_loaderVersionCombo->addItem(QString("Loading %1 versions...").arg(loaderName(loader)), "");
+        m_loaderVersionCombo->setEnabled(false);
+        m_loaderStatusLbl->setText(result.statusMessage);
+        m_loaderStatusLbl->setStyleSheet("");
+        return;
+    }
+
+    if (result.versions.isEmpty()) {
+        const QString msg = result.statusMessage.isEmpty()
+                                ? QString("No compatible %1 versions for Minecraft %2.").arg(loaderName(loader), mcVersion)
+                                : result.statusMessage;
+        m_loaderVersionCombo->addItem(msg, "");
+        m_loaderVersionCombo->setEnabled(false);
+        m_loaderStatusLbl->setText(msg);
+        m_loaderStatusLbl->setStyleSheet(result.state == LoaderQueryState::Error
+                                             ? "color: #E57373; font-weight: 600;"
+                                             : "color: #E6B86A; font-weight: 600;");
+        return;
+    }
+
+    int preferredIdx = 0;
+    bool foundPreferred = false;
+    for (int i = 0; i < result.versions.size(); ++i) {
+        const auto& v = result.versions[i];
+        const bool isCached = m_state->loaderMetadataService().isProfileOverlayCached(loader, mcVersion, v.version);
+        const QString label = isCached ? (v.displayLabel() + "  [Cached]") : v.displayLabel();
+        m_loaderVersionCombo->addItem(label, v.version);
+        if (!prevVer.isEmpty() && v.version == prevVer) {
+            preferredIdx = i;
+            foundPreferred = true;
+        } else if (!foundPreferred && (v.recommended || v.stable)) {
+            preferredIdx = i;
+            foundPreferred = true;
+        }
+    }
+    m_loaderVersionCombo->setCurrentIndex(preferredIdx);
+    m_loaderVersionCombo->setEnabled(true);
+    m_loaderStatusLbl->setText(result.statusMessage);
+    m_loaderStatusLbl->setStyleSheet(result.state == LoaderQueryState::Ready
+                                         ? "color: #72D6A0;"
+                                         : (result.state == LoaderQueryState::OfflineCached ? "color: #E6B86A;" : ""));
 }
 
 } // namespace hiko

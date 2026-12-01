@@ -39,8 +39,16 @@ InstanceVersionEditorDialog::InstanceVersionEditorDialog(AppState* state,
                                                          QWidget* parent)
     : QDialog(parent), m_state(state), m_targetId(targetId) {
     if (auto* t = m_state->findTarget(targetId)) {
-        m_working = *t;
+        m_state->profileRepository().refreshDiskContent(targetId);
+        if (auto* fresh = m_state->findTarget(targetId)) {
+            m_working = *fresh;
+        } else {
+            m_working = *t;
+        }
     }
+    m_origMcVersion = m_working.mcVersion;
+    m_origLoader = m_working.loader;
+    m_origLoaderVersion = m_working.loaderVersion;
 
     setWindowTitle(QString("%1 — Profile Editor").arg(m_working.name));
     resize(1040, 680);
@@ -82,7 +90,7 @@ InstanceVersionEditorDialog::InstanceVersionEditorDialog(AppState* state,
     auto* selBtn = new QPushButton("Select on Home", hdr);
     selBtn->setObjectName("PrimaryBtn");
     connect(selBtn, &QPushButton::clicked, this, [this]() {
-        commitTargetChanges();
+        if (!commitTargetChanges()) return;
         m_state->setSelectedTarget(m_working.id);
         accept();
     });
@@ -146,7 +154,7 @@ InstanceVersionEditorDialog::InstanceVersionEditorDialog(AppState* state,
 
     connect(cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
     connect(saveBtn, &QPushButton::clicked, this, [this]() {
-        commitTargetChanges();
+        if (!commitTargetChanges()) return;
         accept();
     });
 }
@@ -208,17 +216,22 @@ QWidget* InstanceVersionEditorDialog::buildOverviewPage() {
     m_loaderCombo = new QComboBox(card);
     m_loaderCombo->addItems({"Vanilla", "Fabric", "Forge", "NeoForge"});
     m_loaderCombo->setCurrentIndex(static_cast<int>(m_working.loader));
-    m_loaderVerEdit = new QLineEdit(m_working.loaderVersion, card);
-    m_loaderVerEdit->setPlaceholderText("Loader version metadata pending (Milestone 2.1)");
-    m_loaderVerEdit->setEnabled(false);
+    m_loaderVerCombo = new QComboBox(card);
+    m_refreshLoaderBtn = new QPushButton("Refresh", card);
     loaderRow->addWidget(m_loaderCombo);
-    loaderRow->addWidget(m_loaderVerEdit, 1);
+    loaderRow->addWidget(m_loaderVerCombo, 1);
+    loaderRow->addWidget(m_refreshLoaderBtn);
+
+    m_loaderStatusLbl = new QLabel(card);
+    m_loaderStatusLbl->setObjectName("MutedText");
+    m_loaderStatusLbl->setWordWrap(true);
 
     fl->addRow("Profile Name:", m_nameEdit);
     fl->addRow("Icon:", iconRow);
     fl->addRow("Cover Image:", coverRow);
     fl->addRow("Minecraft Version:", m_mcVerCombo);
     fl->addRow("Loader:", loaderRow);
+    fl->addRow("", m_loaderStatusLbl);
     fl->addRow("Origin / Source:", new QLabel(m_working.sourceMetadata.isEmpty() ? profileOriginName(m_working.origin) : m_working.sourceMetadata, card));
     fl->addRow("Game Directory:", new QLabel(m_working.gameDir.isEmpty() ? m_working.installPath : m_working.gameDir, card));
     fl->addRow("Local Disk Content:", new QLabel(
@@ -316,8 +329,21 @@ QWidget* InstanceVersionEditorDialog::buildOverviewPage() {
             QMessageBox::warning(this, "Unable to Open Folder", res.errorMessage);
         }
     });
+    connect(m_mcVerCombo, &QComboBox::currentTextChanged, this, [this](const QString&) {
+        refreshEditorLoaderVersions(false);
+    });
+    connect(m_loaderCombo, &QComboBox::currentIndexChanged, this, [this](int) {
+        refreshEditorLoaderVersions(false);
+    });
+    connect(m_refreshLoaderBtn, &QPushButton::clicked, this, [this]() {
+        refreshEditorLoaderVersions(true);
+    });
+    connect(&m_state->loaderMetadataService(), &LoaderMetadataService::versionsUpdated,
+            this, &InstanceVersionEditorDialog::applyEditorLoaderQueryResult);
+    refreshEditorLoaderVersions(false);
+
     connect(repairBtn, &QPushButton::clicked, this, [this]() {
-        commitTargetChanges();
+        if (!commitTargetChanges()) return;
         QString err;
         if (!m_state->startVerifyOrRepair(m_working.id, &err)) {
             QMessageBox::warning(this, "Verify / Repair Files", err);
@@ -354,17 +380,20 @@ QWidget* InstanceVersionEditorDialog::buildModsPage() {
 
     // Action Bar
     auto* bar = new QHBoxLayout();
-    auto* addLocalBtn = new QPushButton("+ Add Local JAR", page);
+    bar->setSpacing(6);
+    auto* addLocalBtn = new QPushButton("+ Local JAR", page);
+    auto* refreshModsBtn = new QPushButton("Refresh", page);
     auto* checkUpdBtn = new QPushButton("Check Updates", page);
-    auto* updAllBtn = new QPushButton("Update All Compatible", page);
+    auto* updAllBtn = new QPushButton("Update All", page);
     updAllBtn->setObjectName("PrimaryBtn");
-    auto* toggleBtn = new QPushButton("Toggle Selected", page);
-    auto* detailsBtn = new QPushButton("Mod Details && Deps", page);
-    auto* removeBtn = new QPushButton("Remove Selected", page);
+    auto* toggleBtn = new QPushButton("Toggle", page);
+    auto* detailsBtn = new QPushButton("Details", page);
+    auto* removeBtn = new QPushButton("Remove", page);
     removeBtn->setObjectName("DangerBtn");
     auto* openModsDir = new QPushButton("Open Mods Folder", page);
 
     bar->addWidget(addLocalBtn);
+    bar->addWidget(refreshModsBtn);
     bar->addWidget(checkUpdBtn);
     bar->addWidget(updAllBtn);
     bar->addWidget(toggleBtn);
@@ -394,15 +423,37 @@ QWidget* InstanceVersionEditorDialog::buildModsPage() {
     connect(m_modFilter, &QComboBox::currentIndexChanged, this, &InstanceVersionEditorDialog::rebuildModsTable);
     connect(m_modSort, &QComboBox::currentIndexChanged, this, &InstanceVersionEditorDialog::rebuildModsTable);
 
-    connect(addLocalBtn, &QPushButton::clicked, this, [this]() {
-        const QString f = QFileDialog::getOpenFileName(this, "Add Local Mod JAR (Mock)", "", "Java Archives (*.jar)");
-        if (!f.isEmpty()) {
-            const QString fname = f.section('/', -1);
-            m_working.mods.push_back({"m-local-" + fname, fname.chopped(4), fname, "Local", "Local", "Local File",
-                                      "Added locally via file picker (mock).", "Local JAR", true, ModSide::Unknown,
-                                      CompatState::UnknownCompatibility, {}, "", "240 KB", "#A1A8B0"});
-            rebuildModsTable();
+    connect(refreshModsBtn, &QPushButton::clicked, this, [this]() {
+        m_state->profileRepository().refreshDiskContent(m_working.id);
+        if (auto* fresh = m_state->findTarget(m_working.id)) {
+            m_working.mods = fresh->mods;
         }
+        rebuildModsTable();
+    });
+    connect(addLocalBtn, &QPushButton::clicked, this, [this]() {
+        const QString f = QFileDialog::getOpenFileName(this, "Add Local Mod JAR", "", "Java Archives (*.jar)");
+        if (f.isEmpty()) return;
+        const QFileInfo srcInfo(f);
+        const QString base = m_working.gameDir.isEmpty() ? m_working.installPath : m_working.gameDir;
+        const QString modsDir = base + "/mods";
+        QDir().mkpath(modsDir);
+        const QString dstPath = modsDir + "/" + srcInfo.fileName();
+        if (QFileInfo::exists(dstPath)) {
+            const auto ans = QMessageBox::question(
+                this, "Replace Existing Mod File?",
+                QString("'%1' already exists in this profile's mods folder. Replace it?").arg(srcInfo.fileName()));
+            if (ans != QMessageBox::Yes) return;
+            QFile::remove(dstPath);
+        }
+        if (!QFile::copy(f, dstPath)) {
+            QMessageBox::warning(this, "Copy Failed", "Could not copy mod JAR into:\n" + dstPath);
+            return;
+        }
+        m_state->profileRepository().refreshDiskContent(m_working.id);
+        if (auto* fresh = m_state->findTarget(m_working.id)) {
+            m_working.mods = fresh->mods;
+        }
+        rebuildModsTable();
     });
     connect(checkUpdBtn, &QPushButton::clicked, this, [this]() {
         QMessageBox::information(this, "Check for Mod Updates (Mock)", "Mock check complete: 1 compatible update available (Sodium 0.6.5 -> 0.6.9).");
@@ -1191,7 +1242,145 @@ QWidget* InstanceVersionEditorDialog::buildLogsPage() {
     return m_logsWidget;
 }
 
-void InstanceVersionEditorDialog::commitTargetChanges() {
+void InstanceVersionEditorDialog::refreshEditorLoaderVersions(bool forceRefresh) {
+    if (!m_loaderCombo || !m_loaderVerCombo || !m_mcVerCombo) return;
+    const auto loader = static_cast<LoaderType>(m_loaderCombo->currentIndex());
+    const QString mcVer = m_mcVerCombo->currentText().trimmed();
+    m_loaderVerCombo->clear();
+
+    if (loader == LoaderType::Vanilla) {
+        m_loaderVerCombo->addItem("None (Pure Vanilla)", "");
+        m_loaderVerCombo->setEnabled(false);
+        if (m_refreshLoaderBtn) m_refreshLoaderBtn->setEnabled(false);
+        if (m_loaderStatusLbl) {
+            m_loaderStatusLbl->setText("Pure official Mojang Vanilla Minecraft.");
+            m_loaderStatusLbl->setStyleSheet("");
+        }
+        return;
+    }
+
+    if (m_refreshLoaderBtn) m_refreshLoaderBtn->setEnabled(!m_state->isOfflineMode());
+    const auto cached = m_state->loaderMetadataService().cachedVersions(loader, mcVer);
+    if (cached.state != LoaderQueryState::Idle) {
+        applyEditorLoaderQueryResult(loader, mcVer, cached);
+    } else if (loader == m_working.loader && mcVer == m_working.mcVersion && !m_working.loaderVersion.isEmpty()) {
+        m_loaderVerCombo->addItem(m_working.loaderVersion + "  (Configured)", m_working.loaderVersion);
+        m_loaderVerCombo->setEnabled(true);
+    }
+    m_state->loaderMetadataService().fetchVersionsForMinecraft(loader, mcVer, m_state->isOfflineMode(), forceRefresh);
+}
+
+void InstanceVersionEditorDialog::applyEditorLoaderQueryResult(LoaderType loader,
+                                                               const QString& mcVersion,
+                                                               const LoaderVersionQueryResult& result) {
+    if (!m_loaderCombo || !m_loaderVerCombo || !m_mcVerCombo) return;
+    const auto curLoader = static_cast<LoaderType>(m_loaderCombo->currentIndex());
+    const QString curMc = m_mcVerCombo->currentText().trimmed();
+    if (loader != curLoader || mcVersion != curMc) return;
+
+    const QString desiredVer = (loader == m_working.loader && mcVersion == m_working.mcVersion && !m_working.loaderVersion.isEmpty())
+                                   ? m_working.loaderVersion
+                                   : m_loaderVerCombo->currentData().toString();
+    m_loaderVerCombo->clear();
+
+    if (result.state == LoaderQueryState::Loading && result.versions.isEmpty()) {
+        if (!desiredVer.isEmpty()) {
+            m_loaderVerCombo->addItem(desiredVer + "  (Configured)", desiredVer);
+        } else {
+            m_loaderVerCombo->addItem(QString("Loading %1 versions...").arg(loaderName(loader)), "");
+        }
+        m_loaderVerCombo->setEnabled(!desiredVer.isEmpty());
+        if (m_loaderStatusLbl) {
+            m_loaderStatusLbl->setText(result.statusMessage);
+            m_loaderStatusLbl->setStyleSheet("");
+        }
+        return;
+    }
+
+    if (result.versions.isEmpty()) {
+        if (!desiredVer.isEmpty() && loader == m_origLoader && mcVersion == m_origMcVersion) {
+            m_loaderVerCombo->addItem(desiredVer + "  (Configured)", desiredVer);
+            m_loaderVerCombo->setEnabled(true);
+        } else {
+            m_loaderVerCombo->addItem(result.statusMessage.isEmpty() ? "No compatible loader versions" : result.statusMessage, "");
+            m_loaderVerCombo->setEnabled(false);
+        }
+        if (m_loaderStatusLbl) {
+            m_loaderStatusLbl->setText(result.statusMessage);
+            m_loaderStatusLbl->setStyleSheet(result.state == LoaderQueryState::Error
+                                                 ? "color: #E57373; font-weight: 600;"
+                                                 : "color: #E6B86A; font-weight: 600;");
+        }
+        return;
+    }
+
+    int selIdx = 0;
+    bool matchedDesired = false;
+    bool matchedStable = false;
+    for (int i = 0; i < result.versions.size(); ++i) {
+        const auto& v = result.versions[i];
+        const bool isCached = m_state->loaderMetadataService().isProfileOverlayCached(loader, mcVersion, v.version);
+        const QString label = isCached ? (v.displayLabel() + "  [Cached]") : v.displayLabel();
+        m_loaderVerCombo->addItem(label, v.version);
+        if (!desiredVer.isEmpty() && v.version == desiredVer) {
+            selIdx = i;
+            matchedDesired = true;
+        } else if (!matchedDesired && !matchedStable && (v.recommended || v.stable)) {
+            selIdx = i;
+            matchedStable = true;
+        }
+    }
+    m_loaderVerCombo->setCurrentIndex(selIdx);
+    m_loaderVerCombo->setEnabled(true);
+    if (m_loaderStatusLbl) {
+        m_loaderStatusLbl->setText(result.statusMessage);
+        m_loaderStatusLbl->setStyleSheet(result.state == LoaderQueryState::Ready
+                                             ? "color: #72D6A0;"
+                                             : (result.state == LoaderQueryState::OfflineCached ? "color: #E6B86A;" : ""));
+    }
+}
+
+bool InstanceVersionEditorDialog::commitTargetChanges() {
+    const QString newMcVer = (m_mcVerCombo && !m_mcVerCombo->currentText().trimmed().isEmpty())
+                                 ? m_mcVerCombo->currentText().trimmed()
+                                 : m_working.mcVersion;
+    const LoaderType newLoader = m_loaderCombo
+                                     ? static_cast<LoaderType>(m_loaderCombo->currentIndex())
+                                     : m_working.loader;
+    const QString newLoaderVer = (newLoader == LoaderType::Vanilla)
+                                     ? QString()
+                                     : (m_loaderVerCombo ? m_loaderVerCombo->currentData().toString().trimmed() : m_working.loaderVersion);
+
+    const bool coreVersionChanged = (newMcVer != m_origMcVersion) ||
+                                    (newLoader != m_origLoader) ||
+                                    (newLoaderVer != m_origLoaderVersion);
+
+    if (coreVersionChanged) {
+        if (newLoader != LoaderType::Vanilla && newLoaderVer.isEmpty()) {
+            QMessageBox::warning(this, "Select Compatible Loader Version",
+                                 QString("Please select a valid compatible %1 version for Minecraft %2 before saving.")
+                                     .arg(loaderName(newLoader), newMcVer));
+            return false;
+        }
+        const auto ans = QMessageBox::question(
+            this, "Confirm Minecraft / Loader Change",
+            QString("Change this profile from Minecraft %1 (%2%3) to Minecraft %4 (%5%6)?\n\n"
+                    "The previous installation state will be reset to Not Installed so required loader and game files "
+                    "are verified on next Play. All mutable files (worlds, mods, configs, packs) will be preserved untouched.")
+                .arg(m_origMcVersion, loaderName(m_origLoader),
+                     m_origLoaderVersion.isEmpty() ? "" : (" " + m_origLoaderVersion),
+                     newMcVer, loaderName(newLoader),
+                     newLoaderVer.isEmpty() ? "" : (" " + newLoaderVer)),
+            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+        if (ans != QMessageBox::Yes) return false;
+
+        m_working.installState = ProfileInstallState::NotInstalled;
+        m_working.installed = false;
+        m_origMcVersion = newMcVer;
+        m_origLoader = newLoader;
+        m_origLoaderVersion = newLoaderVer;
+    }
+
     if (m_nameEdit && !m_nameEdit->text().trimmed().isEmpty()) {
         m_working.name = m_nameEdit->text().trimmed();
     }
@@ -1199,11 +1388,9 @@ void InstanceVersionEditorDialog::commitTargetChanges() {
     if (m_iconPathEdit) m_working.customIconPath = m_iconPathEdit->text().trimmed();
     if (m_coverCombo) m_working.coverKey = m_coverCombo->currentData().toString();
     if (m_coverPathEdit) m_working.coverImagePath = m_coverPathEdit->text().trimmed();
-    if (m_mcVerCombo && !m_mcVerCombo->currentText().trimmed().isEmpty()) {
-        m_working.mcVersion = m_mcVerCombo->currentText().trimmed();
-    }
-    if (m_loaderCombo) m_working.loader = static_cast<LoaderType>(m_loaderCombo->currentIndex());
-    if (m_loaderVerEdit) m_working.loaderVersion = m_loaderVerEdit->text().trimmed();
+    m_working.mcVersion = newMcVer;
+    m_working.loader = newLoader;
+    m_working.loaderVersion = newLoaderVer;
 
     m_working.javaOverrideMode = static_cast<JavaOverrideMode>(m_javaModeCombo->currentData().toInt());
     m_working.useGlobalJava = (m_working.javaOverrideMode == JavaOverrideMode::InheritGlobal);
@@ -1223,6 +1410,7 @@ void InstanceVersionEditorDialog::commitTargetChanges() {
     m_working.fullscreen = m_fullscreenChk->isChecked();
     m_working.accountOverrideId = m_accountOverrideCombo->currentData().toString();
     m_state->updateTarget(m_working);
+    return true;
 }
 
 } // namespace hiko

@@ -8,6 +8,7 @@
 #include "core/JavaInstallerService.h"
 #include "core/JavaRuntimeService.h"
 #include "core/LaunchConfig.h"
+#include "core/LoaderMetadataService.h"
 #include "core/MinecraftLaunchBuilder.h"
 #include "core/MinecraftLauncherService.h"
 #include "core/MinecraftMetadata.h"
@@ -1089,6 +1090,176 @@ int main(int argc, char* argv[]) {
               "Verify/Repair must NEVER delete or alter profile worlds or mutable files");
     }
 
-    std::cout << "hiko_models_test PASSED (all 23 Milestone 2.0 + 2.1 + 2.2 persistence, Java, metadata, downloader, launch & safety suites verified)\n";
+    // 24. Fabric Meta loader list parsing, unsupported version handling, overlay parsing & offline cache (§7, §9, §21)
+    {
+        const QByteArray fabricListJson = R"([
+            {
+                "loader": {"separator": ".", "build": 1, "maven": "net.fabricmc:fabric-loader:0.20.1", "version": "0.20.1", "stable": true},
+                "intermediary": {"maven": "net.fabricmc:intermediary:1.21.1", "version": "1.21.1", "stable": true},
+                "launcherMeta": {"version": 2, "min_java_version": 8}
+            },
+            {
+                "loader": {"separator": ".", "build": 1, "maven": "net.fabricmc:fabric-loader:0.20.0-beta.1", "version": "0.20.0-beta.1", "stable": false},
+                "intermediary": {"maven": "net.fabricmc:intermediary:1.21.1", "version": "1.21.1", "stable": true},
+                "launcherMeta": {"version": 2, "min_java_version": 8}
+            }
+        ])";
+        QVector<hiko::LoaderVersionInfo> parsed;
+        QString err;
+        CHECK(hiko::LoaderMetadataService::parseFabricLoaderListJson(fabricListJson, "1.21.1", &parsed, &err),
+              "Fabric loader list JSON must parse cleanly: " + err.toStdString());
+        CHECK(parsed.size() == 2, "Expected 2 Fabric loader entries");
+        CHECK(parsed[0].version == "0.20.1" && parsed[0].stable && parsed[0].latest && !parsed[0].recommended,
+              "Fabric entry must preserve stable/latest without inventing recommended");
+        CHECK(parsed[1].version == "0.20.0-beta.1" && !parsed[1].stable, "Beta Fabric entry must be marked non-stable");
+
+        QVector<hiko::LoaderVersionInfo> emptyList;
+        CHECK(hiko::LoaderMetadataService::parseFabricLoaderListJson("[]", "1.7.10", &emptyList, &err) && emptyList.isEmpty(),
+              "Unsupported Minecraft version must parse cleanly as empty list");
+
+        // Offline disk cache verification
+        QTemporaryDir fabCacheDir;
+        hiko::DataPaths dp(fabCacheDir.path());
+        const QString listCachePath = dp.sharedLoaderCacheDir(hiko::LoaderType::Fabric) + "/loaders_1.21.1.json";
+        QDir().mkpath(QFileInfo(listCachePath).absolutePath());
+        {
+            QFile cf(listCachePath);
+            CHECK(cf.open(QIODevice::WriteOnly), "Write cached Fabric list");
+            cf.write(fabricListJson);
+            cf.close();
+        }
+        hiko::LoaderMetadataService lms(&dp);
+        const auto cachedRes = lms.cachedVersions(hiko::LoaderType::Fabric, "1.21.1");
+        CHECK(cachedRes.state == hiko::LoaderQueryState::OfflineCached && cachedRes.versions.size() == 2,
+              "LoaderMetadataService must load previously cached Fabric versions offline");
+    }
+
+    // 25. Component metadata merging: library conflict replacement, mainClass override, launch builder (§12, §21)
+    {
+        const QByteArray baseMcJson = R"({
+            "id": "1.21.1",
+            "type": "release",
+            "mainClass": "net.minecraft.client.main.Main",
+            "assets": "17",
+            "javaVersion": {"component": "java-runtime-delta", "majorVersion": 21},
+            "downloads": {"client": {"url": "https://piston-data.mojang.com/client.jar", "sha1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "size": 1000}},
+            "assetIndex": {"id": "17", "url": "https://piston-meta.mojang.com/17.json", "sha1": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "size": 500},
+            "libraries": [
+                {"name": "org.ow2.asm:asm:9.6", "downloads": {"artifact": {"path": "org/ow2/asm/asm/9.6/asm-9.6.jar", "url": "https://libraries.minecraft.net/org/ow2/asm/asm/9.6/asm-9.6.jar", "sha1": "1111111111111111111111111111111111111111", "size": 100}}},
+                {"name": "org.lwjgl:lwjgl:3.3.3", "downloads": {"artifact": {"path": "org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3.jar", "url": "https://libraries.minecraft.net/org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3.jar", "sha1": "2222222222222222222222222222222222222222", "size": 200}}}
+            ],
+            "arguments": {
+                "jvm": ["-Djava.library.path=${natives_directory}", "-cp", "${classpath}"],
+                "game": ["--username", "${auth_player_name}", "--version", "${version_name}", "--gameDir", "${game_directory}", "--assetsDir", "${assets_root}", "--assetIndex", "${assets_index_name}", "--uuid", "${auth_uuid}", "--accessToken", "${auth_access_token}", "--userType", "${user_type}"]
+            }
+        })";
+
+        const QByteArray fabricOverlayJson = R"({
+            "id": "fabric-loader-0.20.1-1.21.1",
+            "inheritsFrom": "1.21.1",
+            "type": "release",
+            "mainClass": "net.fabricmc.loader.impl.launch.knot.KnotClient",
+            "arguments": {
+                "game": [],
+                "jvm": ["-DFabricMcEmu= net.minecraft.client.main.Main "]
+            },
+            "libraries": [
+                {"name": "org.ow2.asm:asm:9.10.1", "url": "https://maven.fabricmc.net/", "sha1": "ada2141c0cc52ee8f5c48cd5fa4ce0e794f22236", "size": 126151},
+                {"name": "net.fabricmc:intermediary:1.21.1", "url": "https://maven.fabricmc.net/"},
+                {"name": "net.fabricmc:fabric-loader:0.20.1", "url": "https://maven.fabricmc.net/"}
+            ]
+        })";
+
+        hiko::VersionPackageMetadata baseMeta;
+        hiko::LoaderOverlayMetadata fabricOv;
+        hiko::VersionPackageMetadata merged;
+        QString err;
+        CHECK(hiko::MinecraftMetadata::parseVersionPackageJson(baseMcJson, &baseMeta, &err), "Base MC parse: " + err.toStdString());
+        CHECK(hiko::MinecraftMetadata::parseLoaderOverlayJson(fabricOverlayJson, hiko::LoaderType::Fabric, &fabricOv, &err),
+              "Fabric overlay parse: " + err.toStdString());
+        fabricOv.loaderVersion = "0.20.1";
+        CHECK(hiko::MinecraftMetadata::mergeLoaderOverlay(baseMeta, fabricOv, &merged, &err),
+              "Merge Fabric overlay: " + err.toStdString());
+
+        CHECK(merged.mainClass == "net.fabricmc.loader.impl.launch.knot.KnotClient", "Main class must override to KnotClient");
+        CHECK(merged.baseVersionId == "1.21.1", "Base Vanilla MC version ID must be preserved");
+        CHECK(merged.id == "fabric-loader-0.20.1-1.21.1", "Merged version ID must reflect Fabric profile ID");
+        CHECK(merged.libraries.size() == 4, "ASM 9.10.1 must replace ASM 9.6 in-place (total 4 libs, not 5)");
+
+        bool sawAsm96 = false, sawAsm910 = false, sawFabricLoader = false;
+        for (const auto& lib : merged.libraries) {
+            if (lib.name == "org.ow2.asm:asm:9.6") sawAsm96 = true;
+            if (lib.name == "org.ow2.asm:asm:9.10.1") sawAsm910 = true;
+            if (lib.name == "net.fabricmc:fabric-loader:0.20.1") sawFabricLoader = true;
+        }
+        CHECK(!sawAsm96 && sawAsm910 && sawFabricLoader, "Conflicting older ASM must be replaced by Fabric ASM without duplicates");
+
+        // Reject mismatched inheritsFrom
+        hiko::LoaderOverlayMetadata badOv = fabricOv;
+        badOv.inheritsFrom = "1.20.1";
+        hiko::VersionPackageMetadata badMerged;
+        CHECK(!hiko::MinecraftMetadata::mergeLoaderOverlay(baseMeta, badOv, &badMerged, &err),
+              "Must reject loader overlay targeting mismatched Minecraft version");
+
+        // Verify merged launch command builds cleanly with KnotClient and single ASM on classpath
+        hiko::LaunchBuildInput lbi;
+        lbi.versionMeta = merged;
+        lbi.effectiveConfig.hasAccount = true;
+        lbi.effectiveConfig.accountUsername = "Nelyvant";
+        lbi.effectiveConfig.accountType = hiko::AccountType::Local;
+        lbi.effectiveConfig.javaSelection.found = true;
+        lbi.effectiveConfig.javaSelection.compatible = true;
+        lbi.effectiveConfig.javaSelection.executablePath = "/usr/lib/jvm/java-21-openjdk/bin/java";
+        lbi.effectiveConfig.memoryValidation.valid = true;
+        lbi.effectiveConfig.jvmArguments = {"-Xms1024M", "-Xmx4096M"};
+        lbi.gameDirectory = "/tmp/fab-game";
+        lbi.nativesDirectory = "/tmp/fab-natives";
+        lbi.assetsRootDirectory = "/tmp/assets";
+        lbi.librariesDirectory = "/tmp/libs";
+        lbi.clientJarPath = "/tmp/versions/1.21.1/1.21.1.jar";
+        const auto built = hiko::MinecraftLaunchBuilder::buildCommand(lbi);
+        CHECK(built.ok, "Merged Fabric launch command must build cleanly: " + built.errorMessage.toStdString());
+        CHECK(built.arguments.contains("net.fabricmc.loader.impl.launch.knot.KnotClient"), "Fabric mainClass must be passed");
+        CHECK(built.arguments.contains("-DFabricMcEmu= net.minecraft.client.main.Main "), "Fabric JVM arg must be included");
+        const int cpIdx = built.arguments.indexOf("-cp");
+        CHECK(cpIdx >= 0 && cpIdx + 1 < built.arguments.size(), "Classpath flag must exist");
+        const QString cpVal = built.arguments[cpIdx + 1];
+        CHECK(cpVal.contains("asm-9.10.1.jar") && !cpVal.contains("asm-9.6.jar") && cpVal.contains("fabric-loader-0.20.1.jar"),
+              "Classpath must contain deduplicated ASM 9.10.1 + fabric-loader and no conflicting ASM 9.6");
+    }
+
+    // 26. Mod-loader crash diagnostics & Fabric profile persistence across restart (§19, §21)
+    {
+        const auto depErr = hiko::MinecraftLauncherService::analyzeFailureOutput(
+            1, true, {"Incompatible mods found!", "Mod 'sodium' requires version >=0.100 of mod 'fabric-api'"}, "", QDateTime());
+        CHECK(depErr.crashed && depErr.category == "Incompatible or Missing Mod Dependencies",
+              "Must classify missing/incompatible mod dependencies cleanly");
+
+        const auto mixinErr = hiko::MinecraftLauncherService::analyzeFailureOutput(
+            1, true, {"org.spongepowered.asm.mixin.transformer.throwables.MixinTransformerError: An unexpected critical error was encountered"}, "", QDateTime());
+        CHECK(mixinErr.crashed && mixinErr.category == "Mod Loader / Mod Startup Failure",
+              "Must classify Mixin/mod startup failures cleanly");
+
+        QTemporaryDir fabPersistDir;
+        QString savedId;
+        {
+            hiko::AppState st(fabPersistDir.path(), false);
+            hiko::GameProfile fp;
+            fp.name = "Fabric 1.21.1 Test";
+            fp.mcVersion = "1.21.1";
+            fp.loader = hiko::LoaderType::Fabric;
+            fp.loaderVersion = "0.20.1";
+            savedId = st.addProfile(fp, true);
+            CHECK(!savedId.isEmpty(), "Must persist Fabric profile");
+        }
+        {
+            hiko::AppState st2(fabPersistDir.path(), false);
+            const auto* reloaded = st2.findTarget(savedId);
+            CHECK(reloaded && reloaded->loader == hiko::LoaderType::Fabric && reloaded->loaderVersion == "0.20.1",
+                  "Exact Fabric loader version must survive restart in SQLite");
+        }
+    }
+
+    std::cout << "hiko_models_test PASSED (all 26 Milestone 2.0 + 2.1 + 2.2 + 2.3A persistence, Java, metadata, Fabric, downloader, launch & safety suites verified)\n";
     return 0;
 }

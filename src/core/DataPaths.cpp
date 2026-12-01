@@ -73,6 +73,44 @@ QString DataPaths::sharedVersionJarPath(const QString& versionId) const {
 
 QString DataPaths::sharedLogConfigsDir() const { return sharedAssetsDir() + "/log_configs"; }
 QString DataPaths::sharedJavaDir() const { return sharedDir() + "/java"; }
+QString DataPaths::sharedLoadersDir() const { return sharedDir() + "/loaders"; }
+
+static QString loaderFolderKey(LoaderType loader) {
+    switch (loader) {
+        case LoaderType::Fabric: return "fabric";
+        case LoaderType::Forge: return "forge";
+        case LoaderType::NeoForge: return "neoforge";
+        case LoaderType::Vanilla: return "vanilla";
+    }
+    return "vanilla";
+}
+
+QString DataPaths::sharedLoaderDir(LoaderType loader) const {
+    return sharedLoadersDir() + "/" + loaderFolderKey(loader);
+}
+
+QString DataPaths::sharedLoaderCacheDir(LoaderType loader) const {
+    return sharedLoaderDir(loader) + "/meta";
+}
+
+QString DataPaths::sharedLoaderProfileJsonPath(LoaderType loader,
+                                               const QString& mcVersion,
+                                               const QString& loaderVersion) const {
+    if (!isValidVersionId(mcVersion) || !isValidLoaderVersion(loaderVersion)) return {};
+    return sharedLoaderDir(loader) + "/profiles/" + mcVersion + "__" + loaderVersion + ".json";
+}
+
+QString DataPaths::sharedLoaderInstallersDir(LoaderType loader) const {
+    return sharedLoaderDir(loader) + "/installers";
+}
+
+QString DataPaths::sharedLoaderGeneratedDir(LoaderType loader,
+                                            const QString& mcVersion,
+                                            const QString& loaderVersion) const {
+    if (!isValidVersionId(mcVersion) || !isValidLoaderVersion(loaderVersion)) return {};
+    return sharedLoaderDir(loader) + "/generated/" + mcVersion + "__" + loaderVersion;
+}
+
 QString DataPaths::mediaDir() const { return m_rootDir + "/media"; }
 QString DataPaths::iconsDir() const { return mediaDir() + "/icons"; }
 QString DataPaths::coversDir() const { return mediaDir() + "/covers"; }
@@ -108,6 +146,13 @@ bool DataPaths::isValidVersionId(const QString& versionId) {
     if (versionId.contains("..") || versionId.contains('/') || versionId.contains('\\')) return false;
     static const QRegularExpression rx("^[A-Za-z0-9._ +-]+$");
     return rx.match(versionId).hasMatch();
+}
+
+bool DataPaths::isValidLoaderVersion(const QString& loaderVersion) {
+    if (loaderVersion.isEmpty() || loaderVersion.size() > 96) return false;
+    if (loaderVersion.contains("..") || loaderVersion.contains('/') || loaderVersion.contains('\\')) return false;
+    static const QRegularExpression rx("^[A-Za-z0-9._+-]+$");
+    return rx.match(loaderVersion).hasMatch();
 }
 
 bool DataPaths::isSafeRelativePath(const QString& relPath) {

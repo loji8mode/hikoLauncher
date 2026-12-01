@@ -7,6 +7,7 @@
 #include "JavaInstallerService.h"
 #include "JavaRuntimeService.h"
 #include "LaunchConfig.h"
+#include "LoaderMetadataService.h"
 #include "MinecraftLauncherService.h"
 #include "MinecraftVersionService.h"
 #include "Models.h"
@@ -52,6 +53,9 @@ public:
 
     MinecraftVersionService& versionService() { return m_versionService; }
     const MinecraftVersionService& versionService() const { return m_versionService; }
+
+    LoaderMetadataService& loaderMetadataService() { return m_loaderMetaService; }
+    const LoaderMetadataService& loaderMetadataService() const { return m_loaderMetaService; }
 
     JavaRuntimeService& javaService() { return m_javaService; }
     const JavaRuntimeService& javaService() const { return m_javaService; }
@@ -228,6 +232,7 @@ private:
     ProfileRepository m_profileRepo;
     AccountRepository m_accountRepo;
     MinecraftVersionService m_versionService;
+    LoaderMetadataService m_loaderMetaService;
     JavaRuntimeService m_javaService;
     JavaInstallerService m_javaInstaller;
     MinecraftLauncherService m_launcherService;

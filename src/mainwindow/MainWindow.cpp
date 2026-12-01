@@ -402,12 +402,17 @@ void MainWindow::refreshChrome() {
 
         const bool showProgress = (lp.phase == LaunchWorkflowPhase::Checking ||
                                    lp.phase == LaunchWorkflowPhase::Downloading ||
+                                   lp.phase == LaunchWorkflowPhase::DownloadingLoader ||
+                                   lp.phase == LaunchWorkflowPhase::PreparingInstaller ||
+                                   lp.phase == LaunchWorkflowPhase::ProcessingLoader ||
                                    lp.phase == LaunchWorkflowPhase::Verifying ||
                                    lp.phase == LaunchWorkflowPhase::Preparing ||
                                    lp.phase == LaunchWorkflowPhase::Launching);
         m_launchBar->setVisible(showProgress);
         if (showProgress) {
-            if (lp.phase == LaunchWorkflowPhase::Checking || lp.phase == LaunchWorkflowPhase::Launching) {
+            if (lp.phase == LaunchWorkflowPhase::Checking || lp.phase == LaunchWorkflowPhase::DownloadingLoader ||
+                lp.phase == LaunchWorkflowPhase::PreparingInstaller || lp.phase == LaunchWorkflowPhase::ProcessingLoader ||
+                lp.phase == LaunchWorkflowPhase::Launching) {
                 m_launchBar->setRange(0, 0);
             } else {
                 m_launchBar->setRange(0, 100);
@@ -428,6 +433,15 @@ void MainWindow::refreshChrome() {
         } else if (lp.phase == LaunchWorkflowPhase::Downloading) {
             m_playBtn->setText(QString("Downloading %1%").arg(lp.percent));
             m_playBtn->setEnabled(false);
+        } else if (lp.phase == LaunchWorkflowPhase::DownloadingLoader) {
+            m_playBtn->setText("Loader Meta...");
+            m_playBtn->setEnabled(false);
+        } else if (lp.phase == LaunchWorkflowPhase::PreparingInstaller) {
+            m_playBtn->setText("Installer...");
+            m_playBtn->setEnabled(false);
+        } else if (lp.phase == LaunchWorkflowPhase::ProcessingLoader) {
+            m_playBtn->setText("Processing...");
+            m_playBtn->setEnabled(false);
         } else if (lp.phase == LaunchWorkflowPhase::Verifying) {
             m_playBtn->setText("Verifying...");
             m_playBtn->setEnabled(false);
@@ -435,8 +449,8 @@ void MainWindow::refreshChrome() {
             m_playBtn->setText("Preparing...");
             m_playBtn->setEnabled(false);
         } else {
-            if (t->loader != LoaderType::Vanilla) {
-                m_playBtn->setText("Loader (M2.3)");
+            if (t->loader == LoaderType::Forge || t->loader == LoaderType::NeoForge) {
+                m_playBtn->setText("Loader (2.3B/C)");
             } else {
                 m_playBtn->setText(t->installed ? "Play" : "Install && Play");
             }

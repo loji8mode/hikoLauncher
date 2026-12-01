@@ -34,8 +34,10 @@ struct ArtifactDownload {
     QString url;
     QString sha1;
     qint64 size = 0;
+    bool isLocalGenerated = false;  // True for Forge/NeoForge processor-generated artifacts with empty remote URL
 
-    bool isValid() const { return !url.isEmpty() && !path.isEmpty(); }
+    bool isValid() const { return !path.isEmpty() && (!url.isEmpty() || isLocalGenerated); }
+    bool hasRemoteDownload() const { return !path.isEmpty() && !url.isEmpty(); }
 };
 
 struct LibrarySpec {
@@ -77,7 +79,8 @@ struct LoggingClientMeta {
 };
 
 struct VersionPackageMetadata {
-    QString id;
+    QString id;                     // Launch version ID (e.g. "1.21.4" or "fabric-loader-0.20.1-1.21.1")
+    QString baseVersionId;          // Underlying Vanilla MC version ID (equals id for Vanilla)
     QString type;                   // "release", "snapshot", "old_beta", "old_alpha"
     QString mainClass;
     QString assetsId;
@@ -96,6 +99,25 @@ struct VersionPackageMetadata {
     QVector<ConditionalArgument> jvmArguments;
     QVector<ConditionalArgument> gameArguments;
     QString legacyMinecraftArguments;
+    bool skipVanillaClientJarOnClasspath = false;
+    LoaderType mergedLoader = LoaderType::Vanilla;
+    QString mergedLoaderVersion;
+};
+
+// Loader-specific overlay parsed from Fabric profile JSON or Forge/NeoForge version.json
+struct LoaderOverlayMetadata {
+    LoaderType loader = LoaderType::Vanilla;
+    QString id;
+    QString inheritsFrom;
+    QString loaderVersion;
+    QString mainClass;
+    QVector<LibrarySpec> libraries;
+    bool usesModernArguments = true;
+    QVector<ConditionalArgument> jvmArguments;
+    QVector<ConditionalArgument> gameArguments;
+    QString legacyMinecraftArguments;
+    int minJavaMajor = 0;
+    bool skipVanillaClientJarOnClasspath = false;
 };
 
 struct AssetObjectSpec {
@@ -124,12 +146,28 @@ class MinecraftMetadata {
 public:
     static bool evaluateRules(const QVector<MetadataRule>& rules, const PlatformRuleContext& ctx);
     static QString mavenNameToRelativePath(const QString& mavenName);
+    // Normalized group:artifact[:classifier] key for deduplication & replacement (ignoring version)
+    static QString mavenCoordinateKey(const QString& mavenName);
     static bool isValidSha1Hex(const QString& sha1);
 
     static bool parseVersionPackageJson(const QByteArray& rawJson,
                                         VersionPackageMetadata* out,
                                         QString* errorOut = nullptr,
                                         const PlatformRuleContext& ctx = PlatformRuleContext::currentLinux());
+
+    static bool parseLoaderOverlayJson(const QByteArray& rawJson,
+                                       LoaderType loader,
+                                       LoaderOverlayMetadata* out,
+                                       QString* errorOut = nullptr,
+                                       const PlatformRuleContext& ctx = PlatformRuleContext::currentLinux());
+
+    // Upstream-compatible component merging (Prism LaunchProfile-informed):
+    // replaces conflicting libraries by group:artifact[:classifier], overrides mainClass,
+    // appends loader JVM & game arguments, and preserves Vanilla base artifacts.
+    static bool mergeLoaderOverlay(const VersionPackageMetadata& baseMc,
+                                   const LoaderOverlayMetadata& overlay,
+                                   VersionPackageMetadata* mergedOut,
+                                   QString* errorOut = nullptr);
 
     static bool parseAssetIndexJson(const QByteArray& rawJson,
                                     const QString& assetIndexId,
