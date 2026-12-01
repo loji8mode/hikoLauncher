@@ -449,11 +449,7 @@ void MainWindow::refreshChrome() {
             m_playBtn->setText("Preparing...");
             m_playBtn->setEnabled(false);
         } else {
-            if (t->loader == LoaderType::NeoForge) {
-                m_playBtn->setText("Loader (2.3C)");
-            } else {
-                m_playBtn->setText(t->installed ? "Play" : "Install && Play");
-            }
+            m_playBtn->setText(t->installed ? "Play" : "Install && Play");
             m_playBtn->setEnabled(true);
         }
     } else {

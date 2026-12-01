@@ -1376,6 +1376,149 @@ int main(int argc, char* argv[]) {
               "Forge 1.20.1 must automatically pick Java 17 when present alongside Java 21");
     }
 
-    std::cout << "hiko_models_test PASSED (all 29 Milestone 2.0 + 2.1 + 2.2 + 2.3A/B persistence, Java, metadata, Fabric, Forge, processor, launch & safety suites verified)\n";
+    // 30. NeoForge Maven metadata parsing, MC version mapping & offline cache (§7, §11, §21)
+    {
+        CHECK(hiko::LoaderMetadataService::neoForgePrefixForMinecraft("1.21.1") == "21.1.", "1.21.1 -> 21.1.");
+        CHECK(hiko::LoaderMetadataService::neoForgePrefixForMinecraft("1.21") == "21.0.", "1.21 -> 21.0.");
+        CHECK(hiko::LoaderMetadataService::neoForgePrefixForMinecraft("1.20.4") == "20.4.", "1.20.4 -> 20.4.");
+        CHECK(hiko::LoaderMetadataService::neoForgePrefixForMinecraft("26.3") == "26.3.0.", "26.3 -> 26.3.0.");
+        CHECK(hiko::LoaderMetadataService::neoForgePrefixForMinecraft("1.20.1").isEmpty(), "1.20.1 is not in net.neoforged:neoforge");
+
+        const QByteArray nfXml = R"(<?xml version="1.0" encoding="UTF-8"?>
+            <metadata>
+              <versioning>
+                <versions>
+                  <version>21.1.1-beta</version>
+                  <version>21.1.267</version>
+                  <version>26.3.0.118</version>
+                  <version>21.1.268</version>
+                </versions>
+              </versioning>
+            </metadata>)";
+        QVector<hiko::LoaderVersionInfo> parsed;
+        QString err;
+        CHECK(hiko::LoaderMetadataService::parseNeoForgeMetadata(nfXml, "1.21.1", &parsed, &err),
+              "NeoForge Maven XML must parse: " + err.toStdString());
+        CHECK(parsed.size() == 3, "Must filter 3 NeoForge versions for 1.21.1");
+        CHECK(parsed[0].version == "21.1.268" && parsed[0].stable && parsed[0].latest && !parsed[0].recommended,
+              "Newest NeoForge version must be index 0, stable & latest without inventing recommended");
+        CHECK(parsed[2].version == "21.1.1-beta" && !parsed[2].stable, "Beta NeoForge entry must be flagged non-stable");
+        CHECK(parsed[0].sourceUrl.contains("neoforge-21.1.268-installer.jar"), "Official NeoForge installer URL");
+
+        // Offline disk cache check
+        QTemporaryDir nfDir;
+        hiko::DataPaths dp(nfDir.path());
+        const QString cachePath = dp.sharedLoaderCacheDir(hiko::LoaderType::NeoForge) + "/maven-metadata.xml";
+        QDir().mkpath(QFileInfo(cachePath).absolutePath());
+        {
+            QFile f(cachePath);
+            CHECK(f.open(QIODevice::WriteOnly), "Write NeoForge maven cache");
+            f.write(nfXml);
+            f.close();
+        }
+        hiko::LoaderMetadataService lms(&dp);
+        const auto cached = lms.cachedVersions(hiko::LoaderType::NeoForge, "1.21.1");
+        CHECK(cached.state == hiko::LoaderQueryState::OfflineCached && cached.versions.size() == 3,
+              "LoaderMetadataService must load cached NeoForge versions offline");
+    }
+
+    // 31. NeoForge 21.1.268 overlay merging, strict Java 21 constraint & BootstrapLauncher build (§11, §12, §15)
+    {
+        const QByteArray base1211 = R"({
+            "id": "1.21.1", "type": "release", "mainClass": "net.minecraft.client.main.Main", "assets": "17",
+            "javaVersion": {"component": "java-runtime-delta", "majorVersion": 21},
+            "downloads": {"client": {"url": "https://piston-data.mojang.com/client.jar", "sha1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "size": 1000}},
+            "assetIndex": {"id": "17", "url": "https://piston-meta.mojang.com/17.json", "sha1": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "size": 500},
+            "libraries": [
+                {"name": "org.ow2.asm:asm:9.6", "downloads": {"artifact": {"path": "org/ow2/asm/asm/9.6/asm-9.6.jar", "url": "https://libraries.minecraft.net/org/ow2/asm/asm/9.6/asm-9.6.jar", "sha1": "1111111111111111111111111111111111111111", "size": 100}}}
+            ],
+            "arguments": {"jvm": ["-Djava.library.path=${natives_directory}", "-cp", "${classpath}"], "game": ["--username", "${auth_player_name}", "--version", "${version_name}", "--gameDir", "${game_directory}", "--assetsDir", "${assets_root}", "--assetIndex", "${assets_index_name}", "--uuid", "${auth_uuid}", "--accessToken", "${auth_access_token}"]}
+        })";
+        const QByteArray nfOverlay = R"({
+            "id": "neoforge-21.1.268", "inheritsFrom": "1.21.1", "type": "release",
+            "mainClass": "cpw.mods.bootstraplauncher.BootstrapLauncher",
+            "arguments": {
+                "jvm": ["-DlibraryDirectory=${library_directory}", "-p", "${library_directory}/cpw/mods/bootstraplauncher/2.0.2/bootstraplauncher-2.0.2.jar"],
+                "game": ["--fml.neoForgeVersion", "21.1.268", "--launchTarget", "forgeclient"]
+            },
+            "libraries": [
+                {"name": "org.ow2.asm:asm:9.10.1", "downloads": {"artifact": {"path": "org/ow2/asm/asm/9.10.1/asm-9.10.1.jar", "url": "https://maven.neoforged.net/releases/org/ow2/asm/asm/9.10.1/asm-9.10.1.jar", "sha1": "ada2141c0cc52ee8f5c48cd5fa4ce0e794f22236", "size": 126151}}},
+                {"name": "cpw.mods:bootstraplauncher:2.0.2", "downloads": {"artifact": {"path": "cpw/mods/bootstraplauncher/2.0.2/bootstraplauncher-2.0.2.jar", "url": "https://maven.neoforged.net/releases/cpw/mods/bootstraplauncher/2.0.2/bootstraplauncher-2.0.2.jar", "sha1": "cccccccccccccccccccccccccccccccccccccccc", "size": 2000}}}
+            ]
+        })";
+
+        hiko::VersionPackageMetadata baseM, merged;
+        hiko::LoaderOverlayMetadata ov;
+        QString err;
+        CHECK(hiko::MinecraftMetadata::parseVersionPackageJson(base1211, &baseM, &err), "Parse base 1.21.1");
+        CHECK(hiko::MinecraftMetadata::parseLoaderOverlayJson(nfOverlay, hiko::LoaderType::NeoForge, &ov, &err), "Parse NeoForge overlay");
+        ov.loaderVersion = "21.1.268";
+        CHECK(hiko::MinecraftMetadata::mergeLoaderOverlay(baseM, ov, &merged, &err), "Merge NeoForge overlay");
+        CHECK(merged.skipVanillaClientJarOnClasspath, "BootstrapLauncher NeoForge must skip raw Vanilla client JAR on -cp");
+        CHECK(merged.javaRequirement.minMajor == 21 && merged.javaRequirement.maxMajor == 21,
+              "NeoForge 1.21.1 must strictly select Java 21 (not blindly pick Java 25/27)");
+        CHECK(merged.libraries.size() == 2, "NeoForge ASM 9.10.1 must replace Vanilla ASM 9.6 in-place");
+
+        hiko::LaunchBuildInput lbi;
+        lbi.versionMeta = merged;
+        lbi.effectiveConfig.hasAccount = true;
+        lbi.effectiveConfig.accountUsername = "Nelyvant";
+        lbi.effectiveConfig.accountType = hiko::AccountType::Local;
+        lbi.effectiveConfig.javaSelection.found = true;
+        lbi.effectiveConfig.javaSelection.compatible = true;
+        lbi.effectiveConfig.javaSelection.executablePath = "/usr/lib/jvm/java-21-openjdk/bin/java";
+        lbi.effectiveConfig.memoryValidation.valid = true;
+        lbi.effectiveConfig.jvmArguments = {"-Xms1024M", "-Xmx4096M"};
+        lbi.gameDirectory = "/tmp/nf-game";
+        lbi.nativesDirectory = "/tmp/nf-natives";
+        lbi.assetsRootDirectory = "/tmp/assets";
+        lbi.librariesDirectory = "/tmp/libs";
+        lbi.clientJarPath = "/tmp/versions/1.21.1/1.21.1.jar";
+        const auto built = hiko::MinecraftLaunchBuilder::buildCommand(lbi);
+        CHECK(built.ok, "NeoForge launch command must build cleanly: " + built.errorMessage.toStdString());
+        CHECK(built.arguments.contains("cpw.mods.bootstraplauncher.BootstrapLauncher"), "BootstrapLauncher mainClass");
+        CHECK(built.arguments.contains("--fml.neoForgeVersion") && built.arguments.contains("21.1.268"), "NeoForge FML args");
+        const int cpIdx = built.arguments.indexOf("-cp");
+        CHECK(cpIdx >= 0 && !built.arguments[cpIdx + 1].contains("1.21.1.jar"),
+              "Raw Vanilla client JAR must NOT pollute BootstrapLauncher classpath");
+    }
+
+    // 32. Vanilla regression test: Vanilla launch pipeline unaffected by mod loaders (§12, §21)
+    {
+        const QByteArray vanilla1214 = R"({
+            "id": "1.21.4", "type": "release", "mainClass": "net.minecraft.client.main.Main", "assets": "19",
+            "javaVersion": {"component": "java-runtime-delta", "majorVersion": 21},
+            "downloads": {"client": {"url": "https://piston-data.mojang.com/1.21.4.jar", "sha1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "size": 1000}},
+            "assetIndex": {"id": "19", "url": "https://piston-meta.mojang.com/19.json", "sha1": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "size": 500},
+            "libraries": [{"name": "org.lwjgl:lwjgl:3.3.3", "downloads": {"artifact": {"path": "org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3.jar", "url": "https://libraries.minecraft.net/org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3.jar", "sha1": "1111111111111111111111111111111111111111", "size": 100}}}],
+            "arguments": {"jvm": ["-Djava.library.path=${natives_directory}", "-cp", "${classpath}"], "game": ["--username", "${auth_player_name}", "--version", "${version_name}", "--gameDir", "${game_directory}", "--assetsDir", "${assets_root}", "--assetIndex", "${assets_index_name}", "--uuid", "${auth_uuid}", "--accessToken", "${auth_access_token}"]}
+        })";
+        hiko::VersionPackageMetadata vm;
+        QString err;
+        CHECK(hiko::MinecraftMetadata::parseVersionPackageJson(vanilla1214, &vm, &err), "Vanilla 1.21.4 parse");
+        CHECK(!vm.skipVanillaClientJarOnClasspath && vm.mergedLoader == hiko::LoaderType::Vanilla,
+              "Vanilla must keep client JAR on classpath");
+        hiko::LaunchBuildInput lbi;
+        lbi.versionMeta = vm;
+        lbi.effectiveConfig.hasAccount = true;
+        lbi.effectiveConfig.accountUsername = "Nelyvant";
+        lbi.effectiveConfig.accountType = hiko::AccountType::Local;
+        lbi.effectiveConfig.javaSelection.found = true;
+        lbi.effectiveConfig.javaSelection.compatible = true;
+        lbi.effectiveConfig.javaSelection.executablePath = "/usr/lib/jvm/java-21-openjdk/bin/java";
+        lbi.effectiveConfig.memoryValidation.valid = true;
+        lbi.effectiveConfig.jvmArguments = {"-Xms1024M", "-Xmx4096M"};
+        lbi.gameDirectory = "/tmp/v-game";
+        lbi.nativesDirectory = "/tmp/v-natives";
+        lbi.assetsRootDirectory = "/tmp/assets";
+        lbi.librariesDirectory = "/tmp/libs";
+        lbi.clientJarPath = "/tmp/versions/1.21.4/1.21.4.jar";
+        const auto built = hiko::MinecraftLaunchBuilder::buildCommand(lbi);
+        CHECK(built.ok && built.arguments.contains("net.minecraft.client.main.Main"), "Vanilla command builds cleanly");
+        const int cpIdx = built.arguments.indexOf("-cp");
+        CHECK(cpIdx >= 0 && built.arguments[cpIdx + 1].contains("1.21.4.jar"), "Vanilla client JAR stays on -cp");
+    }
+
+    std::cout << "hiko_models_test PASSED (all 32 Milestone 2.0–2.3 persistence, Java, metadata, Fabric, Forge, NeoForge, processor, Vanilla regression & safety suites verified)\n";
     return 0;
 }

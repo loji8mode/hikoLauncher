@@ -27,12 +27,12 @@
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
     app.setApplicationName("hikoLauncher");
-    app.setApplicationVersion("0.2.2");
+    app.setApplicationVersion("0.2.3");
     app.setOrganizationName("hikoLauncher-dev");
     app.setDesktopFileName("org.hikolauncher.hikoLauncher");
 
     QCommandLineParser parser;
-    parser.setApplicationDescription("hikoLauncher — Native Linux-first Minecraft Launcher (Milestone 2.2)");
+    parser.setApplicationDescription("hikoLauncher — Native Linux-first Minecraft Launcher (Milestone 2.3)");
     parser.addHelpOption();
     parser.addVersionOption();
 
@@ -53,12 +53,16 @@ int main(int argc, char* argv[]) {
     QCommandLineOption verifyForgeOpt("verify-forge",
                                       "Run real end-to-end Forge Minecraft 1.20.1 install (with managed Java 17), processors, launch, manual mod, offline & repair verification.",
                                       "dir");
+    QCommandLineOption verifyNeoForgeOpt("verify-neoforge",
+                                         "Run real end-to-end NeoForge Minecraft 1.21.1 install, processors, launch, manual mod, offline & repair verification.",
+                                         "dir");
     parser.addOption(dataDirOpt);
     parser.addOption(startupUpdateOpt);
     parser.addOption(tourDirOpt);
     parser.addOption(verifyVanillaOpt);
     parser.addOption(verifyFabricOpt);
     parser.addOption(verifyForgeOpt);
+    parser.addOption(verifyNeoForgeOpt);
     parser.process(app);
 
     const QString customDataDir = parser.isSet(dataDirOpt) ? parser.value(dataDirOpt) : QString();
@@ -1421,6 +1425,367 @@ int main(int argc, char* argv[]) {
 
             win.navigateTo(hiko::MainWindow::PageHome);
             snap("05_m23b_forge_home_installed.png");
+
+            win.forceCloseWithoutPrompt();
+            app.quit();
+        });
+    } else if (parser.isSet(verifyNeoForgeOpt)) {
+        win.setSuppressModalPopups(true);
+        const QString outDir = parser.value(verifyNeoForgeOpt);
+        QDir().mkpath(outDir);
+
+        QTimer::singleShot(400, [&]() {
+            auto snap = [&](const QString& file, QWidget* target = nullptr) {
+                QApplication::processEvents();
+                QApplication::processEvents();
+                QWidget* w = target ? target : static_cast<QWidget*>(&win);
+                w->grab().save(outDir + "/" + file);
+            };
+            auto findX11WindowByTitle = [](const QString& needle) -> QString {
+                QProcess p;
+                p.start("xwininfo", {"-tree", "-root"});
+                if (!p.waitForFinished(3000)) return {};
+                const QString out = QString::fromUtf8(p.readAllStandardOutput());
+                static const QRegularExpression rx(QStringLiteral("(0x[0-9a-fA-F]+)\\s+\"([^\"]+)\":"));
+                for (const QString& line : out.split('\n')) {
+                    if (!line.contains(needle, Qt::CaseInsensitive)) continue;
+                    const auto m = rx.match(line);
+                    if (m.hasMatch()) return m.captured(1);
+                }
+                return {};
+            };
+            auto getCurrentKohikoWs = []() -> int {
+                QProcess p;
+                p.start("kohikoctl", {"monitors"});
+                if (!p.waitForFinished(2000)) return -1;
+                const QString out = QString::fromUtf8(p.readAllStandardOutput());
+                static const QRegularExpression rx(QStringLiteral("\"workspace\"\\s*:\\s*(\\d+)"));
+                const auto m = rx.match(out);
+                return m.hasMatch() ? m.captured(1).toInt() : -1;
+            };
+            const int origWs = getCurrentKohikoWs();
+            auto switchKohikoWs = [](int ws) {
+                if (ws > 0) QProcess::execute("kohikoctl", {"dispatch", "workspace", QString::number(ws)});
+            };
+
+            win.resize(1366, 768);
+            QApplication::processEvents();
+
+            if (state.javaService().isScanning() || state.versionService().versions().isEmpty()) {
+                QEventLoop waitLoop;
+                auto checkDone = [&]() {
+                    if (!state.javaService().isScanning() && !state.versionService().versions().isEmpty()) waitLoop.quit();
+                };
+                QObject::connect(&state.javaService(), &hiko::JavaRuntimeService::scanFinished, &waitLoop, [&](int, int) { checkDone(); });
+                QObject::connect(&state.versionService(), &hiko::MinecraftVersionService::versionsChanged, &waitLoop, checkDone);
+                QTimer::singleShot(12000, &waitLoop, &QEventLoop::quit);
+                waitLoop.exec();
+            }
+
+            // 1. Fetch official NeoForge metadata for MC 1.21.1
+            hiko::LoaderVersionQueryResult nfRes;
+            {
+                QEventLoop nl;
+                QObject::connect(&state.loaderMetadataService(), &hiko::LoaderMetadataService::versionsUpdated,
+                                 &nl, [&](hiko::LoaderType l, const QString& mc, const hiko::LoaderVersionQueryResult& r) {
+                    if (l != hiko::LoaderType::NeoForge || mc != "1.21.1") return;
+                    if (r.state == hiko::LoaderQueryState::Loading) return;
+                    nfRes = r;
+                    nl.quit();
+                });
+                state.loaderMetadataService().fetchVersionsForMinecraft(hiko::LoaderType::NeoForge, "1.21.1", false, true);
+                QTimer::singleShot(25000, &nl, &QEventLoop::quit);
+                nl.exec();
+            }
+            QString chosenNfVer;
+            for (const auto& v : nfRes.versions) {
+                if (v.stable) { chosenNfVer = v.version; break; }
+            }
+            if (chosenNfVer.isEmpty() && !nfRes.versions.isEmpty()) chosenNfVer = nfRes.versions.first().version;
+            std::cout << "[NEOFORGE-E2E] Upstream NeoForge 1.21.1 versions=" << nfRes.versions.size()
+                      << " chosenLatestStable=" << chosenNfVer.toStdString() << "\n" << std::flush;
+            if (chosenNfVer.isEmpty()) {
+                win.forceCloseWithoutPrompt();
+                app.exit(2);
+                return;
+            }
+
+            // 2. Account + NeoForge 1.21.1 profile
+            QString accId;
+            for (const auto& acc : state.accounts()) {
+                if (acc.username == "Nelyvant") { accId = acc.id; break; }
+            }
+            if (accId.isEmpty()) accId = state.addLocalAccount("Nelyvant", "#72D6A0");
+            state.setActiveAccount(accId);
+            state.settings().maxConcurrentDownloads = 8;
+            state.notifySettingsChanged();
+
+            QString pid1;
+            for (const auto& t : state.targets()) {
+                if (t.name == "NeoForge 1.21.1 Verify" && t.loader == hiko::LoaderType::NeoForge) { pid1 = t.id; break; }
+            }
+            if (pid1.isEmpty()) {
+                hiko::GameProfile np;
+                np.name = "NeoForge 1.21.1 Verify";
+                np.mcVersion = "1.21.1";
+                np.origin = hiko::ProfileOrigin::CustomProfile;
+                np.loader = hiko::LoaderType::NeoForge;
+                np.loaderVersion = chosenNfVer;
+                np.iconKey = "neoforge";
+                np.coverKey = "nether_amber";
+                np.sourceMetadata = "NeoForged Official Maven";
+                pid1 = state.addProfile(np, true);
+            } else {
+                state.setSelectedTarget(pid1);
+                QDir(state.findTarget(pid1)->gameDir + "/mods").removeRecursively();
+                QDir().mkpath(state.findTarget(pid1)->gameDir + "/mods");
+                state.profileRepository().refreshDiskContent(pid1);
+            }
+            {
+                const QString optPath = state.findTarget(pid1)->gameDir + "/options.txt";
+                if (!QFileInfo::exists(optPath)) {
+                    QDir().mkpath(QFileInfo(optPath).absolutePath());
+                    QFile of(optPath);
+                    if (of.open(QIODevice::WriteOnly)) { of.write("onboardAccessibility:false\n"); of.close(); }
+                }
+            }
+            win.navigateTo(hiko::MainWindow::PageHome);
+            QApplication::processEvents();
+
+            const auto eff = state.resolveEffectiveLaunchConfig(*state.findTarget(pid1));
+            std::cout << "[NEOFORGE-E2E] Profile ready: " << pid1.toStdString()
+                      << " MC=1.21.1 NeoForge=" << chosenNfVer.toStdString()
+                      << " Java=" << eff.javaSelection.executablePath.toStdString()
+                      << " (" << eff.javaSelection.version.toStdString() << ", major=" << eff.javaSelection.majorVersion << ")\n" << std::flush;
+
+            auto runNfLaunch = [&](const QString& tag, const QString& menuShot, const QString& logShot,
+                                   bool* sawNfOut, bool* sawModOut) -> bool {
+                QElapsedTimer timer;
+                timer.start();
+                double instSec = 0.0;
+                qint64 peakDl = 0;
+                int totalFiles = 0;
+                bool ready = false, seenAtlas = false, failed = false;
+                bool sawNf = false, sawFerrite = false;
+                QString failReason;
+
+                QEventLoop loop;
+                QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::progressChanged,
+                                 &loop, [&](const hiko::LaunchProgressInfo& info) {
+                    if (info.downloadedBytes > peakDl) peakDl = info.downloadedBytes;
+                    if (info.totalFiles > totalFiles) totalFiles = info.totalFiles;
+                    if (info.phase == hiko::LaunchWorkflowPhase::Launching && instSec == 0.0) {
+                        instSec = timer.elapsed() / 1000.0;
+                        switchKohikoWs(3);
+                    }
+                });
+                QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::gameLogAdded,
+                                 &loop, [&](const QString&, const hiko::LogEntry& entry) {
+                    if (entry.message.contains("NeoForge", Qt::CaseInsensitive) ||
+                        entry.message.contains("neoforge", Qt::CaseInsensitive)) {
+                        sawNf = true;
+                    }
+                    if (entry.message.contains("ferritecore", Qt::CaseInsensitive)) {
+                        sawFerrite = true;
+                    }
+                    if (entry.message.contains("gui.png-atlas", Qt::CaseInsensitive) ||
+                        entry.message.contains("atlas/blocks.png-atlas", Qt::CaseInsensitive)) {
+                        seenAtlas = true;
+                    }
+                });
+                QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::gameReadyConfirmed,
+                                 &loop, [&](const QString&) { ready = true; loop.quit(); });
+                QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::operationFailed,
+                                 &loop, [&](const QString&, const QString& t, const QString& m) {
+                    failed = true; failReason = t + ": " + m; loop.quit();
+                });
+                QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::gameExited,
+                                 &loop, [&](const QString&, const hiko::CrashDiagnosticReport& rep) {
+                    if (!ready) { failed = true; failReason = rep.category + ": " + rep.summary; loop.quit(); }
+                });
+                QTimer::singleShot(360000, &loop, &QEventLoop::quit);
+
+                QString startErr;
+                if (!state.startInstallAndPlay(pid1, &startErr)) {
+                    std::cerr << "[NEOFORGE-E2E] " << tag.toStdString() << " start failed: " << startErr.toStdString() << "\n";
+                    return false;
+                }
+                loop.exec();
+                if (!ready || failed) {
+                    switchKohikoWs(origWs);
+                    std::cerr << "[NEOFORGE-E2E] " << tag.toStdString() << " failed: " << failReason.toStdString() << "\n";
+                    return false;
+                }
+                const double totSec = timer.elapsed() / 1000.0;
+
+                if (!seenAtlas) {
+                    QEventLoop aw;
+                    QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::gameLogAdded,
+                                     &aw, [&](const QString&, const hiko::LogEntry& entry) {
+                        if (entry.message.contains("ferritecore", Qt::CaseInsensitive)) sawFerrite = true;
+                        if (entry.message.contains("atlas", Qt::CaseInsensitive)) { seenAtlas = true; aw.quit(); }
+                    });
+                    QTimer::singleShot(15000, &aw, &QEventLoop::quit);
+                    aw.exec();
+                }
+                {
+                    QEventLoop fw;
+                    QTimer::singleShot(5000, &fw, &QEventLoop::quit);
+                    fw.exec();
+                }
+
+                for (const auto& le : state.launcherService().gameLogsForProfile(pid1)) {
+                    if (le.message.contains("neoforge", Qt::CaseInsensitive)) sawNf = true;
+                    if (le.message.contains("ferritecore", Qt::CaseInsensitive)) sawFerrite = true;
+                }
+
+                if (!menuShot.isEmpty()) {
+                    const QString mcWinId = findX11WindowByTitle("Minecraft");
+                    std::cout << "[NEOFORGE-E2E] " << tag.toStdString() << " X11 win=" << mcWinId.toStdString()
+                              << " seenAtlas=" << (seenAtlas ? "true" : "false") << "\n" << std::flush;
+                    if (!mcWinId.isEmpty()) {
+                        QProcess::execute("wmctrl", {"-i", "-a", mcWinId});
+                        QEventLoop settle;
+                        QTimer::singleShot(1000, &settle, &QEventLoop::quit);
+                        settle.exec();
+                        QProcess::execute("scrot", {"-o", outDir + "/" + menuShot});
+                    }
+                }
+                switchKohikoWs(origWs);
+                if (!logShot.isEmpty()) {
+                    hiko::InstanceVersionEditorDialog ed(&state, pid1, 10, &win);
+                    ed.show();
+                    snap(logShot, &ed);
+                    ed.close();
+                }
+
+                if (state.launcherService().isRunningGame()) {
+                    QEventLoop ex;
+                    bool exited = false;
+                    QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::gameExited,
+                                     &ex, [&](const QString&, const hiko::CrashDiagnosticReport&) { exited = true; ex.quit(); });
+                    const QString mcWinId = findX11WindowByTitle("Minecraft");
+                    if (!mcWinId.isEmpty()) QProcess::execute("wmctrl", {"-i", "-c", mcWinId});
+                    else state.launcherService().stopRunningGame(false);
+                    QTimer::singleShot(10000, &ex, &QEventLoop::quit);
+                    ex.exec();
+                    if (!exited && state.launcherService().isRunningGame()) {
+                        state.launcherService().stopRunningGame(false);
+                        QEventLoop ex2;
+                        QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::gameExited,
+                                         &ex2, [&](const QString&, const hiko::CrashDiagnosticReport&) { ex2.quit(); });
+                        QTimer::singleShot(6000, &ex2, &QEventLoop::quit);
+                        ex2.exec();
+                    }
+                }
+
+                if (sawNfOut) *sawNfOut = sawNf;
+                if (sawModOut) *sawModOut = sawFerrite;
+                std::cout << "[NEOFORGE-E2E] " << tag.toStdString()
+                          << " OK! installSec=" << instSec << " totalSec=" << totSec
+                          << " dlBytes=" << peakDl << " files=" << totalFiles
+                          << " sawNeoForge=" << (sawNf ? "true" : "false")
+                          << " sawFerriteCore=" << (sawFerrite ? "true" : "false") << "\n" << std::flush;
+                return true;
+            };
+
+            // 3. Cold Install + Processors + First Launch (NO MODS)
+            bool sawN1 = false, sawM1 = false;
+            if (!runNfLaunch("ColdNoMods", "01_m23c_neoforge_main_menu.png", "02_m23c_neoforge_logs_nomods.png", &sawN1, &sawM1)) {
+                win.forceCloseWithoutPrompt();
+                app.exit(3);
+                return;
+            }
+
+            // 4. Manually install official FerriteCore 7.0.3 NeoForge mod into mods/
+            const QString modsDir = state.findTarget(pid1)->gameDir + "/mods";
+            QDir().mkpath(modsDir);
+            const QString modJarPath = modsDir + "/ferritecore-7.0.3-neoforge.jar";
+            const int curlRc = QProcess::execute("curl", {
+                "-fsSL", "--max-time", "30", "-o", modJarPath,
+                "https://cdn.modrinth.com/data/uXXizFIs/versions/x7kQWVju/ferritecore-7.0.3-neoforge.jar"
+            });
+            state.profileRepository().refreshDiskContent(pid1);
+            std::cout << "[NEOFORGE-E2E] Manual Mod Install: curlRc=" << curlRc
+                      << " detectedModsInProfile=" << state.findTarget(pid1)->mods.size() << "\n" << std::flush;
+
+            {
+                hiko::InstanceVersionEditorDialog ed(&state, pid1, 1, &win);
+                ed.show();
+                snap("03_m23c_neoforge_profile_mods.png", &ed);
+                ed.close();
+            }
+
+            // 5. Warm Relaunch WITH FerriteCore
+            bool sawN2 = false, sawM2 = false;
+            if (!runNfLaunch("WarmWithFerriteCore", "", "04_m23c_neoforge_with_ferritecore_logs.png", &sawN2, &sawM2)) {
+                win.forceCloseWithoutPrompt();
+                app.exit(4);
+                return;
+            }
+
+            // 6. Offline Relaunch WITH FerriteCore
+            state.setOfflineMode(true);
+            bool sawNOff = false, sawMOff = false;
+            if (!runNfLaunch("OfflineWithFerriteCore", "", "", &sawNOff, &sawMOff)) {
+                win.forceCloseWithoutPrompt();
+                app.exit(5);
+                return;
+            }
+            state.setOfflineMode(false);
+
+            // 7. Shared Cache Reuse (2nd NeoForge 1.21.1 profile)
+            hiko::GameProfile np2;
+            np2.name = "NeoForge 1.21.1 Second";
+            np2.mcVersion = "1.21.1";
+            np2.origin = hiko::ProfileOrigin::CustomProfile;
+            np2.loader = hiko::LoaderType::NeoForge;
+            np2.loaderVersion = chosenNfVer;
+            const QString pid2 = state.addProfile(np2, false);
+            {
+                QEventLoop rl;
+                bool ok = false; QString sum;
+                QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::repairFinished,
+                                 &rl, [&](const QString&, bool o, const QString& s) { ok = o; sum = s; rl.quit(); });
+                QTimer::singleShot(30000, &rl, &QEventLoop::quit);
+                state.startVerifyOrRepair(pid2);
+                rl.exec();
+                std::cout << "[NEOFORGE-E2E] Shared Reuse Profile 2: ok=" << (ok ? "true" : "false")
+                          << " summary=" << sum.toStdString() << "\n" << std::flush;
+            }
+
+            // 8. Targeted Repair: corrupt generated PATCHED NeoForge client JAR, verify processors regenerate it & keep world + mod intact!
+            const QString worldFile = state.findTarget(pid1)->gameDir + "/saves/NeoForgeTestWorld/level.dat";
+            QDir().mkpath(QFileInfo(worldFile).absolutePath());
+            {
+                QFile wf(worldFile);
+                if (wf.open(QIODevice::WriteOnly)) { wf.write("neoforge-world-safe"); wf.close(); }
+            }
+            const QString patchedJar = state.dataPaths().sharedLibrariesDir() + "/" +
+                                       hiko::MinecraftMetadata::mavenNameToRelativePath("net.neoforged:neoforge:" + chosenNfVer + ":client");
+            {
+                QFile pj(patchedJar);
+                if (pj.open(QIODevice::WriteOnly | QIODevice::Truncate)) { pj.write("CORRUPT-NF-PATCHED"); pj.close(); }
+            }
+            {
+                QEventLoop rl;
+                bool ok = false; QString sum;
+                QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::repairFinished,
+                                 &rl, [&](const QString&, bool o, const QString& s) { ok = o; sum = s; rl.quit(); });
+                QTimer::singleShot(180000, &rl, &QEventLoop::quit);
+                state.startVerifyOrRepair(pid1);
+                rl.exec();
+                QFile checkWf(worldFile);
+                const bool worldOk = checkWf.exists() && checkWf.open(QIODevice::ReadOnly) && checkWf.readAll() == "neoforge-world-safe";
+                const bool modOk = QFileInfo::exists(modJarPath) && QFileInfo(modJarPath).size() > 10000;
+                std::cout << "[NEOFORGE-E2E] Targeted Repair: ok=" << (ok ? "true" : "false")
+                          << " worldIntact=" << (worldOk ? "true" : "false")
+                          << " modIntact=" << (modOk ? "true" : "false")
+                          << " summary=" << sum.toStdString() << "\n" << std::flush;
+            }
+
+            win.navigateTo(hiko::MainWindow::PageHome);
+            snap("05_m23c_all_loaders_home.png");
 
             win.forceCloseWithoutPrompt();
             app.quit();

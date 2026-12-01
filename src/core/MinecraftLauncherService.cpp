@@ -291,13 +291,7 @@ bool MinecraftLauncherService::beginWorkflow(const QString& profileId, bool laun
         return false;
     }
 
-    // Sub-milestone 2.3B supports Vanilla, Fabric & Forge; NeoForge follows in 2.3C
-    if (prof->loader == LoaderType::NeoForge) {
-        const QString err = QString("NeoForge mod loader support is being implemented in Milestone 2.3C.\n\n"
-                                    "Currently supported: Vanilla, Fabric, and Forge.");
-        if (immediateError) *immediateError = err;
-        return false;
-    }
+    // Milestone 2.3 supports Vanilla, Fabric, Forge, and NeoForge
     if (prof->loader != LoaderType::Vanilla) {
         if (prof->loaderVersion.trimmed().isEmpty() || !DataPaths::isValidLoaderVersion(prof->loaderVersion)) {
             const QString err = QString("This %1 profile does not have a valid loader version selected.\n\n"
@@ -401,7 +395,7 @@ void MinecraftLauncherService::stepLoadOrFetchVersionJson() {
     QNetworkRequest req((QUrl(manifestEntry->url)));
     req.setTransferTimeout(20000);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.2.2");
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.2.3");
 
     const QString expectedSha1 = manifestEntry->sha1;
     m_metaReply = m_nam.get(req);
@@ -510,7 +504,7 @@ void MinecraftLauncherService::stepLoadOrFetchLoaderMetadata() {
         return;
     }
 
-    if (m_activeProfileCopy.loader == LoaderType::Forge) {
+    if (m_activeProfileCopy.loader == LoaderType::Forge || m_activeProfileCopy.loader == LoaderType::NeoForge) {
         setPhase(LaunchWorkflowPhase::PreparingInstaller,
                  QString("Preparing %1 %2 installer for Minecraft %3...").arg(loaderName(m_activeProfileCopy.loader), loaderVer, mcVer), 12);
         m_loaderMeta->prepareInstallerBundle(
@@ -521,7 +515,8 @@ void MinecraftLauncherService::stepLoadOrFetchLoaderMetadata() {
                     return;
                 }
                 if (!ok) {
-                    failWorkflow("Forge Installer Metadata Error", err, ProfileInstallState::Failed);
+                    failWorkflow(QString("%1 Installer Metadata Error").arg(loaderName(m_activeProfileCopy.loader)),
+                                 err, ProfileInstallState::Failed);
                     return;
                 }
                 VersionPackageMetadata merged;
@@ -604,7 +599,7 @@ void MinecraftLauncherService::stepLoadOrFetchAssetIndex() {
     QNetworkRequest req((QUrl(ai.url)));
     req.setTransferTimeout(20000);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.2.2");
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.2.3");
 
     m_metaReply = m_nam.get(req);
     connect(m_metaReply, &QNetworkReply::finished, this, [this, ai, indexPath]() {

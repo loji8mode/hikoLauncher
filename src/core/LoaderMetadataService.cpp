@@ -68,6 +68,36 @@ QString LoaderMetadataService::forgeInstallerJarUrl(const QString& mcVersion, co
         .arg(QString::fromUtf8(QUrl::toPercentEncoding(fullVer)));
 }
 
+QString LoaderMetadataService::neoForgeMavenMetadataUrl() {
+    return QStringLiteral("https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml");
+}
+
+QString LoaderMetadataService::neoForgeInstallerJarUrl(const QString& neoForgeVersion) {
+    const QString cleanVer = neoForgeVersion.trimmed();
+    return QString("https://maven.neoforged.net/releases/net/neoforged/neoforge/%1/neoforge-%1-installer.jar")
+        .arg(QString::fromUtf8(QUrl::toPercentEncoding(cleanVer)));
+}
+
+QString LoaderMetadataService::neoForgePrefixForMinecraft(const QString& mcVersion) {
+    // Official NeoForge versioning:
+    // - MC 1.X.Y (X >= 20, e.g. 1.21.1 -> "21.1.", 1.21 -> "21.0.", 1.20.4 -> "20.4.")
+    // - MC 26.X.Y (2026+ releases, e.g. 26.3 -> "26.3.0.", 26.1.2 -> "26.1.2.")
+    static const QRegularExpression rx(QStringLiteral("^(\\d+)\\.(\\d+)(?:\\.(\\d+))?$"));
+    const auto m = rx.match(mcVersion.trimmed());
+    if (!m.hasMatch()) return {};
+    const int a = m.captured(1).toInt();
+    const int b = m.captured(2).toInt();
+    const int c = m.captured(3).isEmpty() ? 0 : m.captured(3).toInt();
+    if (a == 1) {
+        if (b < 20 || (b == 20 && c < 2)) return {}; // net.neoforged:neoforge starts at MC 1.20.2+
+        return QString("%1.%2.").arg(b).arg(c);
+    }
+    if (a >= 26) {
+        return QString("%1.%2.%3.").arg(a).arg(b).arg(c);
+    }
+    return {};
+}
+
 QString LoaderMetadataService::cacheKey(LoaderType loader, const QString& mcVersion) {
     return QString::number(static_cast<int>(loader)) + ":" + mcVersion.trimmed();
 }
@@ -85,6 +115,11 @@ QString LoaderMetadataService::forgePromotionsCacheFile() const {
 QString LoaderMetadataService::forgeMavenCacheFile() const {
     if (!m_paths) return {};
     return m_paths->sharedLoaderCacheDir(LoaderType::Forge) + "/maven-metadata.xml";
+}
+
+QString LoaderMetadataService::neoForgeMavenCacheFile() const {
+    if (!m_paths) return {};
+    return m_paths->sharedLoaderCacheDir(LoaderType::NeoForge) + "/maven-metadata.xml";
 }
 
 QString LoaderMetadataService::installerJarCacheFile(LoaderType loader,
@@ -238,6 +273,58 @@ bool LoaderMetadataService::parseForgeMetadata(const QByteArray& mavenMetadataXm
     return true;
 }
 
+bool LoaderMetadataService::parseNeoForgeMetadata(const QByteArray& mavenMetadataXml,
+                                                  const QString& mcVersion,
+                                                  QVector<LoaderVersionInfo>* out,
+                                                  QString* errorOut) {
+    const QString cleanMc = mcVersion.trimmed();
+    if (cleanMc.isEmpty() || !DataPaths::isValidVersionId(cleanMc)) {
+        if (errorOut) *errorOut = "Invalid Minecraft version for NeoForge metadata.";
+        return false;
+    }
+
+    const QString xmlText = QString::fromUtf8(mavenMetadataXml);
+    if (!xmlText.contains("<version>")) {
+        if (errorOut) *errorOut = "NeoForge Maven metadata XML is empty or invalid.";
+        return false;
+    }
+
+    const QString prefix = neoForgePrefixForMinecraft(cleanMc);
+    if (prefix.isEmpty()) {
+        if (out) out->clear();
+        return true; // Valid parse, unsupported MC version (e.g. 1.20.1 or older)
+    }
+
+    static const QRegularExpression rxVer(QStringLiteral("<version>\\s*([^<\\s]+)\\s*</version>"));
+    QStringList matched;
+    auto it = rxVer.globalMatch(xmlText);
+    while (it.hasNext()) {
+        const QString ver = it.next().captured(1).trimmed();
+        if (!ver.startsWith(prefix)) continue;
+        if (!DataPaths::isValidLoaderVersion(ver)) continue;
+        if (!matched.contains(ver)) matched.push_back(ver);
+    }
+
+    // Reverse Maven chronological order so newest compatible NeoForge version is index 0
+    QVector<LoaderVersionInfo> parsed;
+    parsed.reserve(matched.size());
+    for (int i = matched.size() - 1; i >= 0; --i) {
+        const QString& nv = matched[i];
+        LoaderVersionInfo info;
+        info.loader = LoaderType::NeoForge;
+        info.mcVersion = cleanMc;
+        info.version = nv;
+        info.stable = !nv.contains("beta", Qt::CaseInsensitive) && !nv.contains("alpha", Qt::CaseInsensitive);
+        info.recommended = false; // NeoForge does not classify "recommended"
+        info.latest = (i == matched.size() - 1);
+        info.sourceUrl = neoForgeInstallerJarUrl(nv);
+        parsed.push_back(info);
+    }
+
+    if (out) *out = parsed;
+    return true;
+}
+
 bool LoaderMetadataService::loadLoaderListFromDisk(LoaderType loader,
                                                    const QString& mcVersion,
                                                    QVector<LoaderVersionInfo>* out,
@@ -277,6 +364,21 @@ bool LoaderMetadataService::loadLoaderListFromDisk(LoaderType loader,
             *lastModifiedUtc = QFileInfo(mavenPath).lastModified().toUTC().toString(Qt::ISODate);
         }
         return parseForgeMetadata(mavenBytes, promoBytes, mcVersion, out, nullptr);
+    }
+
+    if (loader == LoaderType::NeoForge) {
+        const QString mavenPath = neoForgeMavenCacheFile();
+        if (mavenPath.isEmpty() || !QFileInfo::exists(mavenPath)) return false;
+
+        QFile mf(mavenPath);
+        if (!mf.open(QIODevice::ReadOnly)) return false;
+        const QByteArray mavenBytes = mf.readAll();
+        mf.close();
+
+        if (lastModifiedUtc) {
+            *lastModifiedUtc = QFileInfo(mavenPath).lastModified().toUTC().toString(Qt::ISODate);
+        }
+        return parseNeoForgeMetadata(mavenBytes, mcVersion, out, nullptr);
     }
 
     return false;
@@ -338,16 +440,12 @@ void LoaderMetadataService::fetchVersionsForMinecraft(LoaderType loader,
         return;
     }
 
-    // Sub-milestone 2.3B enables Forge; NeoForge follows in 2.3C
-    if (loader == LoaderType::NeoForge) {
-        res.state = LoaderQueryState::Error;
-        res.statusMessage = QString("NeoForge metadata integration is coming in Milestone 2.3C.");
-        emit versionsUpdated(loader, cleanMc, res);
-        return;
-    }
-
     if (loader == LoaderType::Forge) {
         fetchForgeVersionsForMinecraft(cleanMc, offlineMode, forceRefresh);
+        return;
+    }
+    if (loader == LoaderType::NeoForge) {
+        fetchNeoForgeVersionsForMinecraft(cleanMc, offlineMode, forceRefresh);
         return;
     }
 
@@ -741,6 +839,141 @@ void LoaderMetadataService::fetchForgeVersionsForMinecraft(const QString& mcVers
     });
 }
 
+void LoaderMetadataService::fetchNeoForgeVersionsForMinecraft(const QString& mcVersion,
+                                                              bool offlineMode,
+                                                              bool forceRefresh) {
+    const QString key = cacheKey(LoaderType::NeoForge, mcVersion);
+    if (!forceRefresh && m_memoryCache.contains(key)) {
+        const auto& cached = m_memoryCache.value(key);
+        if (cached.state == LoaderQueryState::Ready || cached.state == LoaderQueryState::Unsupported) {
+            emit versionsUpdated(LoaderType::NeoForge, mcVersion, cached);
+            return;
+        }
+    }
+
+    QVector<LoaderVersionInfo> diskVersions;
+    QString diskTs;
+    const bool hasDiskCache = loadLoaderListFromDisk(LoaderType::NeoForge, mcVersion, &diskVersions, &diskTs);
+
+    if (offlineMode) {
+        LoaderVersionQueryResult out;
+        out.loader = LoaderType::NeoForge;
+        out.mcVersion = mcVersion;
+        if (hasDiskCache) {
+            out.versions = diskVersions;
+            out.lastUpdatedUtc = diskTs;
+            out.state = diskVersions.isEmpty() ? LoaderQueryState::Unsupported : LoaderQueryState::OfflineCached;
+            out.statusMessage = diskVersions.isEmpty()
+                                    ? QString("Offline (cached): NeoForge does not support Minecraft %1.").arg(mcVersion)
+                                    : QString("Offline — using cached NeoForge versions (%1 available).").arg(diskVersions.size());
+        } else {
+            out.state = LoaderQueryState::Error;
+            out.statusMessage = QString("Offline and no cached NeoForge metadata for Minecraft %1.").arg(mcVersion);
+        }
+        m_memoryCache.insert(key, out);
+        emit versionsUpdated(LoaderType::NeoForge, mcVersion, out);
+        return;
+    }
+
+    if (!forceRefresh && hasDiskCache && !neoForgeMavenCacheFile().isEmpty()) {
+        const qint64 ageSecs = QFileInfo(neoForgeMavenCacheFile()).lastModified().secsTo(QDateTime::currentDateTime());
+        if (ageSecs >= 0 && ageSecs < 900) {
+            LoaderVersionQueryResult out;
+            out.loader = LoaderType::NeoForge;
+            out.mcVersion = mcVersion;
+            out.versions = diskVersions;
+            out.lastUpdatedUtc = diskTs;
+            out.state = diskVersions.isEmpty() ? LoaderQueryState::Unsupported : LoaderQueryState::Ready;
+            out.statusMessage = diskVersions.isEmpty()
+                                    ? QString("NeoForge does not support Minecraft %1.").arg(mcVersion)
+                                    : QString("%1 NeoForge versions available for Minecraft %2.").arg(diskVersions.size()).arg(mcVersion);
+            m_memoryCache.insert(key, out);
+            emit versionsUpdated(LoaderType::NeoForge, mcVersion, out);
+            return;
+        }
+    }
+
+    const QString inflightKey = "neoforge-global-fetch:" + mcVersion;
+    if (m_inFlightListReplies.contains(inflightKey) && m_inFlightListReplies.value(inflightKey)) {
+        return;
+    }
+
+    LoaderVersionQueryResult loading;
+    loading.loader = LoaderType::NeoForge;
+    loading.mcVersion = mcVersion;
+    loading.state = LoaderQueryState::Loading;
+    loading.versions = diskVersions;
+    loading.statusMessage = QString("Loading official NeoForge metadata for Minecraft %1...").arg(mcVersion);
+    emit versionsUpdated(LoaderType::NeoForge, mcVersion, loading);
+
+    QNetworkRequest mavenReq{QUrl(neoForgeMavenMetadataUrl())};
+    mavenReq.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.2.3 (Linux)");
+    mavenReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    mavenReq.setTransferTimeout(20000);
+
+    QNetworkReply* mavenReply = m_nam.get(mavenReq);
+    m_inFlightListReplies.insert(inflightKey, mavenReply);
+
+    connect(mavenReply, &QNetworkReply::finished, this, [this, mavenReply, mcVersion, key, inflightKey, hasDiskCache, diskVersions, diskTs]() {
+        m_inFlightListReplies.remove(inflightKey);
+        LoaderVersionQueryResult out;
+        out.loader = LoaderType::NeoForge;
+        out.mcVersion = mcVersion;
+
+        if (mavenReply->error() != QNetworkReply::NoError) {
+            const QString errStr = mavenReply->errorString();
+            mavenReply->deleteLater();
+            if (hasDiskCache) {
+                out.versions = diskVersions;
+                out.lastUpdatedUtc = diskTs;
+                out.state = diskVersions.isEmpty() ? LoaderQueryState::Unsupported : LoaderQueryState::OfflineCached;
+                out.statusMessage = QString("Network error (%1) — showing cached NeoForge versions.").arg(errStr);
+            } else {
+                out.state = LoaderQueryState::Error;
+                out.statusMessage = "Failed to load NeoForge metadata: " + errStr;
+            }
+            emit logMessage(LogSeverity::Warning, "ModLoader", out.statusMessage);
+            m_memoryCache.insert(key, out);
+            emit versionsUpdated(LoaderType::NeoForge, mcVersion, out);
+            return;
+        }
+
+        const QByteArray mavenBytes = mavenReply->readAll();
+        mavenReply->deleteLater();
+
+        QVector<LoaderVersionInfo> parsed;
+        QString parseErr;
+        if (!parseNeoForgeMetadata(mavenBytes, mcVersion, &parsed, &parseErr)) {
+            if (hasDiskCache) {
+                out.versions = diskVersions;
+                out.lastUpdatedUtc = diskTs;
+                out.state = LoaderQueryState::OfflineCached;
+                out.statusMessage = "Invalid NeoForge metadata response — preserved cached metadata.";
+            } else {
+                out.state = LoaderQueryState::Error;
+                out.statusMessage = parseErr;
+            }
+            m_memoryCache.insert(key, out);
+            emit versionsUpdated(LoaderType::NeoForge, mcVersion, out);
+            return;
+        }
+
+        saveRawAtomically(neoForgeMavenCacheFile(), mavenBytes);
+        out.versions = parsed;
+        out.lastUpdatedUtc = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+        if (parsed.isEmpty()) {
+            out.state = LoaderQueryState::Unsupported;
+            out.statusMessage = QString("NeoForge does not support Minecraft %1.").arg(mcVersion);
+        } else {
+            out.state = LoaderQueryState::Ready;
+            out.statusMessage = QString("%1 NeoForge versions available for Minecraft %2.").arg(parsed.size()).arg(mcVersion);
+        }
+        m_memoryCache.insert(key, out);
+        emit logMessage(LogSeverity::Info, "ModLoader", out.statusMessage);
+        emit versionsUpdated(LoaderType::NeoForge, mcVersion, out);
+    });
+}
+
 bool LoaderMetadataService::loadCachedInstallerBundle(LoaderType loader,
                                                       const QString& mcVersion,
                                                       const QString& loaderVersion,
@@ -802,6 +1035,8 @@ void LoaderMetadataService::prepareInstallerBundle(
     QString jarUrl;
     if (loader == LoaderType::Forge) {
         jarUrl = forgeInstallerJarUrl(mcVersion, loaderVersion);
+    } else if (loader == LoaderType::NeoForge) {
+        jarUrl = neoForgeInstallerJarUrl(loaderVersion);
     } else {
         if (callback) callback(false, {}, QString("Installer URL not configured for %1.").arg(loaderName(loader)));
         return;

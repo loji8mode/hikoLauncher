@@ -158,7 +158,7 @@ void DownloadManager::startTransfer(const DownloadRequest& req, int attempt) {
     QNetworkRequest netReq((QUrl(req.url)));
     netReq.setTransferTimeout(30000);
     netReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    netReq.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.2.2");
+    netReq.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.2.3");
 
     transfer->reply = m_nam.get(netReq);
     m_active.push_back(transfer);

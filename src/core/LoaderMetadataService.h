@@ -69,11 +69,19 @@ public:
                                    QVector<LoaderVersionInfo>* out,
                                    QString* errorOut = nullptr);
 
+    static bool parseNeoForgeMetadata(const QByteArray& mavenMetadataXml,
+                                      const QString& mcVersion,
+                                      QVector<LoaderVersionInfo>* out,
+                                      QString* errorOut = nullptr);
+
     static QString fabricLoaderListUrl(const QString& mcVersion);
     static QString fabricProfileJsonUrl(const QString& mcVersion, const QString& loaderVersion);
     static QString forgePromotionsUrl();
     static QString forgeMavenMetadataUrl();
     static QString forgeInstallerJarUrl(const QString& mcVersion, const QString& forgeVersion);
+    static QString neoForgeMavenMetadataUrl();
+    static QString neoForgeInstallerJarUrl(const QString& neoForgeVersion);
+    static QString neoForgePrefixForMinecraft(const QString& mcVersion);
 
     LoaderVersionQueryResult cachedVersions(LoaderType loader, const QString& mcVersion) const;
     void fetchVersionsForMinecraft(LoaderType loader,
@@ -122,6 +130,7 @@ private:
     QString loaderListCacheFile(LoaderType loader, const QString& mcVersion) const;
     QString forgePromotionsCacheFile() const;
     QString forgeMavenCacheFile() const;
+    QString neoForgeMavenCacheFile() const;
     QString installerJarCacheFile(LoaderType loader, const QString& mcVersion, const QString& loaderVersion) const;
     QString installProfileCacheFile(LoaderType loader, const QString& mcVersion, const QString& loaderVersion) const;
     bool loadLoaderListFromDisk(LoaderType loader,
@@ -134,6 +143,7 @@ private:
                                    PreparedInstallerBundle* out,
                                    QString* errorOut = nullptr) const;
     void fetchForgeVersionsForMinecraft(const QString& mcVersion, bool offlineMode, bool forceRefresh);
+    void fetchNeoForgeVersionsForMinecraft(const QString& mcVersion, bool offlineMode, bool forceRefresh);
     void saveRawAtomically(const QString& filePath, const QByteArray& bytes) const;
 
     const DataPaths* m_paths = nullptr;
