@@ -320,10 +320,11 @@ CreateInstanceDialog::CreateInstanceDialog(AppState* state,
         prof.installState = ProfileInstallState::NotInstalled;
         prof.installed = false;
         prof.useGlobalJava = m_globalJavaCheck->isChecked();
+        prof.javaOverrideMode = prof.useGlobalJava ? JavaOverrideMode::InheritGlobal : JavaOverrideMode::ManualPath;
         prof.javaPath = m_javaCombo->currentData().toString();
         prof.useGlobalMemory = m_globalMemCheck->isChecked();
-        prof.minRamMb = m_minRamSpin->value();
-        prof.maxRamMb = m_maxRamSpin->value();
+        prof.minRamMb = qMin(m_minRamSpin->value(), m_maxRamSpin->value());
+        prof.maxRamMb = qMax(m_minRamSpin->value(), m_maxRamSpin->value());
 
         if (mode == 0) {
             prof.origin = ProfileOrigin::StandardVersion;

@@ -8,9 +8,7 @@ namespace hiko {
 class MockData {
 public:
     static SystemProbeInfo probeSystemReadOnly();
-    static QVector<JavaRuntime> detectJavaRuntimesReadOnly();
 
-    static QVector<Account> createAccounts();
     static QVector<LaunchTarget> createLaunchTargets();
     static QVector<ContentProject> createContentProjects();
     static QVector<ProviderConfig> createProviders();

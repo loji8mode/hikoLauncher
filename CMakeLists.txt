@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(hikoLauncher VERSION 0.2.0 LANGUAGES CXX)
+project(hikoLauncher VERSION 0.2.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -16,10 +16,20 @@ set(HIKO_CORE_SOURCES
     src/core/BackendBoundary.h
     src/core/DataPaths.h
     src/core/DataPaths.cpp
+    src/core/DirectoryOpener.h
+    src/core/DirectoryOpener.cpp
     src/core/Database.h
     src/core/Database.cpp
+    src/core/AccountRepository.h
+    src/core/AccountRepository.cpp
     src/core/MinecraftVersionService.h
     src/core/MinecraftVersionService.cpp
+    src/core/JavaRuntimeService.h
+    src/core/JavaRuntimeService.cpp
+    src/core/JavaInstallerService.h
+    src/core/JavaInstallerService.cpp
+    src/core/LaunchConfig.h
+    src/core/LaunchConfig.cpp
     src/core/ProfileRepository.h
     src/core/ProfileRepository.cpp
     src/core/MockData.h
@@ -52,6 +62,8 @@ set(HIKO_GUI_SOURCES
     src/dialogs/SecondaryManagerDialogs.cpp
     src/dialogs/CreateInstanceDialog.h
     src/dialogs/CreateInstanceDialog.cpp
+    src/dialogs/JavaInstallDialog.h
+    src/dialogs/JavaInstallDialog.cpp
     src/dialogs/DependencyDialog.h
     src/dialogs/DependencyDialog.cpp
     src/dialogs/ContentDetailDialog.h

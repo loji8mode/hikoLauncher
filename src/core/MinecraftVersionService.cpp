@@ -7,6 +7,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkRequest>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSqlError>
 #include <QSqlQuery>
@@ -107,6 +108,7 @@ bool MinecraftVersionService::loadFromCache() {
 
     // 1. Primary cache: SQLite mc_versions table
     if (m_db && m_db->isOpen()) {
+        loadJavaRequirementsFromDatabase();
         QSqlQuery q(m_db->connection());
         if (q.exec("SELECT id, type, url, release_time, updated_time, sha1, compliance_level "
                    "FROM mc_versions ORDER BY sort_order ASC")) {
@@ -371,6 +373,228 @@ QString MinecraftVersionService::statusSummary() const {
             return "Failed to load version metadata";
     }
     return {};
+}
+
+static MinecraftJavaRequirement buildReqFromMajor(const QString& mcVersionId,
+                                                  int major,
+                                                  const QString& component,
+                                                  JavaRequirementSource source) {
+    MinecraftJavaRequirement req;
+    req.mcVersionId = mcVersionId;
+    req.component = component;
+    req.source = source;
+
+    if (major <= 8) {
+        // Legacy Minecraft (<= 1.16.5 / LaunchWrapper / LWJGL 2) requires Java 8 specifically
+        req.recommendedMajor = 8;
+        req.minMajor = 8;
+        req.maxMajor = 8;
+    } else if (major == 16) {
+        req.recommendedMajor = 17;
+        req.minMajor = 16;
+        req.maxMajor = 21;
+    } else if (major == 17) {
+        req.recommendedMajor = 17;
+        req.minMajor = 17;
+        req.maxMajor = 21;
+    } else if (major == 21) {
+        req.recommendedMajor = 21;
+        req.minMajor = 21;
+        req.maxMajor = 25;
+    } else {
+        // Modern 25+ or future Mojang major requirements — exact major preferred (do not assume newest works)
+        req.recommendedMajor = major;
+        req.minMajor = major;
+        req.maxMajor = major;
+    }
+
+    const QString srcLabel = (source == JavaRequirementSource::MojangMetadata)
+                                 ? "Official Mojang metadata"
+                                 : "Fallback compatibility rule";
+    if (req.minMajor == req.maxMajor) {
+        req.summary = QString("Requires Java %1 (%2)").arg(req.recommendedMajor).arg(srcLabel);
+    } else {
+        req.summary = QString("Recommends Java %1 (compatible: %2–%3; %4)")
+                          .arg(req.recommendedMajor)
+                          .arg(req.minMajor)
+                          .arg(req.maxMajor)
+                          .arg(srcLabel);
+    }
+    return req;
+}
+
+bool MinecraftVersionService::parseVersionPackageJavaRequirement(const QByteArray& rawJson,
+                                                                 const QString& mcVersionId,
+                                                                 MinecraftJavaRequirement* out,
+                                                                 QString* errorOut) {
+    QJsonParseError pe;
+    const QJsonDocument doc = QJsonDocument::fromJson(rawJson, &pe);
+    if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
+        if (errorOut) *errorOut = "Invalid Minecraft version package JSON: " + pe.errorString();
+        return false;
+    }
+
+    const QJsonObject root = doc.object();
+    const QJsonObject jv = root.value("javaVersion").toObject();
+    const int major = jv.value("majorVersion").toInt(0);
+    if (major <= 0 || major > 99) {
+        if (errorOut) *errorOut = "Package JSON does not contain a valid javaVersion.majorVersion field.";
+        return false;
+    }
+
+    const QString component = jv.value("component").toString().trimmed();
+    if (out) {
+        *out = buildReqFromMajor(mcVersionId, major, component, JavaRequirementSource::MojangMetadata);
+    }
+    return true;
+}
+
+MinecraftJavaRequirement MinecraftVersionService::fallbackJavaRequirement(const QString& mcVersionId, LoaderType loader) {
+    Q_UNUSED(loader); // Reserved for Milestone 2.3 loader-specific Java constraints
+    const QString v = mcVersionId.trimmed();
+
+    // Parse major.minor(.patch) numeric releases
+    static const QRegularExpression relRx(QStringLiteral("^(\\d+)\\.(\\d+)(?:\\.(\\d+))?"));
+    const QRegularExpressionMatch m = relRx.match(v);
+    if (m.hasMatch()) {
+        const int a = m.captured(1).toInt();
+        const int b = m.captured(2).toInt();
+        const int c = m.captured(3).isEmpty() ? 0 : m.captured(3).toInt();
+
+        if (a >= 26) {
+            // Minecraft 2026+ releases (26.x) use Java 25 (java-runtime-epsilon)
+            return buildReqFromMajor(v, 25, "java-runtime-epsilon", JavaRequirementSource::FallbackRule);
+        }
+        if (a == 1) {
+            if (b >= 21 || (b == 20 && c >= 5)) {
+                return buildReqFromMajor(v, 21, "java-runtime-delta", JavaRequirementSource::FallbackRule);
+            }
+            if (b >= 18) {
+                return buildReqFromMajor(v, 17, "java-runtime-gamma", JavaRequirementSource::FallbackRule);
+            }
+            if (b == 17) {
+                return buildReqFromMajor(v, 16, "java-runtime-alpha", JavaRequirementSource::FallbackRule);
+            }
+            // 1.16.5 and earlier (including 1.12.2, 1.8.9, 1.7.10, etc.)
+            return buildReqFromMajor(v, 8, "jre-legacy", JavaRequirementSource::FallbackRule);
+        }
+    }
+
+    // Modern weekly snapshots (YYwWWx)
+    static const QRegularExpression snapRx(QStringLiteral("^(\\d{2})w(\\d{2})"));
+    const QRegularExpressionMatch sm = snapRx.match(v);
+    if (sm.hasMatch()) {
+        const int yr = sm.captured(1).toInt();
+        const int wk = sm.captured(2).toInt();
+        if (yr >= 26) return buildReqFromMajor(v, 25, "java-runtime-epsilon", JavaRequirementSource::FallbackRule);
+        if (yr > 24 || (yr == 24 && wk >= 14)) return buildReqFromMajor(v, 21, "java-runtime-delta", JavaRequirementSource::FallbackRule);
+        if (yr >= 21 && (yr > 21 || wk >= 19)) return buildReqFromMajor(v, 17, "java-runtime-gamma", JavaRequirementSource::FallbackRule);
+        return buildReqFromMajor(v, 8, "jre-legacy", JavaRequirementSource::FallbackRule);
+    }
+
+    // Historical Beta / Alpha / Infdev / Classic versions
+    if (v.startsWith("b1.", Qt::CaseInsensitive) || v.startsWith("a1.", Qt::CaseInsensitive) ||
+        v.startsWith("c0.", Qt::CaseInsensitive) || v.startsWith("rd-", Qt::CaseInsensitive) ||
+        v.startsWith("inf-", Qt::CaseInsensitive)) {
+        return buildReqFromMajor(v, 8, "jre-legacy", JavaRequirementSource::FallbackRule);
+    }
+
+    // Safe modern fallback
+    return buildReqFromMajor(v, 21, "java-runtime-delta", JavaRequirementSource::FallbackRule);
+}
+
+void MinecraftVersionService::loadJavaRequirementsFromDatabase() {
+    m_javaReqCache.clear();
+    if (!m_db || !m_db->isOpen()) return;
+    QSqlQuery q(m_db->connection());
+    if (!q.exec("SELECT mc_version_id, required_major, component, source FROM mc_version_java_reqs")) {
+        return;
+    }
+    while (q.next()) {
+        const QString verId = q.value(0).toString();
+        const int major = q.value(1).toInt();
+        const QString comp = q.value(2).toString();
+        const QString src = q.value(3).toString();
+        const auto reqSrc = (src == "mojang_package")
+                                ? JavaRequirementSource::MojangMetadata
+                                : JavaRequirementSource::FallbackRule;
+        m_javaReqCache.insert(verId, buildReqFromMajor(verId, major, comp, reqSrc));
+    }
+}
+
+bool MinecraftVersionService::saveJavaRequirementToDatabase(const MinecraftJavaRequirement& req, const QString& sha1) {
+    if (!m_db || !m_db->isOpen()) return false;
+    QSqlQuery q(m_db->connection());
+    q.prepare("INSERT INTO mc_version_java_reqs(mc_version_id, required_major, component, source, package_sha1, fetched_at) "
+              "VALUES (?, ?, ?, ?, ?, ?) "
+              "ON CONFLICT(mc_version_id) DO UPDATE SET "
+              "required_major = excluded.required_major, component = excluded.component, "
+              "source = excluded.source, package_sha1 = excluded.package_sha1, fetched_at = excluded.fetched_at");
+    q.addBindValue(req.mcVersionId);
+    q.addBindValue(req.recommendedMajor);
+    q.addBindValue(req.component.isNull() ? QStringLiteral("") : req.component);
+    q.addBindValue(req.source == JavaRequirementSource::MojangMetadata ? QStringLiteral("mojang_package")
+                                                                      : QStringLiteral("fallback"));
+    q.addBindValue(sha1.isNull() ? QStringLiteral("") : sha1);
+    q.addBindValue(QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+    return q.exec();
+}
+
+bool MinecraftVersionService::ingestVersionPackageJson(const QString& mcVersionId,
+                                                       const QByteArray& rawJson,
+                                                       const QString& packageSha1,
+                                                       QString* errorOut) {
+    MinecraftJavaRequirement req;
+    if (!parseVersionPackageJavaRequirement(rawJson, mcVersionId, &req, errorOut)) {
+        return false;
+    }
+    m_javaReqCache.insert(mcVersionId, req);
+    saveJavaRequirementToDatabase(req, packageSha1);
+    emit versionJavaRequirementUpdated(mcVersionId);
+    return true;
+}
+
+MinecraftJavaRequirement MinecraftVersionService::javaRequirementForVersion(const QString& mcVersionId,
+                                                                            LoaderType loader) const {
+    const auto it = m_javaReqCache.constFind(mcVersionId);
+    if (it != m_javaReqCache.constEnd()) {
+        return it.value();
+    }
+    return fallbackJavaRequirement(mcVersionId, loader);
+}
+
+void MinecraftVersionService::ensureVersionJavaMetadata(const QString& mcVersionId, bool offlineMode) {
+    if (mcVersionId.isEmpty() || offlineMode) return;
+    if (m_javaReqCache.contains(mcVersionId)) return;
+    if (m_inFlightPkgFetches.contains(mcVersionId)) return;
+
+    const auto* entry = findVersion(mcVersionId);
+    if (!entry || entry->url.isEmpty()) return;
+
+    m_inFlightPkgFetches.insert(mcVersionId);
+    const QString sha1 = entry->sha1;
+    QNetworkRequest req(QUrl(entry->url));
+    req.setTransferTimeout(10000);
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.2.1");
+
+    QNetworkReply* reply = m_nam.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, mcVersionId, sha1]() {
+        m_inFlightPkgFetches.remove(mcVersionId);
+        if (reply->error() != QNetworkReply::NoError) {
+            reply->deleteLater();
+            return;
+        }
+        const QByteArray payload = reply->readAll();
+        reply->deleteLater();
+        QString err;
+        if (ingestVersionPackageJson(mcVersionId, payload, sha1, &err)) {
+            const auto reqInfo = javaRequirementForVersion(mcVersionId);
+            emit logMessage(LogSeverity::Info, "JavaCompat",
+                            QString("Cached official Java requirement for Minecraft %1: Java %2 (%3).")
+                                .arg(mcVersionId).arg(reqInfo.recommendedMajor).arg(reqInfo.component));
+        }
+    });
 }
 
 } // namespace hiko

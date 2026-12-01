@@ -1,4 +1,5 @@
 #include "SecondaryManagerDialogs.h"
+#include "../core/DirectoryOpener.h"
 #include "SystemDialogs.h"
 #include "../widgets/Badge.h"
 #include "../widgets/EmptyErrorLoading.h"
@@ -236,7 +237,8 @@ BackupManagerDialog::BackupManagerDialog(AppState* state, QWidget* parent)
         }
     });
     connect(openDirBtn, &QPushButton::clicked, this, [this]() {
-        QMessageBox::information(this, "Backup Folder (Mock)", m_state->settings().backupDir);
+        const auto res = DirectoryOpener::openDirectory(m_state->dataPaths().backupsDir(), true);
+        if (!res.ok) QMessageBox::warning(this, "Unable to Open Backup Folder", res.errorMessage);
     });
     connect(delBtn, &QPushButton::clicked, this, [this]() {
         if (const auto* b = selectedBackup()) {

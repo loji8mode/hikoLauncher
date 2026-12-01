@@ -35,6 +35,12 @@ public:
     bool setProfileIcon(const QString& id, const QString& iconKey, const QString& managedIconPath, QString* errorOut = nullptr);
     bool setProfileCover(const QString& id, const QString& coverKey, const QString& managedCoverPath, QString* errorOut = nullptr);
 
+    // Safe reference cleanup / queries (Milestone 2.1)
+    int clearAccountOverrideReferences(const QString& accountId);
+    QStringList profileNamesReferencingAccount(const QString& accountId) const;
+    QStringList profileNamesReferencingJavaPath(const QString& executablePath, const QString& canonicalPath = QString()) const;
+    int clearJavaPathReferences(const QString& executablePath, const QString& canonicalPath = QString());
+
     // Refresh real on-disk content listings (mods, saves, resourcepacks, shaderpacks, datapacks)
     void refreshDiskContent(const QString& id);
 

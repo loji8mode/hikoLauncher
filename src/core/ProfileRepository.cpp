@@ -37,7 +37,8 @@ bool ProfileRepository::loadAll(QString* errorOut) {
         "icon_key, custom_icon_path, cover_key, custom_cover_path, source_metadata, description, "
         "game_dir, install_state, created_at, updated_at, last_played_at, "
         "use_global_java, java_path, use_global_memory, min_ram_mb, max_ram_mb, custom_jvm_args, "
-        "account_override_id, enable_gamemode, enable_mangohud, window_width, window_height, start_maximized "
+        "account_override_id, enable_gamemode, enable_mangohud, window_width, window_height, start_maximized, "
+        "java_override_mode, use_global_jvm_args, use_global_window, fullscreen, use_global_perf "
         "FROM profiles ORDER BY updated_at DESC, created_at DESC";
 
     if (!q.exec(sql)) {
@@ -81,6 +82,12 @@ bool ProfileRepository::loadAll(QString* errorOut) {
         p.windowWidth = q.value(27).toString();
         p.windowHeight = q.value(28).toString();
         p.startMaximized = q.value(29).toInt() != 0;
+        p.javaOverrideMode = static_cast<JavaOverrideMode>(q.value(30).toInt());
+        p.useGlobalJava = (p.javaOverrideMode == JavaOverrideMode::InheritGlobal);
+        p.useGlobalJvmArgs = q.value(31).toInt() != 0;
+        p.useGlobalWindow = q.value(32).toInt() != 0;
+        p.fullscreen = q.value(33).toInt() != 0;
+        p.useGlobalPerf = q.value(34).toInt() != 0;
         p.sizeText = p.installed ? "Installed" : "Not installed";
 
         populateDiskContent(p);
@@ -193,6 +200,8 @@ QString ProfileRepository::createProfile(const GameProfile& input, QString* erro
         return {};
     }
 
+    p.useGlobalJava = (p.javaOverrideMode == JavaOverrideMode::InheritGlobal);
+
     QSqlQuery q(m_db->connection());
     q.prepare(
         "INSERT INTO profiles ("
@@ -200,8 +209,9 @@ QString ProfileRepository::createProfile(const GameProfile& input, QString* erro
         "icon_key, custom_icon_path, cover_key, custom_cover_path, source_metadata, description, "
         "game_dir, install_state, created_at, updated_at, last_played_at, "
         "use_global_java, java_path, use_global_memory, min_ram_mb, max_ram_mb, custom_jvm_args, "
-        "account_override_id, enable_gamemode, enable_mangohud, window_width, window_height, start_maximized"
-        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+        "account_override_id, enable_gamemode, enable_mangohud, window_width, window_height, start_maximized, "
+        "java_override_mode, use_global_jvm_args, use_global_window, fullscreen, use_global_perf"
+        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
 
     auto nonNull = [](const QString& s) -> QString { return s.isNull() ? QStringLiteral("") : s; };
     q.addBindValue(nonNull(p.id));
@@ -233,6 +243,11 @@ QString ProfileRepository::createProfile(const GameProfile& input, QString* erro
     q.addBindValue(nonNull(p.windowWidth));
     q.addBindValue(nonNull(p.windowHeight));
     q.addBindValue(p.startMaximized ? 1 : 0);
+    q.addBindValue(static_cast<int>(p.javaOverrideMode));
+    q.addBindValue(p.useGlobalJvmArgs ? 1 : 0);
+    q.addBindValue(p.useGlobalWindow ? 1 : 0);
+    q.addBindValue(p.fullscreen ? 1 : 0);
+    q.addBindValue(p.useGlobalPerf ? 1 : 0);
 
     if (!q.exec() || !m_db->commitTransaction()) {
         const QString err = q.lastError().isValid() ? q.lastError().text() : "Failed to commit profile insert.";
@@ -287,6 +302,8 @@ bool ProfileRepository::updateProfile(const GameProfile& updated, QString* error
         return false;
     }
 
+    p.useGlobalJava = (p.javaOverrideMode == JavaOverrideMode::InheritGlobal);
+
     QSqlQuery q(m_db->connection());
     q.prepare(
         "UPDATE profiles SET "
@@ -294,7 +311,8 @@ bool ProfileRepository::updateProfile(const GameProfile& updated, QString* error
         "icon_key=?, custom_icon_path=?, cover_key=?, custom_cover_path=?, source_metadata=?, description=?, "
         "install_state=?, updated_at=?, "
         "use_global_java=?, java_path=?, use_global_memory=?, min_ram_mb=?, max_ram_mb=?, custom_jvm_args=?, "
-        "account_override_id=?, enable_gamemode=?, enable_mangohud=?, window_width=?, window_height=?, start_maximized=? "
+        "account_override_id=?, enable_gamemode=?, enable_mangohud=?, window_width=?, window_height=?, start_maximized=?, "
+        "java_override_mode=?, use_global_jvm_args=?, use_global_window=?, fullscreen=?, use_global_perf=? "
         "WHERE id=?");
 
     auto nonNull = [](const QString& s) -> QString { return s.isNull() ? QStringLiteral("") : s; };
@@ -324,6 +342,11 @@ bool ProfileRepository::updateProfile(const GameProfile& updated, QString* error
     q.addBindValue(nonNull(p.windowWidth));
     q.addBindValue(nonNull(p.windowHeight));
     q.addBindValue(p.startMaximized ? 1 : 0);
+    q.addBindValue(static_cast<int>(p.javaOverrideMode));
+    q.addBindValue(p.useGlobalJvmArgs ? 1 : 0);
+    q.addBindValue(p.useGlobalWindow ? 1 : 0);
+    q.addBindValue(p.fullscreen ? 1 : 0);
+    q.addBindValue(p.useGlobalPerf ? 1 : 0);
     q.addBindValue(nonNull(p.id));
 
     if (!q.exec() || !m_db->commitTransaction()) {
@@ -597,6 +620,90 @@ void ProfileRepository::populateDiskContent(GameProfile& p) const {
             }
         }
     }
+}
+
+QStringList ProfileRepository::profileNamesReferencingAccount(const QString& accountId) const {
+    QStringList names;
+    if (accountId.isEmpty()) return names;
+    for (const auto& p : m_profiles) {
+        if (p.accountOverrideId == accountId) names.push_back(p.name);
+    }
+    return names;
+}
+
+int ProfileRepository::clearAccountOverrideReferences(const QString& accountId) {
+    if (accountId.isEmpty() || !m_db || !m_db->isOpen()) return 0;
+    int affected = 0;
+    for (const auto& p : m_profiles) {
+        if (p.accountOverrideId == accountId) ++affected;
+    }
+    if (affected == 0) return 0;
+
+    QSqlQuery q(m_db->connection());
+    q.prepare("UPDATE profiles SET account_override_id = '' WHERE account_override_id = ?");
+    q.addBindValue(accountId);
+    if (!q.exec()) return 0;
+
+    for (auto& p : m_profiles) {
+        if (p.accountOverrideId == accountId) {
+            p.accountOverrideId.clear();
+            emit profileUpdated(p.id);
+        }
+    }
+    emit profilesChanged();
+    return affected;
+}
+
+static bool javaPathMatches(const QString& profileJavaPath, const QString& exePath, const QString& canonPath) {
+    if (profileJavaPath.isEmpty()) return false;
+    if (profileJavaPath == exePath) return true;
+    if (!canonPath.isEmpty() && profileJavaPath == canonPath) return true;
+    const QString profCanon = QFileInfo(profileJavaPath).canonicalFilePath();
+    if (!profCanon.isEmpty() && (profCanon == exePath || (!canonPath.isEmpty() && profCanon == canonPath))) {
+        return true;
+    }
+    return false;
+}
+
+QStringList ProfileRepository::profileNamesReferencingJavaPath(const QString& executablePath,
+                                                               const QString& canonicalPath) const {
+    QStringList names;
+    if (executablePath.isEmpty() && canonicalPath.isEmpty()) return names;
+    for (const auto& p : m_profiles) {
+        if (p.javaOverrideMode == JavaOverrideMode::ManualPath &&
+            javaPathMatches(p.javaPath, executablePath, canonicalPath)) {
+            names.push_back(p.name);
+        }
+    }
+    return names;
+}
+
+int ProfileRepository::clearJavaPathReferences(const QString& executablePath, const QString& canonicalPath) {
+    if ((executablePath.isEmpty() && canonicalPath.isEmpty()) || !m_db || !m_db->isOpen()) return 0;
+    int affected = 0;
+    if (!m_db->beginTransaction()) return 0;
+
+    for (auto& p : m_profiles) {
+        if (p.javaOverrideMode == JavaOverrideMode::ManualPath &&
+            javaPathMatches(p.javaPath, executablePath, canonicalPath)) {
+            QSqlQuery q(m_db->connection());
+            q.prepare("UPDATE profiles SET use_global_java = 1, java_override_mode = 0, java_path = '' WHERE id = ?");
+            q.addBindValue(p.id);
+            if (q.exec()) {
+                p.useGlobalJava = true;
+                p.javaOverrideMode = JavaOverrideMode::InheritGlobal;
+                p.javaPath.clear();
+                ++affected;
+            }
+        }
+    }
+
+    if (!m_db->commitTransaction()) {
+        m_db->rollbackTransaction();
+        return 0;
+    }
+    if (affected > 0) emit profilesChanged();
+    return affected;
 }
 
 } // namespace hiko

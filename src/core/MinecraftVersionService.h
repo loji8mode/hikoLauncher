@@ -4,10 +4,12 @@
 #include "Database.h"
 #include "Models.h"
 
+#include <QHash>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QObject>
 #include <QPointer>
+#include <QSet>
 #include <QVector>
 
 namespace hiko {
@@ -63,14 +65,32 @@ public:
     bool hasCachedData() const { return !m_versions.isEmpty(); }
     bool isCacheFresh(int maxAgeSeconds = 6 * 3600) const;
 
+    // Per-version Minecraft Java compatibility metadata (Milestone 2.1, §8)
+    static bool parseVersionPackageJavaRequirement(const QByteArray& rawJson,
+                                                   const QString& mcVersionId,
+                                                   MinecraftJavaRequirement* out,
+                                                   QString* errorOut = nullptr);
+    static MinecraftJavaRequirement fallbackJavaRequirement(const QString& mcVersionId,
+                                                            LoaderType loader = LoaderType::Vanilla);
+    bool ingestVersionPackageJson(const QString& mcVersionId,
+                                  const QByteArray& rawJson,
+                                  const QString& packageSha1 = QString(),
+                                  QString* errorOut = nullptr);
+    MinecraftJavaRequirement javaRequirementForVersion(const QString& mcVersionId,
+                                                       LoaderType loader = LoaderType::Vanilla) const;
+    void ensureVersionJavaMetadata(const QString& mcVersionId, bool offlineMode = false);
+
 signals:
     void versionsChanged();
     void stateChanged(MetadataFetchState state);
+    void versionJavaRequirementUpdated(const QString& mcVersionId);
     void logMessage(LogSeverity severity, const QString& source, const QString& message);
 
 private:
     bool saveToDatabase(const ManifestParseResult& parsed, const QString& timestampIso, QString* errorOut);
     void saveRawCacheFile(const QByteArray& rawJson);
+    void loadJavaRequirementsFromDatabase();
+    bool saveJavaRequirementToDatabase(const MinecraftJavaRequirement& req, const QString& sha1);
 
     Database* m_db = nullptr;
     const DataPaths* m_paths = nullptr;
@@ -79,6 +99,8 @@ private:
 
     QString m_manifestUrl = QString::fromLatin1(kMojangManifestUrl);
     QVector<MinecraftVersionEntry> m_versions;
+    QHash<QString, MinecraftJavaRequirement> m_javaReqCache;
+    QSet<QString> m_inFlightPkgFetches;
     QString m_latestRelease;
     QString m_latestSnapshot;
     QString m_lastFetchedAt;

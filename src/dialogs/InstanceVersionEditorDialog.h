@@ -39,6 +39,7 @@ private:
     QWidget* buildLaunchSettingsPage();
     QWidget* buildBackupsPage();
     QWidget* buildLogsPage();
+    void refreshEffectiveConfigPreview();
     void commitTargetChanges();
 
     AppState* m_state = nullptr;
@@ -78,19 +79,29 @@ private:
     // Multiplayer Servers
     QTableWidget* m_mpTable = nullptr;
 
-    // Java & Memory / Launch Settings
-    QCheckBox* m_useGlobalJava = nullptr;
+    // Java & Memory / Launch Settings (Milestone 2.1 real overrides + effective config)
+    QComboBox* m_javaModeCombo = nullptr;
     QComboBox* m_javaCombo = nullptr;
+    QLineEdit* m_javaManualEdit = nullptr;
+    QPushButton* m_javaBrowseBtn = nullptr;
+    QLabel* m_javaReqLbl = nullptr;
+    QLabel* m_javaEffLbl = nullptr;
     QCheckBox* m_useGlobalMem = nullptr;
     QSpinBox* m_minRamSpin = nullptr;
     QSpinBox* m_maxRamSpin = nullptr;
+    QLabel* m_memWarnLbl = nullptr;
+    QCheckBox* m_useGlobalPerf = nullptr;
     QCheckBox* m_gameModeChk = nullptr;
     QCheckBox* m_mangoHudChk = nullptr;
+    QCheckBox* m_useGlobalJvm = nullptr;
     QLineEdit* m_jvmArgsEdit = nullptr;
+    QCheckBox* m_useGlobalWin = nullptr;
     QLineEdit* m_winWEdit = nullptr;
     QLineEdit* m_winHEdit = nullptr;
     QCheckBox* m_startMaxChk = nullptr;
+    QCheckBox* m_fullscreenChk = nullptr;
     QComboBox* m_accountOverrideCombo = nullptr;
+    QLabel* m_effSummaryLbl = nullptr;
 
     LogViewerWidget* m_logsWidget = nullptr;
 };

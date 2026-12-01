@@ -167,6 +167,34 @@ bool Database::runMigrations(QString* errorOut) {
         currentVer = 1;
     }
 
+    if (currentVer < 2) {
+        if (!db.transaction()) {
+            m_lastError = "Failed to start schema v2 migration transaction: " + db.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            return false;
+        }
+        if (!applyMigrationV2(db, errorOut)) {
+            db.rollback();
+            return false;
+        }
+        QSqlQuery mark(db);
+        mark.prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)");
+        mark.addBindValue(2);
+        mark.addBindValue(QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+        if (!mark.exec()) {
+            m_lastError = "Failed to record schema v2 migration: " + mark.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            db.rollback();
+            return false;
+        }
+        if (!db.commit()) {
+            m_lastError = "Failed to commit schema v2 migration: " + db.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            return false;
+        }
+        currentVer = 2;
+    }
+
     m_schemaVersion = currentVer;
     return true;
 }
@@ -233,6 +261,106 @@ bool Database::applyMigrationV1(QSqlDatabase& db, QString* errorOut) {
             return false;
         }
     }
+    return true;
+}
+
+static bool tableHasColumn(QSqlDatabase& db, const QString& tableName, const QString& columnName) {
+    QSqlQuery q(db);
+    if (!q.exec(QString("PRAGMA table_info(%1)").arg(tableName))) return false;
+    while (q.next()) {
+        if (q.value(1).toString().compare(columnName, Qt::CaseInsensitive) == 0) return true;
+    }
+    return false;
+}
+
+bool Database::applyMigrationV2(QSqlDatabase& db, QString* errorOut) {
+    const QStringList ddl = {
+        R"(
+        CREATE TABLE IF NOT EXISTS accounts (
+            id TEXT PRIMARY KEY,
+            username TEXT NOT NULL,
+            account_type INTEGER NOT NULL DEFAULT 0,
+            is_default INTEGER NOT NULL DEFAULT 0,
+            avatar_color TEXT NOT NULL DEFAULT '#72D6A0',
+            avatar_path TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            last_used_at TEXT
+        )
+        )",
+        "CREATE INDEX IF NOT EXISTS idx_accounts_created ON accounts(created_at ASC)",
+        R"(
+        CREATE TABLE IF NOT EXISTS java_runtimes (
+            id TEXT PRIMARY KEY,
+            executable_path TEXT NOT NULL UNIQUE,
+            canonical_path TEXT NOT NULL DEFAULT '',
+            version_string TEXT NOT NULL DEFAULT '',
+            major_version INTEGER NOT NULL DEFAULT 0,
+            minor_version INTEGER NOT NULL DEFAULT 0,
+            patch_version INTEGER NOT NULL DEFAULT 0,
+            vendor TEXT NOT NULL DEFAULT '',
+            arch TEXT NOT NULL DEFAULT '',
+            origin INTEGER NOT NULL DEFAULT 0,
+            validation_status INTEGER NOT NULL DEFAULT 5,
+            status_message TEXT NOT NULL DEFAULT '',
+            last_checked_at TEXT NOT NULL DEFAULT ''
+        )
+        )",
+        "CREATE INDEX IF NOT EXISTS idx_java_major ON java_runtimes(major_version DESC)",
+        R"(
+        CREATE TABLE IF NOT EXISTS mc_version_java_reqs (
+            mc_version_id TEXT PRIMARY KEY,
+            required_major INTEGER NOT NULL,
+            component TEXT NOT NULL DEFAULT '',
+            source TEXT NOT NULL DEFAULT 'mojang_package',
+            package_sha1 TEXT NOT NULL DEFAULT '',
+            fetched_at TEXT NOT NULL
+        )
+        )"
+    };
+
+    QSqlQuery q(db);
+    for (const QString& sql : ddl) {
+        if (!q.exec(sql)) {
+            m_lastError = "Schema migration v2 failed: " + q.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            return false;
+        }
+    }
+
+    // Safe additive columns on existing v1 profiles table (preserves 100% of existing profiles)
+    const QList<QPair<QString, QString>> profileAdditions = {
+        {"java_override_mode", "INTEGER NOT NULL DEFAULT 0"},
+        {"use_global_jvm_args", "INTEGER NOT NULL DEFAULT 1"},
+        {"use_global_window", "INTEGER NOT NULL DEFAULT 1"},
+        {"fullscreen", "INTEGER NOT NULL DEFAULT 0"},
+        {"use_global_perf", "INTEGER NOT NULL DEFAULT 1"}
+    };
+    for (const auto& col : profileAdditions) {
+        if (!tableHasColumn(db, "profiles", col.first)) {
+            const QString alterSql = QString("ALTER TABLE profiles ADD COLUMN %1 %2").arg(col.first, col.second);
+            if (!q.exec(alterSql)) {
+                m_lastError = QString("Schema migration v2 failed adding column %1: %2").arg(col.first, q.lastError().text());
+                if (errorOut) *errorOut = m_lastError;
+                return false;
+            }
+        }
+    }
+
+    // Backfill java_override_mode from v1 use_global_java / java_path for migrated profiles
+    if (!q.exec("UPDATE profiles SET java_override_mode = CASE WHEN use_global_java = 0 AND length(trim(java_path)) > 0 THEN 2 ELSE 0 END WHERE java_override_mode = 0")) {
+        m_lastError = "Schema migration v2 backfill failed: " + q.lastError().text();
+        if (errorOut) *errorOut = m_lastError;
+        return false;
+    }
+
+    // Backfill use_global_jvm_args = 0 if a v1 profile already had custom_jvm_args
+    if (!q.exec("UPDATE profiles SET use_global_jvm_args = 0 WHERE length(trim(custom_jvm_args)) > 0")) {
+        m_lastError = "Schema migration v2 jvm args backfill failed: " + q.lastError().text();
+        if (errorOut) *errorOut = m_lastError;
+        return false;
+    }
+
     return true;
 }
 

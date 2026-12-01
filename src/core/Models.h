@@ -42,17 +42,24 @@ inline QString versionCategoryName(VersionCategory c) {
 }
 
 enum class AccountType {
-    Local,
-    Microsoft
+    Local = 0,
+    Microsoft = 1
 };
 
+inline QString accountTypeName(AccountType t) {
+    return t == AccountType::Microsoft ? "Microsoft Account" : "Local Account";
+}
+
 struct Account {
-    QString id;
+    QString id;               // Stable UUID (never keyed by display name)
     QString username;
     AccountType type = AccountType::Local;
     bool isDefault = false;
-    QString statusText;       // e.g. "Local offline profile" / "Microsoft (Mock - Not Authenticated)"
+    QString statusText;       // e.g. "Local offline account"
     QString avatarColor;      // Hex color for avatar emblem
+    QString avatarPath;       // Optional managed custom avatar image path
+    QString createdAt;        // ISO-8601 UTC
+    QString updatedAt;        // ISO-8601 UTC
     QString lastUsed;
 };
 
@@ -187,6 +194,12 @@ enum class MetadataFetchState {
     ErrorNoCache
 };
 
+enum class JavaOverrideMode {
+    InheritGlobal = 0,
+    AutoForProfile = 1,
+    ManualPath = 2
+};
+
 struct LaunchTarget {
     QString id;                       // Stable UUID
     QString name;
@@ -216,17 +229,22 @@ struct LaunchTarget {
 
     // Per-profile overrides
     bool useGlobalJava = true;
+    JavaOverrideMode javaOverrideMode = JavaOverrideMode::InheritGlobal;
     QString javaPath;
     bool useGlobalMemory = true;
     int minRamMb = 1024;
     int maxRamMb = 4096;
+    bool useGlobalJvmArgs = true;
     QString customJvmArgs;
     QString accountOverrideId;        // empty = use global active account
+    bool useGlobalPerf = true;
     bool enableGameMode = false;
     bool enableMangoHud = false;
+    bool useGlobalWindow = true;
     QString windowWidth = "1280";
     QString windowHeight = "720";
     bool startMaximized = false;
+    bool fullscreen = false;
 
     // Nested content (populated from real disk inspection or mock contexts)
     QVector<ModItem> mods;
@@ -519,16 +537,145 @@ struct BackupItem {
     bool automatic = false;
 };
 
+enum class JavaOrigin {
+    SystemDetected = 0,
+    LauncherManaged = 1,
+    Manual = 2
+};
+
+inline QString javaOriginName(JavaOrigin o) {
+    switch (o) {
+        case JavaOrigin::SystemDetected: return "System";
+        case JavaOrigin::LauncherManaged: return "Launcher Managed";
+        case JavaOrigin::Manual: return "Manual";
+    }
+    return "System";
+}
+
+enum class JavaValidationStatus {
+    Valid = 0,
+    Missing = 1,
+    NotExecutable = 2,
+    ProbeFailed = 3,
+    ProbeTimeout = 4,
+    Unchecked = 5
+};
+
+inline QString javaValidationStatusName(JavaValidationStatus s) {
+    switch (s) {
+        case JavaValidationStatus::Valid: return "Valid";
+        case JavaValidationStatus::Missing: return "Missing";
+        case JavaValidationStatus::NotExecutable: return "Not Executable";
+        case JavaValidationStatus::ProbeFailed: return "Invalid / Failed";
+        case JavaValidationStatus::ProbeTimeout: return "Timed Out";
+        case JavaValidationStatus::Unchecked: return "Unchecked";
+    }
+    return "Unchecked";
+}
+
 struct JavaRuntime {
     QString id;
     QString version;
+    int majorVersion = 0;
+    int minorVersion = 0;
+    int patchVersion = 0;
     QString vendor;
     QString arch;
     QString path;
+    QString canonicalPath;
+    JavaOrigin origin = JavaOrigin::SystemDetected;
+    JavaValidationStatus validationStatus = JavaValidationStatus::Unchecked;
+    QString statusMessage;
+    QString lastCheckedAt;
     bool isSystemDetected = true;
     bool isLauncherManaged = false;
     bool isDefault = false;
-    bool verified = true;
+    bool verified = false;
+};
+
+enum class JavaRequirementSource {
+    MojangMetadata = 0,
+    FallbackRule = 1
+};
+
+struct MinecraftJavaRequirement {
+    QString mcVersionId;
+    int recommendedMajor = 21;
+    int minMajor = 21;
+    int maxMajor = 25;
+    QString component;          // e.g. "java-runtime-delta", "java-runtime-epsilon", "jre-legacy"
+    JavaRequirementSource source = JavaRequirementSource::FallbackRule;
+    QString summary;            // Human-readable explanation distinguishing authoritative vs fallback
+};
+
+struct JavaSelectionResult {
+    bool found = false;
+    bool compatible = false;
+    QString runtimeId;
+    QString executablePath;
+    QString version;
+    int majorVersion = 0;
+    QString vendor;
+    QString modeLabel;          // e.g. "Global Automatic", "Profile Manual Override"
+    QString statusMessage;
+    MinecraftJavaRequirement requirement;
+};
+
+struct MemoryRecommendation {
+    int recommendedMinMb = 1024;
+    int recommendedMaxMb = 4096;
+    int safeCeilingMb = 6144;
+    int reservedOsMb = 2048;
+};
+
+struct MemoryValidationResult {
+    bool valid = true;
+    bool hasWarning = false;
+    QString message;
+};
+
+struct EffectiveLaunchConfig {
+    QString profileId;
+    QString profileName;
+    QString mcVersion;
+    LoaderType loader = LoaderType::Vanilla;
+
+    // Effective Account
+    bool hasAccount = false;
+    QString accountId;
+    QString accountUsername;
+    AccountType accountType = AccountType::Local;
+    bool accountIsOverride = false;
+    QString accountSummary;
+
+    // Effective Java
+    JavaSelectionResult javaSelection;
+
+    // Effective Memory
+    int minRamMb = 1024;
+    int maxRamMb = 4096;
+    bool memoryIsAuto = true;
+    bool memoryIsOverride = false;
+    MemoryValidationResult memoryValidation;
+
+    // Structured JVM arguments (never shell-concatenated)
+    QStringList jvmArguments;
+    QString rawExtraJvmArgs;
+    bool jvmArgsAreOverride = false;
+
+    // Effective Window
+    int windowWidth = 1280;
+    int windowHeight = 720;
+    bool startMaximized = false;
+    bool fullscreen = false;
+    bool windowIsOverride = false;
+
+    // Effective Linux Wrappers
+    bool useGameMode = false;
+    bool gameModeAvailable = false;
+    bool useMangoHud = false;
+    bool mangoHudAvailable = false;
+    bool perfIsOverride = false;
 };
 
 enum class LogSeverity {
@@ -602,6 +749,7 @@ struct GlobalSettings {
     QString defaultGameWidth = "1280";
     QString defaultGameHeight = "720";
     bool defaultMaximized = false;
+    bool defaultFullscreen = false;
     QString globalJvmArgs = "-XX:+UseG1GC -XX:+UnlockExperimentalVMOptions";
     QString defaultInstanceGroup = "General";
 

@@ -1,4 +1,5 @@
 #include "ServerManagerDialog.h"
+#include "../core/DirectoryOpener.h"
 #include "SecondaryManagerDialogs.h"
 #include "ServerModAnalysisDialog.h"
 #include "SystemDialogs.h"
@@ -105,7 +106,7 @@ ServerManagerDialog::ServerManagerDialog(AppState* state,
     icl->addRow("Server Directory:", new QLabel(srv ? srv->serverPath : "-", infoCard));
     ol->addWidget(infoCard);
     auto* qRow = new QHBoxLayout();
-    auto* openDirBtn = new QPushButton("Open Server Folder (Mock)", tabOver);
+    auto* openDirBtn = new QPushButton("Open Servers Folder", tabOver);
     auto* analyzeBtn = new QPushButton("Review Server Mod Analysis...", tabOver);
     analyzeBtn->setObjectName("PinkBtn");
     qRow->addWidget(openDirBtn);
@@ -113,8 +114,9 @@ ServerManagerDialog::ServerManagerDialog(AppState* state,
     qRow->addStretch();
     ol->addLayout(qRow);
     ol->addStretch();
-    connect(openDirBtn, &QPushButton::clicked, this, [this, srv]() {
-        QMessageBox::information(this, "Server Folder (Mock)", "Server directory:\n" + (srv ? srv->serverPath : ""));
+    connect(openDirBtn, &QPushButton::clicked, this, [this]() {
+        const auto res = DirectoryOpener::openDirectory(m_state->dataPaths().serversDir(), true);
+        if (!res.ok) QMessageBox::warning(this, "Unable to Open Servers Folder", res.errorMessage);
     });
     connect(analyzeBtn, &QPushButton::clicked, this, [this, srv]() {
         ServerModAnalysisDialog dlg(srv ? srv->associatedInstanceName : "Instance", this);

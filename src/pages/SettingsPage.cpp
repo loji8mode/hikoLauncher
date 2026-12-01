@@ -1,13 +1,17 @@
 #include "SettingsPage.h"
+#include "../core/DirectoryOpener.h"
+#include "../dialogs/JavaInstallDialog.h"
 #include "../widgets/Badge.h"
+#include "../widgets/EmptyErrorLoading.h"
 #include "../widgets/IconFactory.h"
 #include "../widgets/SettingsSection.h"
 
 #include <QCheckBox>
 #include <QComboBox>
-#include <QDesktopServices>
+#include <QDialog>
 #include <QDir>
 #include <QFileDialog>
+#include <QFormLayout>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -18,7 +22,6 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSpinBox>
-#include <QUrl>
 #include <QVBoxLayout>
 
 namespace hiko {
@@ -71,6 +74,17 @@ SettingsPage::SettingsPage(AppState* state, QWidget* parent)
 
     connect(m_catList, &QListWidget::currentRowChanged, m_stack, &QStackedWidget::setCurrentIndex);
     connect(m_state, &AppState::accountsChanged, this, &SettingsPage::rebuildAccountsList);
+    connect(m_state, &AppState::javaRuntimesChanged, this, &SettingsPage::rebuildJavaTable);
+    connect(&m_state->javaService(), &JavaRuntimeService::scanStarted, this, [this]() {
+        if (m_javaStatusLbl) m_javaStatusLbl->setText("Scanning system and managed Java runtimes...");
+    });
+    connect(&m_state->javaService(), &JavaRuntimeService::scanFinished, this, [this](int valid, int total) {
+        if (m_javaStatusLbl) {
+            m_javaStatusLbl->setText(QString("Detected %1 valid Java runtime%2 (%3 total entries).")
+                                         .arg(valid).arg(valid == 1 ? "" : "s").arg(total));
+        }
+        rebuildJavaTable();
+    });
     m_catList->setCurrentRow(0);
 }
 
@@ -199,29 +213,72 @@ QWidget* SettingsPage::buildMinecraftPage() {
     lay->setContentsMargins(0, 0, 8, 0);
     lay->setSpacing(12);
 
-    auto* sec = new SettingsSection("Default Minecraft Configuration", "Applied globally unless overridden per-instance or per-version.", w);
+    auto* sec = new SettingsSection("Default Minecraft Launch Configuration",
+                                    "Persisted global defaults inherited by all profiles unless overridden per-profile.", w);
     auto* resRow = new QWidget(sec);
     auto* rh = new QHBoxLayout(resRow);
     rh->setContentsMargins(0, 0, 0, 0);
     auto* wEd = new QLineEdit(m_state->settings().defaultGameWidth, resRow); wEd->setFixedWidth(72);
     auto* hEd = new QLineEdit(m_state->settings().defaultGameHeight, resRow); hEd->setFixedWidth(72);
     rh->addWidget(wEd); rh->addWidget(new QLabel("×", resRow)); rh->addWidget(hEd);
-    sec->addRow("Default Game Window Size", "Initial resolution passed to Minecraft.", resRow);
+    connect(wEd, &QLineEdit::editingFinished, this, [this, wEd]() {
+        bool ok = false;
+        const int v = wEd->text().trimmed().toInt(&ok);
+        if (ok && v >= 320 && v <= 7680) {
+            m_state->settings().defaultGameWidth = QString::number(v);
+            m_state->notifySettingsChanged();
+        } else {
+            wEd->setText(m_state->settings().defaultGameWidth);
+        }
+    });
+    connect(hEd, &QLineEdit::editingFinished, this, [this, hEd]() {
+        bool ok = false;
+        const int v = hEd->text().trimmed().toInt(&ok);
+        if (ok && v >= 240 && v <= 4320) {
+            m_state->settings().defaultGameHeight = QString::number(v);
+            m_state->notifySettingsChanged();
+        } else {
+            hEd->setText(m_state->settings().defaultGameHeight);
+        }
+    });
+    sec->addRow("Default Game Window Size", "Initial resolution passed to Minecraft when not maximized/fullscreen.", resRow);
 
-    auto* maxChk = new QCheckBox("Start maximized", sec);
+    auto* modeWrap = new QWidget(sec);
+    auto* ml = new QHBoxLayout(modeWrap);
+    ml->setContentsMargins(0, 0, 0, 0);
+    ml->setSpacing(14);
+    auto* maxChk = new QCheckBox("Start maximized", modeWrap);
     maxChk->setChecked(m_state->settings().defaultMaximized);
-    sec->addRow("Window Mode", "Start Minecraft maximized by default.", maxChk);
+    auto* fullChk = new QCheckBox("Start fullscreen", modeWrap);
+    fullChk->setChecked(m_state->settings().defaultFullscreen);
+    ml->addWidget(maxChk);
+    ml->addWidget(fullChk);
+    connect(maxChk, &QCheckBox::toggled, this, [this](bool v) {
+        m_state->settings().defaultMaximized = v;
+        m_state->notifySettingsChanged();
+    });
+    connect(fullChk, &QCheckBox::toggled, this, [this](bool v) {
+        m_state->settings().defaultFullscreen = v;
+        m_state->notifySettingsChanged();
+    });
+    sec->addRow("Window Mode", "Default window presentation for Minecraft profiles.", modeWrap);
 
     auto* jvmEd = new QLineEdit(m_state->settings().globalJvmArgs, sec);
     jvmEd->setMinimumWidth(340);
+    jvmEd->setPlaceholderText("e.g. -XX:+UseG1GC -XX:+UnlockExperimentalVMOptions");
     connect(jvmEd, &QLineEdit::editingFinished, this, [this, jvmEd]() {
-        m_state->settings().globalJvmArgs = jvmEd->text(); m_state->notifySettingsChanged();
+        m_state->settings().globalJvmArgs = jvmEd->text().trimmed();
+        m_state->notifySettingsChanged();
     });
-    sec->addRow("Global JVM Launch Arguments", "Default JVM flags inherited by instances.", jvmEd);
+    sec->addRow("Global JVM Launch Arguments", "Parsed as structured arguments (never shell-concatenated). Inherited by profiles.", jvmEd);
 
     auto* grpEd = new QLineEdit(m_state->settings().defaultInstanceGroup, sec);
     grpEd->setFixedWidth(180);
-    sec->addRow("Default Instance Group", "Group assigned to newly created instances.", grpEd);
+    connect(grpEd, &QLineEdit::editingFinished, this, [this, grpEd]() {
+        m_state->settings().defaultInstanceGroup = grpEd->text().trimmed();
+        m_state->notifySettingsChanged();
+    });
+    sec->addRow("Default Profile Group", "Group label assigned to newly created profiles.", grpEd);
     lay->addWidget(sec);
     lay->addStretch();
     return w;
@@ -233,127 +290,257 @@ QWidget* SettingsPage::buildJavaPerfPage() {
     lay->setContentsMargins(0, 0, 8, 0);
     lay->setSpacing(12);
 
-    // §26 Java Management
-    auto* javaSec = new SettingsSection("Java Runtimes (§26)", "Real /usr/lib/jvm read-only detection combined with mock launcher-managed runtimes.", w);
+    // Real Java Runtime Management (§7, §9, §10, §11)
+    auto* javaSec = new SettingsSection(
+        "Java Runtimes",
+        "Real Linux Java discovery (PATH, JAVA_HOME, /usr/lib/jvm, shared/java/) with executable probing and verified Eclipse Adoptium installs.",
+        w);
+
+    m_javaStatusLbl = new QLabel(
+        m_state->javaService().isScanning()
+            ? "Scanning system and managed Java runtimes..."
+            : QString("%1 Java runtime entries loaded.").arg(m_state->javaRuntimes().size()),
+        javaSec);
+    m_javaStatusLbl->setObjectName("SecondaryText");
+    javaSec->addFullWidget(m_javaStatusLbl);
+
     auto* jBar = new QWidget(javaSec);
-    auto* jbl = new QHBoxLayout(jBar);
+    auto* jbl = new QVBoxLayout(jBar);
     jbl->setContentsMargins(0, 0, 0, 0);
+    jbl->setSpacing(6);
+
+    auto* row1 = new QHBoxLayout();
+    row1->setSpacing(6);
     auto* scanBtn = new QPushButton("Scan System", jBar);
     auto* addBtn = new QPushButton("Add Java Manually", jBar);
-    auto* autoInstBtn = new QPushButton("Auto-Install Java (Mock)", jBar);
-    autoInstBtn->setObjectName("PrimaryBtn");
+    auto* installBtn = new QPushButton("Install Compatible Java...", jBar);
+    installBtn->setObjectName("PrimaryBtn");
+    auto* dirBtn = new QPushButton("Open Java Dir", jBar);
+    row1->addWidget(scanBtn);
+    row1->addWidget(addBtn);
+    row1->addWidget(installBtn);
+    row1->addStretch();
+    row1->addWidget(dirBtn);
+    jbl->addLayout(row1);
+
+    auto* row2 = new QHBoxLayout();
+    row2->setSpacing(6);
     auto* testBtn = new QPushButton("Test Selected", jBar);
     auto* defBtn = new QPushButton("Set Global Default", jBar);
-    auto* remBtn = new QPushButton("Remove Managed", jBar);
-    auto* dirBtn = new QPushButton("Open Java Dir", jBar);
-    jbl->addWidget(scanBtn); jbl->addWidget(addBtn); jbl->addWidget(autoInstBtn);
-    jbl->addWidget(testBtn); jbl->addWidget(defBtn); jbl->addWidget(remBtn);
-    jbl->addStretch(); jbl->addWidget(dirBtn);
+    auto* remBtn = new QPushButton("Remove Managed Java", jBar);
+    remBtn->setObjectName("DangerBtn");
+    row2->addWidget(testBtn);
+    row2->addWidget(defBtn);
+    row2->addStretch();
+    row2->addWidget(remBtn);
+    jbl->addLayout(row2);
     javaSec->addFullWidget(jBar);
 
-    m_javaTable = new QTableWidget(0, 6, javaSec);
-    m_javaTable->setMinimumHeight(180);
-    m_javaTable->setHorizontalHeaderLabels({"Default", "Version", "Vendor", "Arch", "Origin", "Executable Path"});
+    m_javaTable = new QTableWidget(0, 7, javaSec);
+    m_javaTable->setMinimumHeight(185);
+    m_javaTable->setHorizontalHeaderLabels({"Default", "Version", "Vendor", "Arch", "Origin", "Status", "Executable Path"});
     m_javaTable->horizontalHeader()->setStretchLastSection(true);
     m_javaTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_javaTable->setSelectionMode(QAbstractItemView::SingleSelection);
     m_javaTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     javaSec->addFullWidget(m_javaTable);
 
     auto* autoSelChk = new QCheckBox("Automatically choose compatible Java version per Minecraft release", javaSec);
     autoSelChk->setChecked(m_state->settings().autoSelectJava);
-    javaSec->addRow("Automatic Java Selection", "Selects Java 8 for 1.12.2, Java 17 for 1.18–1.20.4, Java 21 for 1.20.5+.", autoSelChk);
+    connect(autoSelChk, &QCheckBox::toggled, this, [this](bool on) {
+        m_state->settings().autoSelectJava = on;
+        m_state->notifySettingsChanged();
+    });
+    javaSec->addRow("Automatic Java Selection",
+                    "Uses official Mojang per-version javaVersion metadata (with documented fallback rules) and never silently picks an incompatible JVM.",
+                    autoSelChk);
     lay->addWidget(javaSec);
 
-    connect(scanBtn, &QPushButton::clicked, this, [this]() { m_state->rescanJava(); rebuildJavaTable(); });
+    connect(scanBtn, &QPushButton::clicked, this, [this]() { m_state->rescanJava(); });
     connect(addBtn, &QPushButton::clicked, this, [this]() {
-        const QString p = QFileDialog::getOpenFileName(this, "Select java Executable (Mock)", "/usr/lib/jvm");
-        if (!p.isEmpty()) {
-            m_state->javaRuntimes().push_back({"manual-java", "Custom JVM", "Manual", "x86_64", p, false, false, false, true});
-            rebuildJavaTable();
+        const QString p = QFileDialog::getOpenFileName(this, "Select Java Executable", "/usr/lib/jvm");
+        if (p.isEmpty()) return;
+        QString err;
+        if (!m_state->addManualJava(p, &err)) {
+            QMessageBox::warning(this, "Invalid Java Executable", err);
         }
     });
-    connect(autoInstBtn, &QPushButton::clicked, this, [this]() {
-        QMessageBox::information(this, "Auto-Install Java (Mock)",
-                                 "In the real Prism-backed phase, this downloads verified Eclipse Temurin runtimes without cluttering system packages. No runtime downloaded in Milestone 1.");
+    connect(installBtn, &QPushButton::clicked, this, [this]() {
+        int suggested = 21;
+        if (const auto* sel = m_state->selectedTarget()) {
+            suggested = m_state->javaRequirementForProfile(*sel).recommendedMajor;
+        }
+        JavaInstallDialog dlg(m_state, suggested, this);
+        dlg.exec();
     });
     connect(testBtn, &QPushButton::clicked, this, [this]() {
         const int r = m_javaTable->currentRow();
-        if (r >= 0 && r < m_state->javaRuntimes().size()) {
-            const auto& j = m_state->javaRuntimes()[r];
-            QMessageBox::information(this, "Test Java Installation",
-                                     QString("Runtime: %1 (%2, %3)\nPath: %4\nStatus: %5")
-                                         .arg(j.version, j.vendor, j.arch, j.path,
-                                              j.isSystemDetected ? "Detected on local filesystem" : "Mock launcher-managed entry"));
+        if (r < 0 || r >= m_state->javaRuntimes().size()) return;
+        const QString path = m_state->javaRuntimes()[r].path;
+        const JavaRuntime probed = m_state->javaService().testRuntime(path);
+        const QString msg = QString("Path: %1\nCanonical: %2\nStatus: %3\nVersion: %4 (Major %5)\nVendor: %6\nArchitecture: %7\nDetails: %8")
+                                .arg(probed.path,
+                                     probed.canonicalPath,
+                                     javaValidationStatusName(probed.validationStatus),
+                                     probed.version.isEmpty() ? "(none)" : probed.version)
+                                .arg(probed.majorVersion)
+                                .arg(probed.vendor.isEmpty() ? "(unknown)" : probed.vendor,
+                                     probed.arch.isEmpty() ? "(unknown)" : probed.arch,
+                                     probed.statusMessage);
+        if (probed.verified) {
+            QMessageBox::information(this, "Java Runtime Verified", msg);
+        } else {
+            QMessageBox::warning(this, "Java Validation Failed", msg);
         }
     });
     connect(defBtn, &QPushButton::clicked, this, [this]() {
         const int r = m_javaTable->currentRow();
-        if (r >= 0 && r < m_state->javaRuntimes().size()) {
-            for (int i = 0; i < m_state->javaRuntimes().size(); ++i) m_state->javaRuntimes()[i].isDefault = (i == r);
-            m_state->settings().defaultJavaPath = m_state->javaRuntimes()[r].path;
-            rebuildJavaTable();
+        if (r < 0 || r >= m_state->javaRuntimes().size()) return;
+        const auto& j = m_state->javaRuntimes()[r];
+        if (!j.verified) {
+            QMessageBox::warning(this, "Invalid Runtime", "Cannot set an invalid or missing Java runtime as the global default.");
+            return;
         }
+        m_state->setDefaultJavaPath(j.path);
     });
     connect(remBtn, &QPushButton::clicked, this, [this]() {
         const int r = m_javaTable->currentRow();
-        if (r >= 0 && r < m_state->javaRuntimes().size()) {
-            if (!m_state->javaRuntimes()[r].isLauncherManaged) {
-                QMessageBox::information(this, "System Java", "System-installed JVM packages are managed by pacman and cannot be removed here.");
-                return;
-            }
-            m_state->javaRuntimes().removeAt(r);
-            rebuildJavaTable();
+        if (r < 0 || r >= m_state->javaRuntimes().size()) return;
+        const JavaRuntime rt = m_state->javaRuntimes()[r];
+
+        if (rt.origin == JavaOrigin::SystemDetected) {
+            QMessageBox::information(
+                this, "System Java Protected",
+                "System-installed Java runtimes are managed by your Linux package manager and are never removed by hikoLauncher.");
+            return;
+        }
+
+        const QStringList refs = m_state->profileRepository().profileNamesReferencingJavaPath(rt.path, rt.canonicalPath);
+        QString prompt = (rt.origin == JavaOrigin::LauncherManaged)
+                             ? QString("Delete launcher-managed Java %1 from:\n%2 ?").arg(rt.version, rt.path)
+                             : QString("Remove manually added Java entry '%1' from hikoLauncher? (Disk files will NOT be deleted.)").arg(rt.path);
+        if (!refs.isEmpty()) {
+            prompt += QString("\n\nWarning: %1 profile(s) currently reference this Java runtime (%2).\n"
+                              "Removing it will reset those profiles to Global Java selection.")
+                          .arg(refs.size()).arg(refs.join(", "));
+        }
+
+        if (QMessageBox::warning(this, "Confirm Removal", prompt, QMessageBox::Yes | QMessageBox::Cancel) != QMessageBox::Yes) {
+            return;
+        }
+
+        QString err;
+        const bool ok = (rt.origin == JavaOrigin::LauncherManaged)
+                            ? m_state->removeManagedJava(rt.id, &err)
+                            : m_state->removeManualJava(rt.id, &err);
+        if (!ok) {
+            QMessageBox::warning(this, "Removal Failed", err);
         }
     });
     connect(dirBtn, &QPushButton::clicked, this, [this]() {
-        QMessageBox::information(this, "Java Directory (Mock)", "~/.local/share/hikoLauncher-dev/runtimes");
+        const auto res = DirectoryOpener::openDirectory(m_state->dataPaths().sharedJavaDir(), true);
+        if (!res.ok) {
+            QMessageBox::warning(this, "Unable to Open Java Directory", res.errorMessage);
+        }
     });
 
-    // §27 Memory & Performance
+    // Real Global Memory & Linux Performance Configuration (§12, §13)
     const auto& sys = m_state->systemInfo();
+    const auto rec = LaunchConfig::computeRecommendedMemory(sys.totalRamMb, sys.availableRamMb);
     auto* perfSec = new SettingsSection(
-        "Memory & Linux Performance Integrations (§27)",
-        QString("Detected system RAM: %1 MB total (%2 MB currently available). Recommended Minecraft max: 4096–6144 MB.").arg(sys.totalRamMb).arg(sys.availableRamMb),
+        "Memory & Linux Performance Integrations",
+        QString("Detected system RAM: %1 MB total (%2 MB currently available). Recommended Minecraft heap: %3–%4 MB (safe ceiling: %5 MB).")
+            .arg(sys.totalRamMb).arg(sys.availableRamMb)
+            .arg(rec.recommendedMinMb).arg(rec.recommendedMaxMb).arg(rec.safeCeilingMb),
         w);
 
-    auto* autoRamChk = new QCheckBox("Automatic RAM allocation", perfSec);
+    auto* autoRamChk = new QCheckBox("Automatic RAM allocation (adapts safely to system RAM)", perfSec);
     autoRamChk->setChecked(m_state->settings().autoRamAllocation);
-    perfSec->addRow("Allocation Mode", "Automatically selects safe defaults based on available system memory.", autoRamChk);
+    perfSec->addRow("Allocation Mode", "Automatically selects safe -Xms / -Xmx defaults leaving headroom for Linux.", autoRamChk);
 
     auto* minSpin = new QSpinBox(perfSec);
-    minSpin->setRange(512, sys.totalRamMb); minSpin->setSingleStep(512);
-    minSpin->setValue(m_state->settings().globalMinRamMb); minSpin->setSuffix(" MB");
-    perfSec->addRow("Global Minimum RAM", "Initial heap allocation (-Xms).", minSpin);
+    minSpin->setRange(256, qMax(1024, sys.totalRamMb - 512));
+    minSpin->setSingleStep(256);
+    minSpin->setValue(m_state->settings().globalMinRamMb);
+    minSpin->setSuffix(" MB");
+    minSpin->setEnabled(!m_state->settings().autoRamAllocation);
+    perfSec->addRow("Global Minimum Heap (-Xms)", "Initial Java heap size when Manual allocation is selected.", minSpin);
 
     auto* maxSpin = new QSpinBox(perfSec);
-    maxSpin->setRange(1024, sys.totalRamMb); maxSpin->setSingleStep(512);
-    maxSpin->setValue(m_state->settings().globalMaxRamMb); maxSpin->setSuffix(" MB");
-    perfSec->addRow("Global Maximum RAM", "Maximum heap allocation (-Xmx). Warning appears if > 70% of total RAM.", maxSpin);
+    maxSpin->setRange(512, qMax(1024, sys.totalRamMb - 512));
+    maxSpin->setSingleStep(256);
+    maxSpin->setValue(m_state->settings().globalMaxRamMb);
+    maxSpin->setSuffix(" MB");
+    maxSpin->setEnabled(!m_state->settings().autoRamAllocation);
+    perfSec->addRow("Global Maximum Heap (-Xmx)", "Maximum Java heap size (actual OS process memory will exceed -Xmx).", maxSpin);
 
-    auto* warnLbl = new QLabel("Memory allocation is within a safe range for your system.", perfSec);
-    warnLbl->setObjectName("MutedText");
+    auto* warnLbl = new QLabel(perfSec);
+    warnLbl->setWordWrap(true);
     perfSec->addFullWidget(warnLbl);
 
-    connect(maxSpin, &QSpinBox::valueChanged, this, [this, warnLbl, sys](int val) {
-        m_state->settings().globalMaxRamMb = val;
-        if (val > sys.totalRamMb * 0.7) {
-            warnLbl->setText("Warning: Allocating more than 70% of system RAM may cause OS swapping or GC stutter.");
+    auto updateMemValidation = [this, minSpin, maxSpin, warnLbl, sys, rec]() {
+        const bool isAuto = m_state->settings().autoRamAllocation;
+        const int effMin = isAuto ? rec.recommendedMinMb : minSpin->value();
+        const int effMax = isAuto ? rec.recommendedMaxMb : maxSpin->value();
+        const auto val = LaunchConfig::validateMemoryAllocation(effMin, effMax, sys.totalRamMb, sys.availableRamMb);
+        warnLbl->setText(val.message);
+        if (!val.valid) {
+            warnLbl->setStyleSheet("color: #E57373; font-weight: 600;");
+        } else if (val.hasWarning) {
             warnLbl->setStyleSheet("color: #E6B86A; font-weight: 600;");
         } else {
-            warnLbl->setText("Memory allocation is within a safe range for your system.");
             warnLbl->setStyleSheet("");
+            warnLbl->setObjectName("MutedText");
         }
+    };
+
+    connect(autoRamChk, &QCheckBox::toggled, this, [this, minSpin, maxSpin, updateMemValidation](bool on) {
+        m_state->settings().autoRamAllocation = on;
+        minSpin->setEnabled(!on);
+        maxSpin->setEnabled(!on);
+        updateMemValidation();
         m_state->notifySettingsChanged();
     });
+    connect(minSpin, &QSpinBox::valueChanged, this, [this, minSpin, maxSpin, updateMemValidation](int val) {
+        if (val > maxSpin->value()) {
+            maxSpin->blockSignals(true);
+            maxSpin->setValue(val);
+            maxSpin->blockSignals(false);
+            m_state->settings().globalMaxRamMb = val;
+        }
+        m_state->settings().globalMinRamMb = val;
+        updateMemValidation();
+        m_state->notifySettingsChanged();
+    });
+    connect(maxSpin, &QSpinBox::valueChanged, this, [this, minSpin, maxSpin, updateMemValidation](int val) {
+        if (val < minSpin->value()) {
+            minSpin->blockSignals(true);
+            minSpin->setValue(val);
+            minSpin->blockSignals(false);
+            m_state->settings().globalMinRamMb = val;
+        }
+        m_state->settings().globalMaxRamMb = val;
+        updateMemValidation();
+        m_state->notifySettingsChanged();
+    });
+    updateMemValidation();
 
-    auto* gmChk = new QCheckBox(sys.hasGameMode ? "Enable GameMode (gamemoderun detected)" : "GameMode not installed", perfSec);
-    gmChk->setChecked(m_state->settings().useGameMode);
+    auto* gmChk = new QCheckBox(sys.hasGameMode ? "Enable Feral GameMode (gamemoderun detected)" : "Feral GameMode not installed on system", perfSec);
+    gmChk->setChecked(m_state->settings().useGameMode && sys.hasGameMode);
     gmChk->setEnabled(sys.hasGameMode);
-    perfSec->addRow("Feral GameMode", "Wraps Minecraft launch with gamemoderun when available on Linux.", gmChk);
+    connect(gmChk, &QCheckBox::toggled, this, [this](bool v) {
+        m_state->settings().useGameMode = v;
+        m_state->notifySettingsChanged();
+    });
+    perfSec->addRow("Feral GameMode", "Wraps future Minecraft launches with gamemoderun when available.", gmChk);
 
-    auto* mhChk = new QCheckBox(sys.hasMangoHud ? "Enable MangoHud (mangohud detected)" : "MangoHud not installed", perfSec);
-    mhChk->setChecked(m_state->settings().useMangoHud);
+    auto* mhChk = new QCheckBox(sys.hasMangoHud ? "Enable MangoHud overlay (mangohud detected)" : "MangoHud not installed on system", perfSec);
+    mhChk->setChecked(m_state->settings().useMangoHud && sys.hasMangoHud);
     mhChk->setEnabled(sys.hasMangoHud);
+    connect(mhChk, &QCheckBox::toggled, this, [this](bool v) {
+        m_state->settings().useMangoHud = v;
+        m_state->notifySettingsChanged();
+    });
     perfSec->addRow("MangoHud Overlay", "Optional FPS/frametime HUD when installed on Linux.", mhChk);
 
     lay->addWidget(perfSec);
@@ -366,16 +553,138 @@ void SettingsPage::rebuildJavaTable() {
     if (!m_javaTable) return;
     const auto& list = m_state->javaRuntimes();
     m_javaTable->setRowCount(list.size());
+    int validCount = 0;
     for (int i = 0; i < list.size(); ++i) {
         const auto& j = list[i];
+        if (j.verified) ++validCount;
         m_javaTable->setItem(i, 0, new QTableWidgetItem(j.isDefault ? "★ Default" : ""));
-        m_javaTable->setItem(i, 1, new QTableWidgetItem(j.version));
-        m_javaTable->setItem(i, 2, new QTableWidgetItem(j.vendor));
-        m_javaTable->setItem(i, 3, new QTableWidgetItem(j.arch));
-        m_javaTable->setItem(i, 4, new QTableWidgetItem(j.isSystemDetected ? "System" : (j.isLauncherManaged ? "Managed (Mock)" : "Manual")));
-        m_javaTable->setItem(i, 5, new QTableWidgetItem(j.path));
+        m_javaTable->setItem(i, 1, new QTableWidgetItem(j.version.isEmpty() ? "(unknown)" : j.version));
+        m_javaTable->setItem(i, 2, new QTableWidgetItem(j.vendor.isEmpty() ? "Unknown" : j.vendor));
+        m_javaTable->setItem(i, 3, new QTableWidgetItem(j.arch.isEmpty() ? "?" : j.arch));
+        m_javaTable->setItem(i, 4, new QTableWidgetItem(javaOriginName(j.origin)));
+        auto* statusItem = new QTableWidgetItem(javaValidationStatusName(j.validationStatus));
+        statusItem->setToolTip(j.statusMessage);
+        m_javaTable->setItem(i, 5, statusItem);
+        m_javaTable->setItem(i, 6, new QTableWidgetItem(j.path));
     }
     m_javaTable->resizeColumnsToContents();
+    if (m_javaStatusLbl && !m_state->javaService().isScanning()) {
+        m_javaStatusLbl->setText(QString("Detected %1 valid Java runtime%2 (%3 total entries).")
+                                     .arg(validCount).arg(validCount == 1 ? "" : "s").arg(list.size()));
+    }
+}
+
+void SettingsPage::openAddLocalAccountDialog() {
+    QDialog dlg(this);
+    dlg.setWindowTitle("Add Local Offline Account");
+    dlg.setMinimumWidth(400);
+    auto* lay = new QVBoxLayout(&dlg);
+    lay->setSpacing(10);
+
+    auto* form = new QFormLayout();
+    auto* nameEd = new QLineEdit(&dlg);
+    nameEd->setPlaceholderText("3–16 characters (A-Z, a-z, 0-9, _)");
+    auto* colorCombo = new QComboBox(&dlg);
+    colorCombo->addItem("Mint Green (#72D6A0)", "#72D6A0");
+    colorCombo->addItem("Sakura Pink (#E99ABB)", "#E99ABB");
+    colorCombo->addItem("Sky Blue (#7FB4E8)", "#7FB4E8");
+    colorCombo->addItem("Amber Gold (#E6B86A)", "#E6B86A");
+    colorCombo->addItem("Lavender (#B39DDB)", "#B39DDB");
+    form->addRow("Minecraft Username:", nameEd);
+    form->addRow("Avatar Accent:", colorCombo);
+    lay->addLayout(form);
+
+    auto* errLbl = new QLabel(&dlg);
+    errLbl->setStyleSheet("color: #E57373;");
+    errLbl->setWordWrap(true);
+    errLbl->hide();
+    lay->addWidget(errLbl);
+
+    auto* btns = new QHBoxLayout();
+    btns->addStretch();
+    auto* cancelBtn = new QPushButton("Cancel", &dlg);
+    auto* okBtn = new QPushButton("Create Local Account", &dlg);
+    okBtn->setObjectName("PrimaryBtn");
+    btns->addWidget(cancelBtn);
+    btns->addWidget(okBtn);
+    lay->addLayout(btns);
+
+    connect(cancelBtn, &QPushButton::clicked, &dlg, &QDialog::reject);
+    connect(okBtn, &QPushButton::clicked, &dlg, [&]() {
+        QString err;
+        if (!AccountRepository::validateUsername(nameEd->text(), &err)) {
+            errLbl->setText(err);
+            errLbl->show();
+            return;
+        }
+        const QString createdId = m_state->addLocalAccount(nameEd->text().trimmed(), colorCombo->currentData().toString(), "", &err);
+        if (createdId.isEmpty()) {
+            errLbl->setText(err);
+            errLbl->show();
+            return;
+        }
+        dlg.accept();
+    });
+
+    dlg.exec();
+}
+
+void SettingsPage::openEditLocalAccountDialog(const QString& accountId) {
+    const auto* acc = m_state->accountRepository().findById(accountId);
+    if (!acc) return;
+    if (acc->type != AccountType::Local) {
+        QMessageBox::information(this, "Edit Account", "Only local offline accounts can be edited here.");
+        return;
+    }
+
+    QDialog dlg(this);
+    dlg.setWindowTitle("Edit Local Account");
+    dlg.setMinimumWidth(400);
+    auto* lay = new QVBoxLayout(&dlg);
+    lay->setSpacing(10);
+
+    auto* form = new QFormLayout();
+    auto* nameEd = new QLineEdit(acc->username, &dlg);
+    auto* colorCombo = new QComboBox(&dlg);
+    colorCombo->addItem("Mint Green (#72D6A0)", "#72D6A0");
+    colorCombo->addItem("Sakura Pink (#E99ABB)", "#E99ABB");
+    colorCombo->addItem("Sky Blue (#7FB4E8)", "#7FB4E8");
+    colorCombo->addItem("Amber Gold (#E6B86A)", "#E6B86A");
+    colorCombo->addItem("Lavender (#B39DDB)", "#B39DDB");
+    const int cIdx = colorCombo->findData(acc->avatarColor);
+    if (cIdx >= 0) colorCombo->setCurrentIndex(cIdx);
+    form->addRow("Minecraft Username:", nameEd);
+    form->addRow("Avatar Accent:", colorCombo);
+    lay->addLayout(form);
+
+    auto* errLbl = new QLabel(&dlg);
+    errLbl->setStyleSheet("color: #E57373;");
+    errLbl->setWordWrap(true);
+    errLbl->hide();
+    lay->addWidget(errLbl);
+
+    auto* btns = new QHBoxLayout();
+    btns->addStretch();
+    auto* cancelBtn = new QPushButton("Cancel", &dlg);
+    auto* okBtn = new QPushButton("Save Changes", &dlg);
+    okBtn->setObjectName("PrimaryBtn");
+    btns->addWidget(cancelBtn);
+    btns->addWidget(okBtn);
+    lay->addLayout(btns);
+
+    connect(cancelBtn, &QPushButton::clicked, &dlg, &QDialog::reject);
+    connect(okBtn, &QPushButton::clicked, &dlg, [&]() {
+        QString err;
+        if (!m_state->updateLocalAccount(accountId, nameEd->text().trimmed(),
+                                         colorCombo->currentData().toString(), acc->avatarPath, &err)) {
+            errLbl->setText(err);
+            errLbl->show();
+            return;
+        }
+        dlg.accept();
+    });
+
+    dlg.exec();
 }
 
 QWidget* SettingsPage::buildAccountsPage() {
@@ -386,7 +695,7 @@ QWidget* SettingsPage::buildAccountsPage() {
 
     auto* sec = new SettingsSection(
         "Minecraft Accounts",
-        "Manage local offline profiles and Microsoft accounts directly in Settings. Per-profile overrides are available inside each Profile Editor.",
+        "Manage persistent local offline accounts stored in SQLite. Per-profile account overrides are configured in each Profile Editor.",
         w);
 
     auto* actionWrap = new QWidget(sec);
@@ -398,7 +707,7 @@ QWidget* SettingsPage::buildAccountsPage() {
     addRow->setSpacing(6);
     auto* addLocalBtn = new QPushButton("+ Add Local Account", actionWrap);
     addLocalBtn->setObjectName("PrimaryBtn");
-    auto* signInMsBtn = new QPushButton("Sign in with Microsoft (Mock)", actionWrap);
+    auto* signInMsBtn = new QPushButton("Sign in with Microsoft (Planned)", actionWrap);
     signInMsBtn->setObjectName("PinkBtn");
     addRow->addWidget(addLocalBtn);
     addRow->addWidget(signInMsBtn);
@@ -409,27 +718,40 @@ QWidget* SettingsPage::buildAccountsPage() {
     mgmtRow->setSpacing(6);
     auto* switchBtn = new QPushButton("Set Active", actionWrap);
     auto* defaultBtn = new QPushButton("Set Default", actionWrap);
-    auto* renameBtn = new QPushButton("Rename", actionWrap);
-    auto* refreshBtn = new QPushButton("Refresh", actionWrap);
-    auto* removeBtn = new QPushButton("Remove", actionWrap);
+    auto* editBtn = new QPushButton("Edit / Rename", actionWrap);
+    auto* removeBtn = new QPushButton("Delete", actionWrap);
     removeBtn->setObjectName("DangerBtn");
     mgmtRow->addWidget(switchBtn);
     mgmtRow->addWidget(defaultBtn);
-    mgmtRow->addWidget(renameBtn);
-    mgmtRow->addWidget(refreshBtn);
+    mgmtRow->addWidget(editBtn);
     mgmtRow->addStretch();
     mgmtRow->addWidget(removeBtn);
     awl->addLayout(mgmtRow);
     sec->addFullWidget(actionWrap);
 
-    m_accountsList = new QListWidget(sec);
-    m_accountsList->setMinimumHeight(210);
+    m_accountsStack = new QStackedWidget(sec);
+    m_accountsStack->setMinimumHeight(215);
+
+    m_accountsList = new QListWidget(m_accountsStack);
     m_accountsList->setSpacing(3);
-    sec->addFullWidget(m_accountsList);
+    m_accountsStack->addWidget(m_accountsList);
+
+    auto* emptyAcc = new StatePlaceholderWidget(
+        StatePlaceholderWidget::Kind::Empty,
+        "No Local Accounts Configured",
+        "Create a local offline account for singleplayer and offline-compatible servers. "
+        "No fictional accounts are created automatically.",
+        "+ Add Local Account",
+        m_accountsStack);
+    connect(emptyAcc, &StatePlaceholderWidget::actionTriggered, this, &SettingsPage::openAddLocalAccountDialog);
+    m_accountsStack->addWidget(emptyAcc);
+
+    sec->addFullWidget(m_accountsStack);
 
     auto* notice = new QLabel(
-        "Local accounts work offline and on offline-compatible local servers. "
-        "Microsoft OAuth authentication will be wired in the backend milestone — no credentials or tokens are stored yet.",
+        "Local accounts are clearly distinguished from authenticated Microsoft accounts and are intended for supported offline contexts "
+        "and servers that explicitly permit offline players. Real Microsoft OAuth authentication is planned for a future milestone — "
+        "no fake credentials, access tokens, or ownership claims are generated.",
         sec);
     notice->setObjectName("MutedText");
     notice->setWordWrap(true);
@@ -442,19 +764,13 @@ QWidget* SettingsPage::buildAccountsPage() {
         return {};
     };
 
-    connect(addLocalBtn, &QPushButton::clicked, this, [this]() {
-        bool ok = false;
-        const QString name = QInputDialog::getText(this, "Add Local Account",
-                                                   "Offline username (3–16 characters):", QLineEdit::Normal, "", &ok);
-        if (ok && !name.trimmed().isEmpty()) m_state->addLocalAccount(name);
-    });
+    connect(addLocalBtn, &QPushButton::clicked, this, &SettingsPage::openAddLocalAccountDialog);
     connect(signInMsBtn, &QPushButton::clicked, this, [this]() {
-        bool ok = false;
-        const QString name = QInputDialog::getText(
-            this, "Sign in with Microsoft (Mock)",
-            "Real Microsoft OAuth is planned for the backend phase.\nEnter a mock display name:",
-            QLineEdit::Normal, "PlayerMS", &ok);
-        if (ok && !name.trimmed().isEmpty()) m_state->addMockMicrosoftAccount(name);
+        QMessageBox::information(
+            this, "Microsoft Sign-In Not Yet Implemented",
+            "Real Microsoft OAuth device-code authentication is planned for a future milestone.\n\n"
+            "hikoLauncher will never fabricate Microsoft credentials, tokens, or authentication states. "
+            "Use '+ Add Local Account' to configure a real local offline account right now.");
     });
     connect(switchBtn, &QPushButton::clicked, this, [this, selectedAccId]() {
         const QString id = selectedAccId();
@@ -465,31 +781,34 @@ QWidget* SettingsPage::buildAccountsPage() {
     });
     connect(defaultBtn, &QPushButton::clicked, this, [this, selectedAccId]() {
         const QString id = selectedAccId();
-        if (!id.isEmpty()) m_state->setDefaultAccount(id);
-    });
-    connect(renameBtn, &QPushButton::clicked, this, [this, selectedAccId]() {
-        const QString id = selectedAccId();
-        for (const auto& a : m_state->accounts()) {
-            if (a.id == id) {
-                if (a.type != AccountType::Local) {
-                    QMessageBox::information(this, "Rename Account", "Microsoft usernames cannot be renamed locally.");
-                    return;
-                }
-                bool ok = false;
-                const QString n = QInputDialog::getText(this, "Rename Local Account", "New username:", QLineEdit::Normal, a.username, &ok);
-                if (ok && !n.trimmed().isEmpty()) m_state->renameAccount(id, n);
-                return;
-            }
+        if (id.isEmpty()) return;
+        QString err;
+        if (!m_state->setDefaultAccount(id, &err)) {
+            QMessageBox::warning(this, "Set Default Failed", err);
         }
     });
-    connect(refreshBtn, &QPushButton::clicked, this, [this]() {
-        QMessageBox::information(this, "Refresh Auth (Mock)", "Simulated account status refresh complete (no network calls in GUI prototype).");
+    connect(editBtn, &QPushButton::clicked, this, [this, selectedAccId]() {
+        const QString id = selectedAccId();
+        if (!id.isEmpty()) openEditLocalAccountDialog(id);
     });
     connect(removeBtn, &QPushButton::clicked, this, [this, selectedAccId]() {
         const QString id = selectedAccId();
         if (id.isEmpty()) return;
-        if (QMessageBox::question(this, "Remove Account", "Remove the selected account from hikoLauncher?") == QMessageBox::Yes) {
-            m_state->removeAccount(id);
+        const auto* acc = m_state->accountRepository().findById(id);
+        if (!acc) return;
+
+        const QStringList refProfiles = m_state->profileRepository().profileNamesReferencingAccount(id);
+        QString prompt = QString("Delete local account '%1' from hikoLauncher?").arg(acc->username);
+        if (!refProfiles.isEmpty()) {
+            prompt += QString("\n\nThis account is set as a per-profile override on %1 profile(s): %2.\n"
+                              "Those profiles will safely revert to using the Global Active Account.")
+                          .arg(refProfiles.size()).arg(refProfiles.join(", "));
+        }
+        if (QMessageBox::question(this, "Delete Account", prompt) == QMessageBox::Yes) {
+            QString err;
+            if (!m_state->removeAccount(id, &err)) {
+                QMessageBox::warning(this, "Delete Account Failed", err);
+            }
         }
     });
 
@@ -500,8 +819,15 @@ QWidget* SettingsPage::buildAccountsPage() {
 }
 
 void SettingsPage::rebuildAccountsList() {
-    if (!m_accountsList) return;
+    if (!m_accountsList || !m_accountsStack) return;
     m_accountsList->clear();
+
+    if (m_state->accounts().isEmpty()) {
+        m_accountsStack->setCurrentIndex(1);
+        return;
+    }
+    m_accountsStack->setCurrentIndex(0);
+
     for (const auto& a : m_state->accounts()) {
         auto* item = new QListWidgetItem(m_accountsList);
         item->setData(Qt::UserRole, a.id);
@@ -519,7 +845,11 @@ void SettingsPage::rebuildAccountsList() {
         mid->setSpacing(1);
         auto* nLbl = new QLabel(a.username, row);
         nLbl->setStyleSheet("font-weight: 700;");
-        auto* sLbl = new QLabel(a.statusText, row);
+        const QString createdShort = a.createdAt.left(10);
+        auto* sLbl = new QLabel(QString("%1%2")
+                                    .arg(a.statusText,
+                                         createdShort.isEmpty() ? "" : (" • Created " + createdShort)),
+                                row);
         sLbl->setObjectName("MutedText");
         mid->addWidget(nLbl);
         mid->addWidget(sLbl);
@@ -527,7 +857,7 @@ void SettingsPage::rebuildAccountsList() {
 
         if (a.id == m_state->activeAccountId()) hl->addWidget(new Badge("Active", BadgeTone::Green, row));
         if (a.isDefault) hl->addWidget(new Badge("Default", BadgeTone::Pink, row));
-        hl->addWidget(new Badge(a.type == AccountType::Local ? "Local" : "Microsoft (Mock)",
+        hl->addWidget(new Badge(a.type == AccountType::Local ? "Local" : "Microsoft",
                                 a.type == AccountType::Local ? BadgeTone::Neutral : BadgeTone::Info, row));
 
         item->setSizeHint(QSize(0, 52));
@@ -685,8 +1015,19 @@ QWidget* SettingsPage::buildDownloadsPage() {
     auto* retries = new QSpinBox(sec); retries->setRange(0, 10); retries->setValue(m_state->settings().retryCount);
     sec->addRow("Automatic Retry Attempts", "Number of retries on transient network failure.", retries);
 
-    auto* dlDir = new QLineEdit(m_state->settings().downloadDir, sec); dlDir->setMinimumWidth(300);
-    sec->addRow("Download Staging Directory", "Isolated inside the hikoLauncher dev data folder.", dlDir);
+    auto* dlDirWrap = new QWidget(sec);
+    auto* dlDirLay = new QHBoxLayout(dlDirWrap);
+    dlDirLay->setContentsMargins(0, 0, 0, 0);
+    dlDirLay->setSpacing(6);
+    auto* dlDir = new QLineEdit(m_state->dataPaths().cacheDir(), dlDirWrap); dlDir->setReadOnly(true); dlDir->setMinimumWidth(260);
+    auto* openCacheBtn = new QPushButton("Open Folder", dlDirWrap);
+    connect(openCacheBtn, &QPushButton::clicked, this, [this]() {
+        const auto res = DirectoryOpener::openDirectory(m_state->dataPaths().cacheDir(), true);
+        if (!res.ok) QMessageBox::warning(this, "Unable to Open Folder", res.errorMessage);
+    });
+    dlDirLay->addWidget(dlDir, 1);
+    dlDirLay->addWidget(openCacheBtn);
+    sec->addRow("Download & Cache Directory", "Isolated inside the hikoLauncher dev data folder.", dlDirWrap);
 
     auto* cacheSpin = new QSpinBox(sec); cacheSpin->setRange(128, 8192); cacheSpin->setValue(m_state->settings().cacheLimitMb); cacheSpin->setSuffix(" MB");
     sec->addRow("Metadata & Icon Cache Limit", "Used for offline-first browsing.", cacheSpin);
@@ -722,8 +1063,19 @@ QWidget* SettingsPage::buildLocalServersPage() {
     auto* ramSpin = new QSpinBox(sec); ramSpin->setRange(1024, 12288); ramSpin->setSingleStep(512); ramSpin->setValue(m_state->settings().defaultServerRamMb); ramSpin->setSuffix(" MB");
     sec->addRow("Default Server RAM", "Default heap size for newly created servers.", ramSpin);
 
-    auto* srvDir = new QLineEdit(m_state->settings().serversDir, sec); srvDir->setMinimumWidth(300);
-    sec->addRow("Local Servers Directory", "Each local server receives its own isolated folder and mod set.", srvDir);
+    auto* srvDirWrap = new QWidget(sec);
+    auto* srvDirLay = new QHBoxLayout(srvDirWrap);
+    srvDirLay->setContentsMargins(0, 0, 0, 0);
+    srvDirLay->setSpacing(6);
+    auto* srvDir = new QLineEdit(m_state->dataPaths().serversDir(), srvDirWrap); srvDir->setReadOnly(true); srvDir->setMinimumWidth(260);
+    auto* openSrvDirBtn = new QPushButton("Open Folder", srvDirWrap);
+    connect(openSrvDirBtn, &QPushButton::clicked, this, [this]() {
+        const auto res = DirectoryOpener::openDirectory(m_state->dataPaths().serversDir(), true);
+        if (!res.ok) QMessageBox::warning(this, "Unable to Open Folder", res.errorMessage);
+    });
+    srvDirLay->addWidget(srvDir, 1);
+    srvDirLay->addWidget(openSrvDirBtn);
+    sec->addRow("Local Servers Directory", "Each local server receives its own isolated folder and mod set.", srvDirWrap);
 
     lay->addWidget(sec);
     lay->addStretch();
@@ -772,8 +1124,19 @@ QWidget* SettingsPage::buildBackupsPage() {
     lay->setContentsMargins(0, 0, 8, 0);
     auto* sec = new SettingsSection("Backup Policy & Retention (§36)", "Protect worlds, instances, local servers, and launcher configs.", w);
 
-    auto* dir = new QLineEdit(m_state->settings().backupDir, sec); dir->setMinimumWidth(300);
-    sec->addRow("Backup Directory", "Where manual and automatic backup archives are stored.", dir);
+    auto* bkDirWrap = new QWidget(sec);
+    auto* bkDirLay = new QHBoxLayout(bkDirWrap);
+    bkDirLay->setContentsMargins(0, 0, 0, 0);
+    bkDirLay->setSpacing(6);
+    auto* dir = new QLineEdit(m_state->dataPaths().backupsDir(), bkDirWrap); dir->setReadOnly(true); dir->setMinimumWidth(260);
+    auto* openBkDirBtn = new QPushButton("Open Folder", bkDirWrap);
+    connect(openBkDirBtn, &QPushButton::clicked, this, [this]() {
+        const auto res = DirectoryOpener::openDirectory(m_state->dataPaths().backupsDir(), true);
+        if (!res.ok) QMessageBox::warning(this, "Unable to Open Folder", res.errorMessage);
+    });
+    bkDirLay->addWidget(dir, 1);
+    bkDirLay->addWidget(openBkDirBtn);
+    sec->addRow("Backup Directory", "Where manual and automatic backup archives are stored.", bkDirWrap);
 
     auto* ret = new QSpinBox(sec); ret->setRange(1, 100); ret->setValue(m_state->settings().backupRetentionCount); ret->setSuffix(" backups");
     connect(ret, &QSpinBox::valueChanged, this, [this](int v) {
@@ -845,12 +1208,23 @@ QWidget* SettingsPage::buildStoragePage() {
     sec->addRow("Shared Directory", "Future shared immutable assets, libraries, versions, and Java.", d3);
     sec->addRow("Managed Media", "Validated copies of custom profile icons and covers.", d4);
 
-    auto* openRootBtn = new QPushButton("Open Data Folder", sec);
+    auto* inspectWrap = new QWidget(sec);
+    auto* inspectLay = new QHBoxLayout(inspectWrap);
+    inspectLay->setContentsMargins(0, 0, 0, 0);
+    inspectLay->setSpacing(6);
+    auto* openRootBtn = new QPushButton("Open Data Folder", inspectWrap);
+    auto* openLogsBtn = new QPushButton("Open Logs Folder", inspectWrap);
     connect(openRootBtn, &QPushButton::clicked, this, [this]() {
-        QDir().mkpath(m_state->dataPaths().rootDir());
-        QDesktopServices::openUrl(QUrl::fromLocalFile(m_state->dataPaths().rootDir()));
+        const auto res = DirectoryOpener::openDirectory(m_state->dataPaths().rootDir(), true);
+        if (!res.ok) QMessageBox::warning(this, "Unable to Open Folder", res.errorMessage);
     });
-    sec->addRow("Inspect Storage", "Open hikoLauncher's isolated data directory in your file manager.", openRootBtn);
+    connect(openLogsBtn, &QPushButton::clicked, this, [this]() {
+        const auto res = DirectoryOpener::openDirectory(m_state->dataPaths().logsDir(), true);
+        if (!res.ok) QMessageBox::warning(this, "Unable to Open Folder", res.errorMessage);
+    });
+    inspectLay->addWidget(openRootBtn);
+    inspectLay->addWidget(openLogsBtn);
+    sec->addRow("Inspect Storage", "Open hikoLauncher's isolated data or logs directory in your file manager.", inspectWrap);
 
     auto* metaWrap = new QWidget(sec);
     auto* metaLay = new QHBoxLayout(metaWrap);
@@ -921,7 +1295,7 @@ QWidget* SettingsPage::buildAboutPage() {
     info->setSpacing(6);
     auto* name = new QLabel("hikoLauncher", hero);
     name->setObjectName("HeroTitle");
-    auto* ver = new QLabel("Version 0.2.0 — Milestone 2.0 (Real Profile Management & Mojang Version Metadata)", hero);
+    auto* ver = new QLabel("Version 0.2.1 — Milestone 2.1 (Real Account & Java Management)", hero);
     ver->setObjectName("SecondaryText");
     auto* desc = new QLabel(
         "Lightweight, native, Linux-first Minecraft launcher built with C++20 and Qt 6 Widgets.\n"

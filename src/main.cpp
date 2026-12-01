@@ -2,6 +2,7 @@
 #include "dialogs/CreateInstanceDialog.h"
 #include "dialogs/CreateServerWizard.h"
 #include "dialogs/InstanceVersionEditorDialog.h"
+#include "dialogs/JavaInstallDialog.h"
 #include "dialogs/SystemDialogs.h"
 #include "mainwindow/MainWindow.h"
 #include "pages/SettingsPage.h"
@@ -20,12 +21,12 @@
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
     app.setApplicationName("hikoLauncher");
-    app.setApplicationVersion("0.2.0-m2");
+    app.setApplicationVersion("0.2.1");
     app.setOrganizationName("hikoLauncher-dev");
     app.setDesktopFileName("org.hikolauncher.hikoLauncher");
 
     QCommandLineParser parser;
-    parser.setApplicationDescription("hikoLauncher — Native Linux-first Minecraft Launcher (Milestone 2.0)");
+    parser.setApplicationDescription("hikoLauncher — Native Linux-first Minecraft Launcher (Milestone 2.1)");
     parser.addHelpOption();
     parser.addVersionOption();
 
@@ -35,7 +36,7 @@ int main(int argc, char* argv[]) {
     QCommandLineOption startupUpdateOpt("preview-startup-update",
                                         "Preview the startup update dialog before opening the main window.");
     QCommandLineOption tourDirOpt("screenshot-tour",
-                                  "Capture Milestone 2.0 real workflow screenshots into directory.",
+                                  "Capture Milestone 2.1 real workflow screenshots into directory.",
                                   "dir");
     parser.addOption(dataDirOpt);
     parser.addOption(startupUpdateOpt);
@@ -70,30 +71,52 @@ int main(int argc, char* argv[]) {
             win.resize(1366, 768);
             QApplication::processEvents();
 
-            // 1. Clean empty first-startup state (when launched with fresh --data-dir)
-            win.navigateTo(hiko::MainWindow::PageHome);
-            snap("01_m2_empty_first_start.png");
-
-            // Wait briefly up to 5s for live Mojang version_manifest_v2 fetch to finish
-            if (state.versionService().versions().isEmpty()) {
+            // Wait for background Java discovery & live Mojang manifest fetch (up to 6s)
+            if (state.javaService().isScanning() || state.versionService().versions().isEmpty()) {
                 QEventLoop waitLoop;
-                QObject::connect(&state.versionService(), &hiko::MinecraftVersionService::versionsChanged, &waitLoop, &QEventLoop::quit);
+                auto checkDone = [&]() {
+                    if (!state.javaService().isScanning() && !state.versionService().versions().isEmpty()) {
+                        waitLoop.quit();
+                    }
+                };
+                QObject::connect(&state.javaService(), &hiko::JavaRuntimeService::scanFinished, &waitLoop, [&](int, int) { checkDone(); });
+                QObject::connect(&state.versionService(), &hiko::MinecraftVersionService::versionsChanged, &waitLoop, checkDone);
                 QObject::connect(&state.versionService(), &hiko::MinecraftVersionService::stateChanged, &waitLoop, [&](hiko::MetadataFetchState st) {
-                    if (st != hiko::MetadataFetchState::Loading) waitLoop.quit();
+                    if (st != hiko::MetadataFetchState::Loading && !state.javaService().isScanning()) waitLoop.quit();
                 });
-                QTimer::singleShot(5000, &waitLoop, &QEventLoop::quit);
+                QTimer::singleShot(6000, &waitLoop, &QEventLoop::quit);
                 waitLoop.exec();
             }
 
-            // 2. Create Profile dialog populated with REAL Mojang official version metadata
+            // 1. Clean empty Accounts state (no fictional accounts seeded) + empty bottom account dock
+            win.navigateToSettingsCategory(hiko::SettingsPage::CatAccounts);
+            snap("01_m21_accounts_empty.png");
+
+            // 2. Create real persistent local accounts
+            const QString acc1 = state.addLocalAccount("Nelyvant", "#72D6A0");
+            const QString acc2 = state.addLocalAccount("SakuraBuilder", "#E99ABB");
+            state.setActiveAccount(acc1);
+            win.navigateToSettingsCategory(hiko::SettingsPage::CatAccounts);
+            snap("02_m21_accounts_real.png");
+
+            // 3. Settings -> Java & Performance showing REAL detected Linux Java runtimes + global memory config
+            win.navigateToSettingsCategory(hiko::SettingsPage::CatJavaPerf);
+            snap("03_m21_java_and_memory_real.png");
+
+            // 4. Verified Eclipse Adoptium Java Install Dialog (shows real queried release metadata & explicit confirmation)
             {
-                hiko::CreateInstanceDialog dlg(&state, "", true, &win);
-                dlg.show();
-                snap("02_m2_create_profile_real_versions.png", &dlg);
-                dlg.close();
+                hiko::JavaInstallDialog jDlg(&state, 17, &win);
+                jDlg.show();
+                QEventLoop offerLoop;
+                QObject::connect(&state.javaInstaller(), &hiko::JavaInstallerService::offerReady, &offerLoop, [&](const hiko::JavaInstallOffer&) { offerLoop.quit(); });
+                QObject::connect(&state.javaInstaller(), &hiko::JavaInstallerService::offerFailed, &offerLoop, [&](const QString&) { offerLoop.quit(); });
+                QTimer::singleShot(4500, &offerLoop, &QEventLoop::quit);
+                offerLoop.exec();
+                snap("04_m21_java_install_dialog.png", &jDlg);
+                jDlg.close();
             }
 
-            // 3. Create real persistent profiles (including 2 using same MC version + custom icon/cover)
+            // 5. Create real profiles (modern release + 1.21.4 + legacy 1.12.2) to demonstrate real Java compatibility
             const QString latestRel = state.versionService().latestRelease().isEmpty()
                                           ? QString("1.21.4")
                                           : state.versionService().latestRelease();
@@ -106,86 +129,66 @@ int main(int argc, char* argv[]) {
             p1.iconKey = "vanilla";
             p1.coverKey = "vanilla_plains";
             p1.sourceMetadata = "Mojang Official Metadata";
+            p1.useGlobalMemory = false;
+            p1.minRamMb = 2048;
+            p1.maxRamMb = 4096;
+            p1.accountOverrideId = acc2;
             const QString id1 = state.addProfile(p1, true);
 
             hiko::GameProfile p2;
-            p2.name = "Sakura Cozy Survival";
-            p2.mcVersion = latestRel; // Intentionally same MC version!
+            p2.name = "Classic 1.12.2";
+            p2.mcVersion = "1.12.2";
             p2.origin = hiko::ProfileOrigin::CustomProfile;
-            p2.loader = hiko::LoaderType::Fabric;
-            p2.iconKey = "sakura";
-            p2.coverKey = "sakura_valley";
+            p2.loader = hiko::LoaderType::Forge;
+            p2.iconKey = "forge";
+            p2.coverKey = "classic_forge";
             p2.sourceMetadata = "Custom Profile";
             const QString id2 = state.addProfile(p2, false);
 
-            // Duplicate p2 -> verifies real independent duplicate
-            const QString id3 = state.duplicateInstance(id2, "Sakura Test Copy");
-
-            // Create a genuine local PNG cover & icon to verify managed media import in GUI
-            QTemporaryDir imgTmp;
-            if (imgTmp.isValid()) {
-                QImage testCover(640, 360, QImage::Format_ARGB32);
-                QPainter cp(&testCover);
-                cp.fillRect(testCover.rect(), QColor("#1D2A24"));
-                cp.setPen(Qt::NoPen);
-                cp.setBrush(QColor("#72D6A0"));
-                cp.drawRoundedRect(60, 70, 200, 140, 16, 16);
-                cp.setBrush(QColor("#E99ABB"));
-                cp.drawRoundedRect(290, 110, 260, 150, 16, 16);
-                cp.end();
-                const QString srcCover = imgTmp.filePath("custom_cover.png");
-                testCover.save(srcCover, "PNG");
-                const QString managed = hiko::ProfileMediaManager::importCoverImage(state.dataPaths(), id2, srcCover);
-                if (!managed.isEmpty()) state.setTargetCover(id2, "", managed);
+            // Wait briefly for per-version Mojang javaVersion package metadata to cache
+            state.versionService().ensureVersionJavaMetadata(latestRel, false);
+            {
+                QEventLoop pkgLoop;
+                QObject::connect(&state.versionService(), &hiko::MinecraftVersionService::versionJavaRequirementUpdated,
+                                 &pkgLoop, [&](const QString&) { pkgLoop.quit(); });
+                QTimer::singleShot(3000, &pkgLoop, &QEventLoop::quit);
+                pkgLoop.exec();
             }
 
-            // Select p1 on Home, p2 as independent Browse destination!
-            state.setSelectedTarget(id1);
-            state.setBrowseTargetProfileId(id2);
-
+            // 6. Home / Play with real active account in bottom dock + real profiles
             win.navigateTo(hiko::MainWindow::PageHome);
-            snap("03_m2_home_real_profiles.png");
+            snap("05_m21_home_with_real_account.png");
 
-            // Switch to p2 to verify custom imported local cover image renders crisply
-            state.setSelectedTarget(id2);
-            snap("04_m2_home_custom_cover.png");
-
-            // Restore p1 as Home launch target while Browse keeps p2 independently
-            state.setSelectedTarget(id1);
-            win.navigateTo(hiko::MainWindow::PageBrowse);
-            snap("05_m2_browse_independent_target.png");
-
-            // Profile Editor on real persistent profile
+            // 7. Profile Editor -> Java & Memory tab (section 7) showing real Mojang Java requirement & effective compatible runtime
             {
-                hiko::InstanceVersionEditorDialog ed(&state, id2, 0, &win);
+                hiko::InstanceVersionEditorDialog ed(&state, id1, 7, &win);
                 ed.show();
-                snap("06_m2_profile_editor_real.png", &ed);
+                snap("06_m21_profile_java_memory.png", &ed);
                 ed.close();
             }
 
-            // Server Creation Wizard reading real persistent profiles
+            // 8. Profile Editor -> Launch Arguments tab (section 8) showing account override & Effective Launch Configuration Summary
             {
-                hiko::CreateServerWizard wiz(&state, 2, "Sakura Cozy Survival", &win);
-                wiz.show();
-                snap("07_m2_server_wizard_real_profiles.png", &wiz);
-                wiz.close();
+                hiko::InstanceVersionEditorDialog ed(&state, id1, 8, &win);
+                ed.show();
+                snap("07_m21_profile_launch_config.png", &ed);
+                ed.close();
             }
 
-            // Settings -> Storage showing real SQLite DB & XDG paths
+            // 9. Settings -> Storage showing SQLite Schema v2 (Healthy)
             win.navigateToSettingsCategory(hiko::SettingsPage::CatStorage);
-            snap("08_m2_settings_storage_real.png");
+            snap("08_m21_settings_storage_v2.png");
 
-            // Light theme check on Home with real profiles
+            // 10. Light Theme verification on Settings -> Java & Performance
             const auto origMode = state.settings().themeMode;
             state.settings().themeMode = hiko::ThemeMode::Light;
             state.notifySettingsChanged();
-            win.navigateTo(hiko::MainWindow::PageHome);
-            snap("09_m2_home_light.png");
+            win.navigateToSettingsCategory(hiko::SettingsPage::CatJavaPerf);
+            snap("09_m21_java_perf_light.png");
 
-            // Restore theme & clean exit
             state.settings().themeMode = origMode;
             state.notifySettingsChanged();
-            Q_UNUSED(id3);
+            Q_UNUSED(id2);
 
             win.forceCloseWithoutPrompt();
             app.quit();

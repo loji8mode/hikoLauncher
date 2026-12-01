@@ -1,11 +1,12 @@
 #include "InstanceVersionEditorDialog.h"
+#include "../core/DirectoryOpener.h"
 #include "CreateServerWizard.h"
+#include "JavaInstallDialog.h"
 #include "SystemDialogs.h"
 #include "../widgets/Badge.h"
 #include "../widgets/IconFactory.h"
 #include "../widgets/ProfileMediaManager.h"
 
-#include <QDesktopServices>
 #include <QDir>
 #include <QFileDialog>
 #include <QFormLayout>
@@ -310,14 +311,14 @@ QWidget* InstanceVersionEditorDialog::buildOverviewPage() {
 
     connect(openDir, &QPushButton::clicked, this, [this]() {
         const QString targetDir = m_working.gameDir.isEmpty() ? m_working.installPath : m_working.gameDir;
-        QDir().mkpath(targetDir);
-        if (!QDesktopServices::openUrl(QUrl::fromLocalFile(targetDir))) {
-            QMessageBox::information(this, "Profile Game Directory", "Game directory:\n" + targetDir);
+        const auto res = DirectoryOpener::openDirectory(targetDir, true);
+        if (!res.ok) {
+            QMessageBox::warning(this, "Unable to Open Folder", res.errorMessage);
         }
     });
     connect(repairBtn, &QPushButton::clicked, this, [this]() {
         QMessageBox::information(this, "Verify / Repair (Planned)",
-                                 "Minecraft file installation and verification will be implemented in Milestone 2.1.");
+                                 "Minecraft file installation and verification will be implemented in Milestone 2.2.");
     });
     connect(createSrvBtn, &QPushButton::clicked, this, [this]() {
         CreateServerWizard wiz(m_state, 2, m_working.name, this);
@@ -453,7 +454,9 @@ QWidget* InstanceVersionEditorDialog::buildModsPage() {
         rebuildModsTable();
     });
     connect(openModsDir, &QPushButton::clicked, this, [this]() {
-        QMessageBox::information(this, "Mods Folder (Mock)", m_working.installPath + "/mods");
+        const QString base = m_working.gameDir.isEmpty() ? m_working.installPath : m_working.gameDir;
+        const auto res = DirectoryOpener::openDirectory(base + "/mods", true);
+        if (!res.ok) QMessageBox::warning(this, "Unable to Open Mods Folder", res.errorMessage);
     });
 
     rebuildModsTable();
@@ -610,7 +613,9 @@ QWidget* InstanceVersionEditorDialog::buildWorldsPage() {
         }
     });
     connect(openBtn, &QPushButton::clicked, this, [this]() {
-        QMessageBox::information(this, "World Folder (Mock)", m_working.installPath + "/saves/");
+        const QString base = m_working.gameDir.isEmpty() ? m_working.installPath : m_working.gameDir;
+        const auto res = DirectoryOpener::openDirectory(base + "/saves", true);
+        if (!res.ok) QMessageBox::warning(this, "Unable to Open Worlds Folder", res.errorMessage);
     });
     connect(srvFromWorldBtn, &QPushButton::clicked, this, [this]() {
         const int r = m_worldsTable->currentRow();
@@ -681,7 +686,13 @@ QWidget* InstanceVersionEditorDialog::buildPacksPage(const QString& title,
         }
     });
     connect(openBtn, &QPushButton::clicked, this, [this, title]() {
-        QMessageBox::information(this, title + " Folder (Mock)", m_working.installPath + "/" + title.toLower().replace(' ', '_'));
+        const QString base = m_working.gameDir.isEmpty() ? m_working.installPath : m_working.gameDir;
+        QString sub = "resourcepacks";
+        if (title.contains("Shader", Qt::CaseInsensitive)) sub = "shaderpacks";
+        else if (title.contains("Data", Qt::CaseInsensitive)) sub = "datapacks";
+        else if (title.contains("Texture", Qt::CaseInsensitive)) sub = "texturepacks";
+        const auto res = DirectoryOpener::openDirectory(base + "/" + sub, true);
+        if (!res.ok) QMessageBox::warning(this, "Unable to Open " + title + " Folder", res.errorMessage);
     });
 
     rebuildPackTable(table, *listPtr);
@@ -758,75 +769,372 @@ void InstanceVersionEditorDialog::rebuildMpServersTable() {
 
 QWidget* InstanceVersionEditorDialog::buildJavaMemoryPage() {
     auto* page = new QWidget(this);
-    auto* f = new QFormLayout(page);
-    f->setSpacing(10);
+    auto* outer = new QVBoxLayout(page);
+    outer->setContentsMargins(0, 0, 0, 0);
+    outer->setSpacing(10);
 
-    m_useGlobalJava = new QCheckBox("Use global default Java runtime", page);
-    m_useGlobalJava->setChecked(m_working.useGlobalJava);
-    m_javaCombo = new QComboBox(page);
-    for (const auto& j : m_state->javaRuntimes()) m_javaCombo->addItem(j.version + " — " + j.path, j.path);
-    m_javaCombo->setEnabled(!m_working.useGlobalJava);
-    connect(m_useGlobalJava, &QCheckBox::toggled, this, [this](bool on) { m_javaCombo->setEnabled(!on); });
+    // Ensure official Mojang javaVersion metadata is fetched/cached for this profile's MC version
+    m_state->versionService().ensureVersionJavaMetadata(m_working.mcVersion, m_state->isOfflineMode());
+
+    auto* f = new QFormLayout();
+    f->setSpacing(9);
+
+    m_javaReqLbl = new QLabel(page);
+    m_javaReqLbl->setWordWrap(true);
+    m_javaReqLbl->setObjectName("SecondaryText");
+    f->addRow("Minecraft Requirement:", m_javaReqLbl);
+
+    m_javaModeCombo = new QComboBox(page);
+    m_javaModeCombo->addItem("Inherit Global Java Setting", static_cast<int>(JavaOverrideMode::InheritGlobal));
+    m_javaModeCombo->addItem("Automatic Compatible Java (This Profile)", static_cast<int>(JavaOverrideMode::AutoForProfile));
+    m_javaModeCombo->addItem("Manual Java Executable Override", static_cast<int>(JavaOverrideMode::ManualPath));
+    const int modeIdx = m_javaModeCombo->findData(static_cast<int>(m_working.javaOverrideMode));
+    if (modeIdx >= 0) m_javaModeCombo->setCurrentIndex(modeIdx);
+    f->addRow("Java Selection Mode:", m_javaModeCombo);
+
+    auto* manualWrap = new QWidget(page);
+    auto* ml = new QVBoxLayout(manualWrap);
+    ml->setContentsMargins(0, 0, 0, 0);
+    ml->setSpacing(5);
+
+    m_javaCombo = new QComboBox(manualWrap);
+    auto repopulateJavaCombo = [this]() {
+        const QString curPath = m_javaManualEdit ? m_javaManualEdit->text().trimmed() : m_working.javaPath;
+        m_javaCombo->blockSignals(true);
+        m_javaCombo->clear();
+        m_javaCombo->addItem("Select detected Java runtime...", "");
+        int matchIdx = 0;
+        for (const auto& j : m_state->javaRuntimes()) {
+            const QString label = QString("Java %1 (%2, %3) — %4%5")
+                                      .arg(j.version.isEmpty() ? "?" : j.version,
+                                           j.vendor.isEmpty() ? "Unknown" : j.vendor,
+                                           javaOriginName(j.origin),
+                                           j.path,
+                                           j.verified ? "" : " [INVALID]");
+            m_javaCombo->addItem(label, j.path);
+            if (!curPath.isEmpty() && (j.path == curPath || j.canonicalPath == curPath)) {
+                matchIdx = m_javaCombo->count() - 1;
+            }
+        }
+        m_javaCombo->setCurrentIndex(matchIdx);
+        m_javaCombo->blockSignals(false);
+    };
+    repopulateJavaCombo();
+
+    auto* pathRow = new QHBoxLayout();
+    pathRow->setSpacing(6);
+    m_javaManualEdit = new QLineEdit(m_working.javaPath, manualWrap);
+    m_javaManualEdit->setPlaceholderText("/usr/lib/jvm/.../bin/java");
+    m_javaBrowseBtn = new QPushButton("Browse...", manualWrap);
+    auto* installJavaBtn = new QPushButton("Install Java...", manualWrap);
+    installJavaBtn->setObjectName("PinkBtn");
+    pathRow->addWidget(m_javaManualEdit, 1);
+    pathRow->addWidget(m_javaBrowseBtn);
+    pathRow->addWidget(installJavaBtn);
+
+    ml->addWidget(m_javaCombo);
+    ml->addLayout(pathRow);
+    f->addRow("Manual Java Override:", manualWrap);
+
+    m_javaEffLbl = new QLabel(page);
+    m_javaEffLbl->setWordWrap(true);
+    f->addRow("Effective Java:", m_javaEffLbl);
+
+    // Memory override section (§12)
+    const auto& sys = m_state->systemInfo();
+    const auto rec = LaunchConfig::computeRecommendedMemory(sys.totalRamMb, sys.availableRamMb);
 
     m_useGlobalMem = new QCheckBox("Use global memory allocation settings", page);
     m_useGlobalMem->setChecked(m_working.useGlobalMemory);
-    m_minRamSpin = new QSpinBox(page); m_minRamSpin->setRange(512, 16384); m_minRamSpin->setSingleStep(512); m_minRamSpin->setValue(m_working.minRamMb); m_minRamSpin->setSuffix(" MB"); m_minRamSpin->setEnabled(!m_working.useGlobalMemory);
-    m_maxRamSpin = new QSpinBox(page); m_maxRamSpin->setRange(1024, 16384); m_maxRamSpin->setSingleStep(512); m_maxRamSpin->setValue(m_working.maxRamMb); m_maxRamSpin->setSuffix(" MB"); m_maxRamSpin->setEnabled(!m_working.useGlobalMemory);
+    m_minRamSpin = new QSpinBox(page);
+    m_minRamSpin->setRange(256, qMax(1024, sys.totalRamMb - 512));
+    m_minRamSpin->setSingleStep(256);
+    m_minRamSpin->setValue(m_working.minRamMb);
+    m_minRamSpin->setSuffix(" MB");
+    m_minRamSpin->setEnabled(!m_working.useGlobalMemory);
+
+    m_maxRamSpin = new QSpinBox(page);
+    m_maxRamSpin->setRange(512, qMax(1024, sys.totalRamMb - 512));
+    m_maxRamSpin->setSingleStep(256);
+    m_maxRamSpin->setValue(m_working.maxRamMb);
+    m_maxRamSpin->setSuffix(" MB");
+    m_maxRamSpin->setEnabled(!m_working.useGlobalMemory);
+
+    m_memWarnLbl = new QLabel(page);
+    m_memWarnLbl->setWordWrap(true);
+
+    // Linux Integrations (§13)
+    m_useGlobalPerf = new QCheckBox("Use global GameMode / MangoHud settings", page);
+    m_useGlobalPerf->setChecked(m_working.useGlobalPerf);
+    m_gameModeChk = new QCheckBox(
+        QString("Run with Feral GameMode (%1)").arg(sys.hasGameMode ? "gamemoderun detected" : "not installed"), page);
+    m_gameModeChk->setChecked(m_working.enableGameMode);
+    m_gameModeChk->setEnabled(!m_working.useGlobalPerf && sys.hasGameMode);
+    m_mangoHudChk = new QCheckBox(
+        QString("Enable MangoHud overlay (%1)").arg(sys.hasMangoHud ? "mangohud detected" : "not installed"), page);
+    m_mangoHudChk->setChecked(m_working.enableMangoHud);
+    m_mangoHudChk->setEnabled(!m_working.useGlobalPerf && sys.hasMangoHud);
+
+    f->addRow(m_useGlobalMem);
+    f->addRow("Minimum Heap (-Xms):", m_minRamSpin);
+    f->addRow("Maximum Heap (-Xmx):", m_maxRamSpin);
+    f->addRow("System Memory:", new QLabel(QString("%1 MB total / %2 MB available (Recommended: %3–%4 MB)")
+                                               .arg(sys.totalRamMb).arg(sys.availableRamMb)
+                                               .arg(rec.recommendedMinMb).arg(rec.recommendedMaxMb), page));
+    f->addRow("", m_memWarnLbl);
+    f->addRow("Linux Integrations:", m_useGlobalPerf);
+    f->addRow("", m_gameModeChk);
+    f->addRow("", m_mangoHudChk);
+
+    outer->addLayout(f);
+    outer->addStretch();
+
+    auto updateManualEnabled = [this]() {
+        const auto mode = static_cast<JavaOverrideMode>(m_javaModeCombo->currentData().toInt());
+        const bool manual = (mode == JavaOverrideMode::ManualPath);
+        m_javaCombo->setEnabled(manual);
+        m_javaManualEdit->setEnabled(manual);
+        m_javaBrowseBtn->setEnabled(manual);
+        refreshEffectiveConfigPreview();
+    };
+    updateManualEnabled();
+
+    connect(m_javaModeCombo, &QComboBox::currentIndexChanged, this, [updateManualEnabled](int) { updateManualEnabled(); });
+    connect(m_javaCombo, &QComboBox::currentIndexChanged, this, [this](int) {
+        const QString p = m_javaCombo->currentData().toString();
+        if (!p.isEmpty()) m_javaManualEdit->setText(p);
+        refreshEffectiveConfigPreview();
+    });
+    connect(m_javaManualEdit, &QLineEdit::textChanged, this, [this](const QString&) { refreshEffectiveConfigPreview(); });
+    connect(m_javaBrowseBtn, &QPushButton::clicked, this, [this]() {
+        const QString p = QFileDialog::getOpenFileName(this, "Select Java Executable", "/usr/lib/jvm");
+        if (!p.isEmpty()) {
+            m_javaManualEdit->setText(p);
+            m_state->addManualJava(p);
+            refreshEffectiveConfigPreview();
+        }
+    });
+    connect(installJavaBtn, &QPushButton::clicked, this, [this, repopulateJavaCombo]() {
+        const auto req = m_state->javaRequirementForProfile(m_working);
+        JavaInstallDialog dlg(m_state, req.recommendedMajor, this);
+        if (dlg.exec() == QDialog::Accepted) {
+            repopulateJavaCombo();
+            refreshEffectiveConfigPreview();
+        }
+    });
     connect(m_useGlobalMem, &QCheckBox::toggled, this, [this](bool on) {
         m_minRamSpin->setEnabled(!on);
         m_maxRamSpin->setEnabled(!on);
+        refreshEffectiveConfigPreview();
+    });
+    connect(m_minRamSpin, &QSpinBox::valueChanged, this, [this](int v) {
+        if (v > m_maxRamSpin->value()) {
+            m_maxRamSpin->blockSignals(true);
+            m_maxRamSpin->setValue(v);
+            m_maxRamSpin->blockSignals(false);
+        }
+        refreshEffectiveConfigPreview();
+    });
+    connect(m_maxRamSpin, &QSpinBox::valueChanged, this, [this](int v) {
+        if (v < m_minRamSpin->value()) {
+            m_minRamSpin->blockSignals(true);
+            m_minRamSpin->setValue(v);
+            m_minRamSpin->blockSignals(false);
+        }
+        refreshEffectiveConfigPreview();
+    });
+    connect(m_useGlobalPerf, &QCheckBox::toggled, this, [this, sys](bool on) {
+        m_gameModeChk->setEnabled(!on && sys.hasGameMode);
+        m_mangoHudChk->setEnabled(!on && sys.hasMangoHud);
+        refreshEffectiveConfigPreview();
+    });
+    connect(m_gameModeChk, &QCheckBox::toggled, this, [this](bool) { refreshEffectiveConfigPreview(); });
+    connect(m_mangoHudChk, &QCheckBox::toggled, this, [this](bool) { refreshEffectiveConfigPreview(); });
+    connect(&m_state->versionService(), &MinecraftVersionService::versionJavaRequirementUpdated,
+            this, [this](const QString&) { refreshEffectiveConfigPreview(); });
+    connect(m_state, &AppState::javaRuntimesChanged, this, [this, repopulateJavaCombo]() {
+        repopulateJavaCombo();
+        refreshEffectiveConfigPreview();
     });
 
-    m_gameModeChk = new QCheckBox(
-        QString("Run with Feral GameMode (%1)").arg(m_state->systemInfo().hasGameMode ? "gamemoderun detected" : "not installed"), page);
-    m_gameModeChk->setChecked(m_working.enableGameMode);
-    m_mangoHudChk = new QCheckBox(
-        QString("Enable MangoHud overlay (%1)").arg(m_state->systemInfo().hasMangoHud ? "mangohud detected" : "not installed"), page);
-    m_mangoHudChk->setChecked(m_working.enableMangoHud);
-
-    f->addRow(m_useGlobalJava);
-    f->addRow("Per-Instance Java:", m_javaCombo);
-    f->addRow(m_useGlobalMem);
-    f->addRow("Minimum RAM:", m_minRamSpin);
-    f->addRow("Maximum RAM:", m_maxRamSpin);
-    f->addRow("System Memory:", new QLabel(QString("%1 MB total / %2 MB available (Recommended max: 4096–6144 MB)")
-                                               .arg(m_state->systemInfo().totalRamMb).arg(m_state->systemInfo().availableRamMb), page));
-    f->addRow("Linux Integrations:", m_gameModeChk);
-    f->addRow("", m_mangoHudChk);
     return page;
 }
 
 QWidget* InstanceVersionEditorDialog::buildLaunchSettingsPage() {
     auto* page = new QWidget(this);
-    auto* f = new QFormLayout(page);
-    f->setSpacing(10);
+    auto* outer = new QVBoxLayout(page);
+    outer->setContentsMargins(0, 0, 0, 0);
+    outer->setSpacing(10);
 
+    auto* f = new QFormLayout();
+    f->setSpacing(9);
+
+    m_useGlobalJvm = new QCheckBox("Use global JVM launch arguments", page);
+    m_useGlobalJvm->setChecked(m_working.useGlobalJvmArgs);
     m_jvmArgsEdit = new QLineEdit(m_working.customJvmArgs, page);
-    m_jvmArgsEdit->setPlaceholderText("Leave empty to inherit global JVM arguments...");
+    m_jvmArgsEdit->setPlaceholderText("e.g. -XX:+UseG1GC -Dsun.rmi.dgc.server.gcInterval=2147483646");
+    m_jvmArgsEdit->setEnabled(!m_working.useGlobalJvmArgs);
+
+    m_useGlobalWin = new QCheckBox("Use global default game window settings", page);
+    m_useGlobalWin->setChecked(m_working.useGlobalWindow);
 
     auto* resRow = new QHBoxLayout();
     m_winWEdit = new QLineEdit(m_working.windowWidth, page);
     m_winHEdit = new QLineEdit(m_working.windowHeight, page);
+    m_winWEdit->setEnabled(!m_working.useGlobalWindow);
+    m_winHEdit->setEnabled(!m_working.useGlobalWindow);
     resRow->addWidget(m_winWEdit);
     resRow->addWidget(new QLabel("×", page));
     resRow->addWidget(m_winHEdit);
 
-    m_startMaxChk = new QCheckBox("Start Minecraft window maximized", page);
+    auto* modeRow = new QHBoxLayout();
+    m_startMaxChk = new QCheckBox("Start maximized", page);
     m_startMaxChk->setChecked(m_working.startMaximized);
+    m_startMaxChk->setEnabled(!m_working.useGlobalWindow);
+    m_fullscreenChk = new QCheckBox("Start fullscreen", page);
+    m_fullscreenChk->setChecked(m_working.fullscreen);
+    m_fullscreenChk->setEnabled(!m_working.useGlobalWindow);
+    modeRow->addWidget(m_startMaxChk);
+    modeRow->addWidget(m_fullscreenChk);
+    modeRow->addStretch();
 
     m_accountOverrideCombo = new QComboBox(page);
     m_accountOverrideCombo->addItem("Use Global Active Account", "");
     for (const auto& a : m_state->accounts()) {
-        m_accountOverrideCombo->addItem(QString("%1 (%2)").arg(a.username, a.type == AccountType::Local ? "Local" : "Microsoft Mock"), a.id);
+        m_accountOverrideCombo->addItem(QString("%1 (%2)").arg(a.username, accountTypeName(a.type)), a.id);
     }
     const int idx = m_accountOverrideCombo->findData(m_working.accountOverrideId);
     if (idx >= 0) m_accountOverrideCombo->setCurrentIndex(idx);
 
+    f->addRow("JVM Arguments:", m_useGlobalJvm);
     f->addRow("Custom JVM Arguments:", m_jvmArgsEdit);
+    f->addRow("Window Settings:", m_useGlobalWin);
     f->addRow("Game Window Size:", resRow);
-    f->addRow("", m_startMaxChk);
-    f->addRow("Account Override (§25):", m_accountOverrideCombo);
+    f->addRow("Window Mode:", modeRow);
+    f->addRow("Account Override:", m_accountOverrideCombo);
+    outer->addLayout(f);
+
+    // Live Effective Launch Configuration Summary (§13)
+    auto* effCard = new QFrame(page);
+    effCard->setObjectName("SubPanel");
+    auto* ecLay = new QVBoxLayout(effCard);
+    ecLay->setContentsMargins(12, 10, 12, 10);
+    ecLay->setSpacing(4);
+    auto* ecHdr = new QLabel("Effective Launch Configuration (Prepared for Milestone 2.2)", effCard);
+    ecHdr->setStyleSheet("font-weight: 700;");
+    m_effSummaryLbl = new QLabel(effCard);
+    m_effSummaryLbl->setObjectName("SecondaryText");
+    m_effSummaryLbl->setWordWrap(true);
+    m_effSummaryLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    ecLay->addWidget(ecHdr);
+    ecLay->addWidget(m_effSummaryLbl);
+    outer->addWidget(effCard);
+    outer->addStretch();
+
+    connect(m_useGlobalJvm, &QCheckBox::toggled, this, [this](bool on) {
+        m_jvmArgsEdit->setEnabled(!on);
+        refreshEffectiveConfigPreview();
+    });
+    connect(m_jvmArgsEdit, &QLineEdit::textChanged, this, [this](const QString&) { refreshEffectiveConfigPreview(); });
+    connect(m_useGlobalWin, &QCheckBox::toggled, this, [this](bool on) {
+        m_winWEdit->setEnabled(!on);
+        m_winHEdit->setEnabled(!on);
+        m_startMaxChk->setEnabled(!on);
+        m_fullscreenChk->setEnabled(!on);
+        refreshEffectiveConfigPreview();
+    });
+    connect(m_winWEdit, &QLineEdit::textChanged, this, [this](const QString&) { refreshEffectiveConfigPreview(); });
+    connect(m_winHEdit, &QLineEdit::textChanged, this, [this](const QString&) { refreshEffectiveConfigPreview(); });
+    connect(m_startMaxChk, &QCheckBox::toggled, this, [this](bool) { refreshEffectiveConfigPreview(); });
+    connect(m_fullscreenChk, &QCheckBox::toggled, this, [this](bool) { refreshEffectiveConfigPreview(); });
+    connect(m_accountOverrideCombo, &QComboBox::currentIndexChanged, this, [this](int) { refreshEffectiveConfigPreview(); });
+
+    refreshEffectiveConfigPreview();
     return page;
+}
+
+void InstanceVersionEditorDialog::refreshEffectiveConfigPreview() {
+    GameProfile preview = m_working;
+    if (m_mcVerCombo && !m_mcVerCombo->currentText().trimmed().isEmpty()) {
+        preview.mcVersion = m_mcVerCombo->currentText().trimmed();
+    }
+    if (m_loaderCombo) preview.loader = static_cast<LoaderType>(m_loaderCombo->currentIndex());
+    if (m_javaModeCombo) {
+        preview.javaOverrideMode = static_cast<JavaOverrideMode>(m_javaModeCombo->currentData().toInt());
+        preview.useGlobalJava = (preview.javaOverrideMode == JavaOverrideMode::InheritGlobal);
+    }
+    if (m_javaManualEdit) preview.javaPath = m_javaManualEdit->text().trimmed();
+    if (m_useGlobalMem) preview.useGlobalMemory = m_useGlobalMem->isChecked();
+    if (m_minRamSpin) preview.minRamMb = m_minRamSpin->value();
+    if (m_maxRamSpin) preview.maxRamMb = m_maxRamSpin->value();
+    if (m_useGlobalPerf) preview.useGlobalPerf = m_useGlobalPerf->isChecked();
+    if (m_gameModeChk) preview.enableGameMode = m_gameModeChk->isChecked();
+    if (m_mangoHudChk) preview.enableMangoHud = m_mangoHudChk->isChecked();
+    if (m_useGlobalJvm) preview.useGlobalJvmArgs = m_useGlobalJvm->isChecked();
+    if (m_jvmArgsEdit) preview.customJvmArgs = m_jvmArgsEdit->text().trimmed();
+    if (m_useGlobalWin) preview.useGlobalWindow = m_useGlobalWin->isChecked();
+    if (m_winWEdit) preview.windowWidth = m_winWEdit->text().trimmed();
+    if (m_winHEdit) preview.windowHeight = m_winHEdit->text().trimmed();
+    if (m_startMaxChk) preview.startMaximized = m_startMaxChk->isChecked();
+    if (m_fullscreenChk) preview.fullscreen = m_fullscreenChk->isChecked();
+    if (m_accountOverrideCombo) preview.accountOverrideId = m_accountOverrideCombo->currentData().toString();
+
+    const EffectiveLaunchConfig eff = m_state->resolveEffectiveLaunchConfig(preview);
+
+    if (m_javaReqLbl) {
+        m_javaReqLbl->setText(QString("Minecraft %1 — %2").arg(preview.mcVersion, eff.javaSelection.requirement.summary));
+    }
+    if (m_javaEffLbl) {
+        const QString exeLine = eff.javaSelection.executablePath.isEmpty()
+                                    ? "(None selected)"
+                                    : eff.javaSelection.executablePath;
+        m_javaEffLbl->setText(QString("[%1] %2\n%3")
+                                  .arg(eff.javaSelection.modeLabel, exeLine, eff.javaSelection.statusMessage));
+        if (eff.javaSelection.found && eff.javaSelection.compatible) {
+            m_javaEffLbl->setStyleSheet("color: #72D6A0;");
+        } else if (eff.javaSelection.found && !eff.javaSelection.compatible) {
+            m_javaEffLbl->setStyleSheet("color: #E6B86A; font-weight: 600;");
+        } else {
+            m_javaEffLbl->setStyleSheet("color: #E57373; font-weight: 600;");
+        }
+    }
+    if (m_memWarnLbl) {
+        m_memWarnLbl->setText(eff.memoryValidation.message);
+        if (!eff.memoryValidation.valid) {
+            m_memWarnLbl->setStyleSheet("color: #E57373; font-weight: 600;");
+        } else if (eff.memoryValidation.hasWarning) {
+            m_memWarnLbl->setStyleSheet("color: #E6B86A; font-weight: 600;");
+        } else {
+            m_memWarnLbl->setStyleSheet("");
+            m_memWarnLbl->setObjectName("MutedText");
+        }
+    }
+    if (m_effSummaryLbl) {
+        QStringList wrappers;
+        if (eff.useGameMode) wrappers << "gamemoderun";
+        if (eff.useMangoHud) wrappers << "mangohud";
+        const QString winDesc = eff.fullscreen
+                                    ? "Fullscreen"
+                                    : (eff.startMaximized
+                                           ? QString("%1×%2 (Maximized)").arg(eff.windowWidth).arg(eff.windowHeight)
+                                           : QString("%1×%2").arg(eff.windowWidth).arg(eff.windowHeight));
+        m_effSummaryLbl->setText(
+            QString("Account: %1\n"
+                    "Java: %2 (%3)\n"
+                    "Heap: %4–%5 MB (%6)\n"
+                    "Structured JVM Args: %7\n"
+                    "Window: %8 (%9)\n"
+                    "Linux Wrappers: %10")
+                .arg(eff.accountSummary,
+                     eff.javaSelection.executablePath.isEmpty() ? "(No compatible Java)" : eff.javaSelection.executablePath,
+                     eff.javaSelection.compatible ? "Compatible" : "Action Needed")
+                .arg(eff.minRamMb).arg(eff.maxRamMb)
+                .arg(eff.memoryIsOverride ? "Profile Override" : (eff.memoryIsAuto ? "Global Auto" : "Global Manual"),
+                     eff.jvmArguments.join(" "),
+                     winDesc,
+                     eff.windowIsOverride ? "Profile Override" : "Global Default",
+                     wrappers.isEmpty() ? "None" : wrappers.join(" + ")));
+    }
 }
 
 QWidget* InstanceVersionEditorDialog::buildBackupsPage() {
@@ -875,17 +1183,22 @@ void InstanceVersionEditorDialog::commitTargetChanges() {
     if (m_loaderCombo) m_working.loader = static_cast<LoaderType>(m_loaderCombo->currentIndex());
     if (m_loaderVerEdit) m_working.loaderVersion = m_loaderVerEdit->text().trimmed();
 
-    m_working.useGlobalJava = m_useGlobalJava->isChecked();
-    m_working.javaPath = m_javaCombo->currentData().toString();
+    m_working.javaOverrideMode = static_cast<JavaOverrideMode>(m_javaModeCombo->currentData().toInt());
+    m_working.useGlobalJava = (m_working.javaOverrideMode == JavaOverrideMode::InheritGlobal);
+    m_working.javaPath = m_javaManualEdit->text().trimmed();
     m_working.useGlobalMemory = m_useGlobalMem->isChecked();
     m_working.minRamMb = m_minRamSpin->value();
     m_working.maxRamMb = m_maxRamSpin->value();
+    m_working.useGlobalPerf = m_useGlobalPerf->isChecked();
     m_working.enableGameMode = m_gameModeChk->isChecked();
     m_working.enableMangoHud = m_mangoHudChk->isChecked();
+    m_working.useGlobalJvmArgs = m_useGlobalJvm->isChecked();
     m_working.customJvmArgs = m_jvmArgsEdit->text().trimmed();
+    m_working.useGlobalWindow = m_useGlobalWin->isChecked();
     m_working.windowWidth = m_winWEdit->text().trimmed();
     m_working.windowHeight = m_winHEdit->text().trimmed();
     m_working.startMaximized = m_startMaxChk->isChecked();
+    m_working.fullscreen = m_fullscreenChk->isChecked();
     m_working.accountOverrideId = m_accountOverrideCombo->currentData().toString();
     m_state->updateTarget(m_working);
 }

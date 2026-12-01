@@ -1,4 +1,5 @@
 #include "HomePlayPage.h"
+#include "../core/DirectoryOpener.h"
 #include "../dialogs/CreateInstanceDialog.h"
 #include "../dialogs/CreateServerWizard.h"
 #include "../dialogs/InstanceVersionEditorDialog.h"
@@ -9,7 +10,6 @@
 #include "../widgets/ProfileMediaManager.h"
 
 #include <QCheckBox>
-#include <QDesktopServices>
 #include <QDialog>
 #include <QDir>
 #include <QFileDialog>
@@ -569,9 +569,12 @@ void HomePlayPage::openProfileFolder(const QString& profileId) {
         QMessageBox::warning(this, "Unsafe Path", "Refused to open path outside managed profiles directory.");
         return;
     }
-    QDir().mkpath(t->gameDir);
-    if (!QDesktopServices::openUrl(QUrl::fromLocalFile(t->gameDir))) {
-        QMessageBox::information(this, "Profile Game Directory", "Game directory:\n" + t->gameDir);
+    const auto res = DirectoryOpener::openDirectory(t->gameDir, true);
+    if (!res.ok) {
+        QMessageBox::warning(this, "Unable to Open Profile Folder", res.errorMessage);
+    } else {
+        m_state->addLog(LogSeverity::Info, "Launcher",
+                        QString("Opened profile folder '%1' via %2.").arg(t->gameDir, res.methodUsed));
     }
 }
 

@@ -1,4 +1,5 @@
 #include "LocalServersPage.h"
+#include "../core/DirectoryOpener.h"
 #include "../dialogs/CreateServerWizard.h"
 #include "../dialogs/ServerManagerDialog.h"
 #include "../dialogs/SystemDialogs.h"
@@ -125,8 +126,9 @@ void LocalServersPage::showServerContextMenu(const QString& serverId, const QPoi
     menu.addAction("Copy Address", [s]() {
         QApplication::clipboard()->setText(QString("%1:%2").arg(s.address).arg(s.port));
     });
-    menu.addAction("Open Folder", [this, s]() {
-        QMessageBox::information(this, "Server Folder (Mock)", s.serverPath);
+    menu.addAction("Open Folder", [this]() {
+        const auto res = DirectoryOpener::openDirectory(m_state->dataPaths().serversDir(), true);
+        if (!res.ok) QMessageBox::warning(this, "Unable to Open Servers Folder", res.errorMessage);
     });
     menu.addSeparator();
     menu.addAction("Backup...", [this, s]() {

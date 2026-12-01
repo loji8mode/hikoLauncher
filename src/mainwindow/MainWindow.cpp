@@ -324,14 +324,13 @@ void MainWindow::closeEvent(QCloseEvent* event) {
 }
 
 void MainWindow::refreshChrome() {
-    // 1. Active Account in Bottom Launch Panel
+    // 1. Active Account in Bottom Launch Panel (§6 — real persistent account or clean empty state)
     if (const auto* a = m_state->activeAccount()) {
         m_accountBtn->setIcon(QIcon(IconFactory::avatarPixmap(a->username, a->avatarColor, a->type == AccountType::Microsoft, 28)));
-        m_accountBtn->setText(QString(" %1\n %2")
-                                  .arg(a->username, a->type == AccountType::Local ? "Local Account" : "Microsoft (Mock)"));
+        m_accountBtn->setText(QString(" %1\n %2").arg(a->username, accountTypeName(a->type)));
     } else {
-        m_accountBtn->setIcon(QIcon());
-        m_accountBtn->setText(" No Account\n Click to configure");
+        m_accountBtn->setIcon(QIcon(IconFactory::avatarPixmap("+", "#4B525C", false, 28)));
+        m_accountBtn->setText(" No Account\n Click to add");
     }
 
     // 2. Selected Profile + Honest Install/Launch State in Bottom Launch Panel

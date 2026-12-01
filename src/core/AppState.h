@@ -1,14 +1,20 @@
 #pragma once
 
+#include "AccountRepository.h"
 #include "BackendBoundary.h"
 #include "DataPaths.h"
 #include "Database.h"
+#include "JavaInstallerService.h"
+#include "JavaRuntimeService.h"
+#include "LaunchConfig.h"
 #include "MinecraftVersionService.h"
 #include "Models.h"
 #include "ProfileRepository.h"
 
 #include <QObject>
+#include <QSettings>
 #include <QTimer>
+#include <memory>
 
 namespace hiko {
 
@@ -40,35 +46,57 @@ public:
     ProfileRepository& profileRepository() { return m_profileRepo; }
     const ProfileRepository& profileRepository() const { return m_profileRepo; }
 
+    AccountRepository& accountRepository() { return m_accountRepo; }
+    const AccountRepository& accountRepository() const { return m_accountRepo; }
+
     MinecraftVersionService& versionService() { return m_versionService; }
     const MinecraftVersionService& versionService() const { return m_versionService; }
 
-    // System & Java
+    JavaRuntimeService& javaService() { return m_javaService; }
+    const JavaRuntimeService& javaService() const { return m_javaService; }
+
+    JavaInstallerService& javaInstaller() { return m_javaInstaller; }
+    const JavaInstallerService& javaInstaller() const { return m_javaInstaller; }
+
+    // System & Real Java Runtimes (Milestone 2.1)
     const SystemProbeInfo& systemInfo() const { return m_systemInfo; }
-    QVector<JavaRuntime>& javaRuntimes() { return m_javaRuntimes; }
-    const QVector<JavaRuntime>& javaRuntimes() const { return m_javaRuntimes; }
+    QVector<JavaRuntime>& javaRuntimes() { return m_javaService.runtimes(); }
+    const QVector<JavaRuntime>& javaRuntimes() const { return m_javaService.runtimes(); }
     void rescanJava();
+    bool addManualJava(const QString& executablePath, QString* errorOut = nullptr);
+    bool setDefaultJavaPath(const QString& executablePath);
+    bool removeManagedJava(const QString& runtimeId, QString* errorOut = nullptr);
+    bool removeManualJava(const QString& runtimeId, QString* errorOut = nullptr);
+    MinecraftJavaRequirement javaRequirementForProfile(const GameProfile& profile) const;
+    EffectiveLaunchConfig resolveEffectiveLaunchConfig(const GameProfile& profile) const;
 
     // Offline mode (affects real MinecraftVersionService & Browse cache display)
     bool isOfflineMode() const { return m_offlineMode; }
     void setOfflineMode(bool offline);
 
-    // Settings (QSettings — ordinary UI preferences)
+    // Settings (QSettings — ordinary UI & global launch preferences)
     GlobalSettings& settings() { return m_settings; }
     const GlobalSettings& settings() const { return m_settings; }
     void notifySettingsChanged();
 
-    // Accounts (Remaining Mock)
-    QVector<Account>& accounts() { return m_accounts; }
-    const QVector<Account>& accounts() const { return m_accounts; }
-    QString activeAccountId() const { return m_activeAccountId; }
-    const Account* activeAccount() const;
-    void setActiveAccount(const QString& id);
-    void addLocalAccount(const QString& username);
-    void addMockMicrosoftAccount(const QString& username);
-    void renameAccount(const QString& id, const QString& newName);
-    void removeAccount(const QString& id);
-    void setDefaultAccount(const QString& id);
+    // Real Persistent Local Accounts (Milestone 2.1 — backed by SQLite AccountRepository)
+    QVector<Account>& accounts() { return m_accountRepo.accounts(); }
+    const QVector<Account>& accounts() const { return m_accountRepo.accounts(); }
+    QString activeAccountId() const { return m_accountRepo.activeAccountId(); }
+    const Account* activeAccount() const { return m_accountRepo.activeAccount(); }
+    bool setActiveAccount(const QString& id);
+    QString addLocalAccount(const QString& username,
+                            const QString& avatarColor = QString(),
+                            const QString& avatarPath = QString(),
+                            QString* errorOut = nullptr);
+    bool updateLocalAccount(const QString& id,
+                            const QString& newUsername,
+                            const QString& avatarColor,
+                            const QString& avatarPath,
+                            QString* errorOut = nullptr);
+    bool renameAccount(const QString& id, const QString& newName, QString* errorOut = nullptr);
+    bool removeAccount(const QString& id, QString* errorOut = nullptr);
+    bool setDefaultAccount(const QString& id, QString* errorOut = nullptr);
 
     // Real Unified Profiles (backed by ProfileRepository / SQLite — §5, §11, §12, §13)
     QVector<LaunchTarget>& targets() { return m_profileRepo.profiles(); }
@@ -168,6 +196,7 @@ signals:
     void settingsChanged();
     void offlineModeChanged(bool offline);
     void accountsChanged();
+    void javaRuntimesChanged();
     void targetsChanged();
     void selectionChanged(const QString& targetId);
     void browseTargetChanged(const QString& profileId);
@@ -182,22 +211,23 @@ signals:
     void toastRequested(const QString& title, const QString& message);
 
 private:
+    std::unique_ptr<QSettings> createSettingsStore() const;
     void reconcileSelectionsAfterProfileRemoval(const QString& removedId);
     void recordServerResourceSample(bool jitter = false);
 
+    bool m_useIsolatedSettingsFile = false;
     DataPaths m_paths;
     Database m_database;
     QString m_databaseError;
     ProfileRepository m_profileRepo;
+    AccountRepository m_accountRepo;
     MinecraftVersionService m_versionService;
+    JavaRuntimeService m_javaService;
+    JavaInstallerService m_javaInstaller;
 
     SystemProbeInfo m_systemInfo;
-    QVector<JavaRuntime> m_javaRuntimes;
     GlobalSettings m_settings;
     bool m_offlineMode = false;
-
-    QVector<Account> m_accounts;
-    QString m_activeAccountId;
 
     QString m_selectedTargetId;
     QString m_browseTargetId;

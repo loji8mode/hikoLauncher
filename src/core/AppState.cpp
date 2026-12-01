@@ -18,14 +18,16 @@ static QString makeId(const QString& prefix) {
 
 AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObject* parent)
     : QObject(parent),
+      m_useIsolatedSettingsFile(!customDataRoot.trimmed().isEmpty()),
       m_paths(customDataRoot),
       m_profileRepo(&m_database, &m_paths, this),
-      m_versionService(&m_database, &m_paths, this) {
+      m_accountRepo(&m_database, &m_paths, this),
+      m_versionService(&m_database, &m_paths, this),
+      m_javaService(&m_database, &m_paths, this),
+      m_javaInstaller(&m_paths, &m_javaService, this) {
     m_systemInfo = MockData::probeSystemReadOnly();
-    m_javaRuntimes = MockData::detectJavaRuntimesReadOnly();
 
-    // Remaining Milestone 1.1 mock subsystems (clearly separated from real profiles & version metadata)
-    m_accounts = MockData::createAccounts();
+    // Remaining Milestone 1.1 prototype mock subsystems (catalog, presets, servers, downloads, backups)
     m_contentProjects = MockData::createContentProjects();
     m_providers = MockData::createProviders();
     m_templates = MockData::createTemplates();
@@ -34,31 +36,33 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
     m_backups = MockData::createBackups();
     m_logs = MockData::createInitialLogs();
 
-    // Populate real resolved XDG storage paths
+    // Populate real resolved XDG storage paths & safe memory defaults from actual system RAM
     m_settings.dataDir = m_paths.rootDir();
     m_settings.instancesDir = m_paths.profilesDir();
     m_settings.serversDir = m_paths.serversDir();
     m_settings.backupDir = m_paths.backupsDir();
     m_settings.downloadDir = m_paths.cacheDir();
-
-    if (!m_javaRuntimes.isEmpty()) {
-        for (const auto& j : m_javaRuntimes) {
-            if (j.isDefault) { m_settings.defaultJavaPath = j.path; break; }
-        }
-    }
+    const auto memRec = LaunchConfig::computeRecommendedMemory(m_systemInfo.totalRamMb, m_systemInfo.availableRamMb);
+    m_settings.globalMinRamMb = memRec.recommendedMinMb;
+    m_settings.globalMaxRamMb = memRec.recommendedMaxMb;
     m_settings.useGameMode = m_systemInfo.hasGameMode;
+    m_settings.useMangoHud = false;
     m_settings.zeroTierEnabled = m_systemInfo.hasZeroTier;
-    m_activeAccountId = m_accounts.isEmpty() ? "" : m_accounts.first().id;
 
-    // Forward logs from real services
+    // Forward logs & change signals from real services
     connect(&m_profileRepo, &ProfileRepository::logMessage, this, &AppState::addLog);
+    connect(&m_accountRepo, &AccountRepository::logMessage, this, &AppState::addLog);
     connect(&m_versionService, &MinecraftVersionService::logMessage, this, &AppState::addLog);
+    connect(&m_javaService, &JavaRuntimeService::logMessage, this, &AppState::addLog);
+    connect(&m_javaInstaller, &JavaInstallerService::logMessage, this, &AppState::addLog);
     connect(&m_profileRepo, &ProfileRepository::profilesChanged, this, &AppState::targetsChanged);
+    connect(&m_accountRepo, &AccountRepository::accountsChanged, this, &AppState::accountsChanged);
+    connect(&m_javaService, &JavaRuntimeService::runtimesChanged, this, &AppState::javaRuntimesChanged);
 
-    // 1. Load UI preferences from QSettings
+    // 1. Load UI & global launch preferences from QSettings (isolated when --data-dir is used)
     loadSettings();
 
-    // 2. Open authoritative SQLite database (never silently deletes corrupt files!)
+    // 2. Open authoritative SQLite database (v1 -> v2 migration preserves all existing profiles!)
     if (!m_database.open(m_paths.databaseFilePath(), &m_databaseError)) {
         addLog(LogSeverity::Error, "Database", m_databaseError);
     } else {
@@ -74,6 +78,20 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
             addLog(LogSeverity::Info, "Profiles",
                    QString("Loaded %1 persistent profile(s) from SQLite.").arg(m_profileRepo.profiles().size()));
         }
+
+        // Load real persistent local accounts (empty on clean first startup — never seeds fake accounts!)
+        QString accErr;
+        if (!m_accountRepo.loadAll(&accErr)) {
+            addLog(LogSeverity::Error, "Accounts", accErr);
+        } else {
+            addLog(LogSeverity::Info, "Accounts",
+                   QString("Loaded %1 persistent account(s) from SQLite.").arg(m_accountRepo.accounts().size()));
+        }
+
+        // Load cached Java runtimes from SQLite immediately (non-blocking)
+        m_javaService.applyDefaultFlag(m_settings.defaultJavaPath);
+        m_javaService.loadFromDatabase();
+        m_javaService.applyDefaultFlag(m_settings.defaultJavaPath);
 
         // Restore persisted independent profile selections from SQLite app_relations
         const QString savedLaunch = m_database.getRelationValue("selected_launch_profile_id");
@@ -95,9 +113,14 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
     m_versionService.loadFromCache();
     if (autoFetchMetadata) {
         m_versionService.refresh(m_offlineMode, false);
+        // Trigger non-blocking background Java discovery on normal app startup
+        m_javaService.startAsyncScan();
+        if (const auto* sel = selectedTarget()) {
+            m_versionService.ensureVersionJavaMetadata(sel->mcVersion, m_offlineMode);
+        }
     }
 
-    // 4. Seed mock Local Server resource usage history (still mock in Milestone 2.0)
+    // 4. Seed mock Local Server resource usage history (still mock in Milestone 2.1)
     for (int i = 0; i < 24; ++i) {
         const double wave = std::sin(i * 0.45) * 3.4 + std::cos(i * 0.9) * 1.6;
         const int running = runningServerCount();
@@ -118,8 +141,16 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
     m_serverMetricsTimer.start();
 }
 
+std::unique_ptr<QSettings> AppState::createSettingsStore() const {
+    if (m_useIsolatedSettingsFile) {
+        return std::make_unique<QSettings>(m_paths.rootDir() + "/settings.ini", QSettings::IniFormat);
+    }
+    return std::make_unique<QSettings>("hikoLauncher-dev", "hikoLauncher-gui");
+}
+
 void AppState::loadSettings() {
-    QSettings s("hikoLauncher-dev", "hikoLauncher-gui");
+    auto sPtr = createSettingsStore();
+    QSettings& s = *sPtr;
     m_settings.language = s.value("general/language", m_settings.language).toString();
     m_settings.checkUpdatesOnStartup = s.value("general/checkUpdatesOnStartup", m_settings.checkUpdatesOnStartup).toBool();
     m_settings.rememberSelectedAccount = s.value("general/rememberAccount", m_settings.rememberSelectedAccount).toBool();
@@ -136,10 +167,22 @@ void AppState::loadSettings() {
     m_settings.iconSizePx = s.value("appearance/iconSize", 40).toInt();
     m_settings.compactLayout = s.value("appearance/compactLayout", false).toBool();
 
+    // Global Minecraft & Launch configuration
+    m_settings.defaultGameWidth = s.value("mc/defaultWidth", m_settings.defaultGameWidth).toString();
+    m_settings.defaultGameHeight = s.value("mc/defaultHeight", m_settings.defaultGameHeight).toString();
+    m_settings.defaultMaximized = s.value("mc/defaultMaximized", m_settings.defaultMaximized).toBool();
+    m_settings.defaultFullscreen = s.value("mc/defaultFullscreen", m_settings.defaultFullscreen).toBool();
+    m_settings.globalJvmArgs = s.value("mc/jvmArgs", m_settings.globalJvmArgs).toString();
+    m_settings.defaultInstanceGroup = s.value("mc/defaultGroup", m_settings.defaultInstanceGroup).toString();
+
+    // Global Java & Memory configuration
+    m_settings.autoSelectJava = s.value("java/autoSelect", m_settings.autoSelectJava).toBool();
+    m_settings.defaultJavaPath = s.value("java/defaultPath", m_settings.defaultJavaPath).toString();
     m_settings.globalMinRamMb = s.value("perf/minRamMb", m_settings.globalMinRamMb).toInt();
     m_settings.globalMaxRamMb = s.value("perf/maxRamMb", m_settings.globalMaxRamMb).toInt();
     m_settings.autoRamAllocation = s.value("perf/autoRam", m_settings.autoRamAllocation).toBool();
-    m_settings.globalJvmArgs = s.value("mc/jvmArgs", m_settings.globalJvmArgs).toString();
+    m_settings.useGameMode = s.value("perf/useGameMode", m_settings.useGameMode).toBool();
+    m_settings.useMangoHud = s.value("perf/useMangoHud", m_settings.useMangoHud).toBool();
 
     m_settings.serverResourcePolicy = static_cast<ResourcePolicy>(
         s.value("servers/resourcePolicy", static_cast<int>(ResourcePolicy::Automatic)).toInt());
@@ -147,17 +190,11 @@ void AppState::loadSettings() {
     m_settings.backupRetentionCount = s.value("backups/retention", 10).toInt();
     m_settings.showMockBadges = s.value("advanced/showMockBadges", true).toBool();
     m_offlineMode = s.value("network/offlineMode", false).toBool();
-
-    if (m_settings.rememberSelectedAccount) {
-        const QString savedAcc = s.value("state/activeAccountId").toString();
-        for (const auto& a : m_accounts) {
-            if (a.id == savedAcc) { m_activeAccountId = savedAcc; break; }
-        }
-    }
 }
 
 void AppState::saveSettings() {
-    QSettings s("hikoLauncher-dev", "hikoLauncher-gui");
+    auto sPtr = createSettingsStore();
+    QSettings& s = *sPtr;
     s.setValue("general/language", m_settings.language);
     s.setValue("general/checkUpdatesOnStartup", m_settings.checkUpdatesOnStartup);
     s.setValue("general/rememberAccount", m_settings.rememberSelectedAccount);
@@ -171,25 +208,97 @@ void AppState::saveSettings() {
     s.setValue("appearance/iconSize", m_settings.iconSizePx);
     s.setValue("appearance/compactLayout", m_settings.compactLayout);
 
+    s.setValue("mc/defaultWidth", m_settings.defaultGameWidth);
+    s.setValue("mc/defaultHeight", m_settings.defaultGameHeight);
+    s.setValue("mc/defaultMaximized", m_settings.defaultMaximized);
+    s.setValue("mc/defaultFullscreen", m_settings.defaultFullscreen);
+    s.setValue("mc/jvmArgs", m_settings.globalJvmArgs);
+    s.setValue("mc/defaultGroup", m_settings.defaultInstanceGroup);
+
+    s.setValue("java/autoSelect", m_settings.autoSelectJava);
+    s.setValue("java/defaultPath", m_settings.defaultJavaPath);
     s.setValue("perf/minRamMb", m_settings.globalMinRamMb);
     s.setValue("perf/maxRamMb", m_settings.globalMaxRamMb);
     s.setValue("perf/autoRam", m_settings.autoRamAllocation);
-    s.setValue("mc/jvmArgs", m_settings.globalJvmArgs);
+    s.setValue("perf/useGameMode", m_settings.useGameMode);
+    s.setValue("perf/useMangoHud", m_settings.useMangoHud);
 
     s.setValue("servers/resourcePolicy", static_cast<int>(m_settings.serverResourcePolicy));
     s.setValue("downloads/maxConcurrent", m_settings.maxConcurrentDownloads);
     s.setValue("backups/retention", m_settings.backupRetentionCount);
     s.setValue("advanced/showMockBadges", m_settings.showMockBadges);
     s.setValue("network/offlineMode", m_offlineMode);
-    s.setValue("state/activeAccountId", m_activeAccountId);
     s.sync();
 }
 
 void AppState::rescanJava() {
-    m_javaRuntimes = MockData::detectJavaRuntimesReadOnly();
-    addLog(LogSeverity::Info, "Launcher",
-           QString("Scanned system Java installations: %1 runtimes available.").arg(m_javaRuntimes.size()));
-    emit settingsChanged();
+    m_javaService.startAsyncScan();
+}
+
+bool AppState::addManualJava(const QString& executablePath, QString* errorOut) {
+    return m_javaService.addManualRuntime(executablePath, errorOut);
+}
+
+bool AppState::setDefaultJavaPath(const QString& executablePath) {
+    m_settings.defaultJavaPath = executablePath.trimmed();
+    m_javaService.applyDefaultFlag(m_settings.defaultJavaPath);
+    notifySettingsChanged();
+    emit javaRuntimesChanged();
+    return true;
+}
+
+bool AppState::removeManagedJava(const QString& runtimeId, QString* errorOut) {
+    const auto* rt = m_javaService.findById(runtimeId);
+    if (!rt) {
+        if (errorOut) *errorOut = "Java runtime not found.";
+        return false;
+    }
+    const QString exePath = rt->path;
+    const QString canonPath = rt->canonicalPath;
+
+    if (!m_javaService.removeManagedRuntime(runtimeId, errorOut)) return false;
+
+    const int cleared = m_profileRepo.clearJavaPathReferences(exePath, canonPath);
+    if (cleared > 0) {
+        addLog(LogSeverity::Info, "Java",
+               QString("Reset %1 profile(s) referencing removed Java runtime back to Global Java.").arg(cleared));
+    }
+    if (m_settings.defaultJavaPath == exePath || m_settings.defaultJavaPath == canonPath) {
+        m_settings.defaultJavaPath.clear();
+        m_javaService.applyDefaultFlag(m_settings.defaultJavaPath);
+        notifySettingsChanged();
+    }
+    return true;
+}
+
+bool AppState::removeManualJava(const QString& runtimeId, QString* errorOut) {
+    const auto* rt = m_javaService.findById(runtimeId);
+    if (!rt) {
+        if (errorOut) *errorOut = "Java runtime not found.";
+        return false;
+    }
+    const QString exePath = rt->path;
+    const QString canonPath = rt->canonicalPath;
+    if (!m_javaService.removeManualRuntime(runtimeId, errorOut)) return false;
+    m_profileRepo.clearJavaPathReferences(exePath, canonPath);
+    if (m_settings.defaultJavaPath == exePath || m_settings.defaultJavaPath == canonPath) {
+        m_settings.defaultJavaPath.clear();
+        m_javaService.applyDefaultFlag(m_settings.defaultJavaPath);
+        notifySettingsChanged();
+    }
+    return true;
+}
+
+MinecraftJavaRequirement AppState::javaRequirementForProfile(const GameProfile& profile) const {
+    return m_versionService.javaRequirementForVersion(profile.mcVersion, profile.loader);
+}
+
+EffectiveLaunchConfig AppState::resolveEffectiveLaunchConfig(const GameProfile& profile) const {
+    const auto req = javaRequirementForProfile(profile);
+    return LaunchConfig::resolveEffectiveConfig(
+        profile, m_settings, m_systemInfo,
+        m_accountRepo.accounts(), m_accountRepo.activeAccount(),
+        m_javaService.runtimes(), req);
 }
 
 void AppState::setOfflineMode(bool offline) {
@@ -208,76 +317,42 @@ void AppState::notifySettingsChanged() {
     emit settingsChanged();
 }
 
-const Account* AppState::activeAccount() const {
-    for (const auto& a : m_accounts) {
-        if (a.id == m_activeAccountId) return &a;
+// ================= Real Persistent Account Management =================
+
+bool AppState::setActiveAccount(const QString& id) {
+    return m_accountRepo.setActiveAccount(id);
+}
+
+QString AppState::addLocalAccount(const QString& username,
+                                  const QString& avatarColor,
+                                  const QString& avatarPath,
+                                  QString* errorOut) {
+    return m_accountRepo.createLocalAccount(username, avatarColor, avatarPath, errorOut);
+}
+
+bool AppState::updateLocalAccount(const QString& id,
+                                  const QString& newUsername,
+                                  const QString& avatarColor,
+                                  const QString& avatarPath,
+                                  QString* errorOut) {
+    return m_accountRepo.updateLocalAccount(id, newUsername, avatarColor, avatarPath, errorOut);
+}
+
+bool AppState::renameAccount(const QString& id, const QString& newName, QString* errorOut) {
+    return m_accountRepo.renameLocalAccount(id, newName, errorOut);
+}
+
+bool AppState::removeAccount(const QString& id, QString* errorOut) {
+    const int cleared = m_profileRepo.clearAccountOverrideReferences(id);
+    if (cleared > 0) {
+        addLog(LogSeverity::Info, "Accounts",
+               QString("Cleared deleted account override from %1 profile(s).").arg(cleared));
     }
-    return m_accounts.isEmpty() ? nullptr : &m_accounts.first();
+    return m_accountRepo.deleteAccount(id, errorOut);
 }
 
-void AppState::setActiveAccount(const QString& id) {
-    if (m_activeAccountId == id) return;
-    m_activeAccountId = id;
-    saveSettings();
-    emit accountsChanged();
-}
-
-void AppState::addLocalAccount(const QString& username) {
-    Account acc;
-    acc.id = makeId("acc-local");
-    acc.username = username.trimmed();
-    acc.type = AccountType::Local;
-    acc.isDefault = m_accounts.isEmpty();
-    acc.statusText = "Local offline account (stored locally; mock)";
-    acc.avatarColor = (m_accounts.size() % 2 == 0) ? "#72D6A0" : "#E99ABB";
-    acc.lastUsed = "Just created";
-    m_accounts.push_back(acc);
-    m_activeAccountId = acc.id;
-    saveSettings();
-    emit accountsChanged();
-}
-
-void AppState::addMockMicrosoftAccount(const QString& username) {
-    Account acc;
-    acc.id = makeId("acc-ms-mock");
-    acc.username = username.trimmed();
-    acc.type = AccountType::Microsoft;
-    acc.isDefault = false;
-    acc.statusText = "Microsoft account (Mock — real OAuth not yet implemented)";
-    acc.avatarColor = "#7EB6E8";
-    acc.lastUsed = "Mock sign-in";
-    m_accounts.push_back(acc);
-    m_activeAccountId = acc.id;
-    saveSettings();
-    emit accountsChanged();
-}
-
-void AppState::renameAccount(const QString& id, const QString& newName) {
-    for (auto& a : m_accounts) {
-        if (a.id == id && a.type == AccountType::Local) {
-            a.username = newName.trimmed();
-            emit accountsChanged();
-            return;
-        }
-    }
-}
-
-void AppState::removeAccount(const QString& id) {
-    for (int i = 0; i < m_accounts.size(); ++i) {
-        if (m_accounts[i].id == id) { m_accounts.removeAt(i); break; }
-    }
-    if (m_activeAccountId == id) {
-        m_activeAccountId = m_accounts.isEmpty() ? "" : m_accounts.first().id;
-    }
-    saveSettings();
-    emit accountsChanged();
-}
-
-void AppState::setDefaultAccount(const QString& id) {
-    for (auto& a : m_accounts) a.isDefault = (a.id == id);
-    m_activeAccountId = id;
-    saveSettings();
-    emit accountsChanged();
+bool AppState::setDefaultAccount(const QString& id, QString* errorOut) {
+    return m_accountRepo.setDefaultAccount(id, errorOut);
 }
 
 // ================= Real Persistent Profile Management =================
@@ -304,6 +379,9 @@ void AppState::setSelectedTarget(const QString& id) {
     m_selectedTargetId = id;
     if (m_database.isOpen() && m_settings.rememberSelectedTarget) {
         m_database.setRelationValue("selected_launch_profile_id", id);
+    }
+    if (const auto* sel = m_profileRepo.findById(id)) {
+        m_versionService.ensureVersionJavaMetadata(sel->mcVersion, m_offlineMode);
     }
     emit selectionChanged(id);
 }

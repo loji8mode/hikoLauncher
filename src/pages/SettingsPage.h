@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../core/AppState.h"
+#include <QLabel>
 #include <QListWidget>
 #include <QStackedWidget>
 #include <QTableWidget>
@@ -57,6 +58,8 @@ private:
     QWidget* buildAdvancedPage();
     QWidget* buildAboutPage();
 
+    void openAddLocalAccountDialog();
+    void openEditLocalAccountDialog(const QString& accountId);
     void rebuildAccountsList();
     void rebuildJavaTable();
     void rebuildProvidersTable();
@@ -64,7 +67,9 @@ private:
     AppState* m_state = nullptr;
     QListWidget* m_catList = nullptr;
     QStackedWidget* m_stack = nullptr;
+    QStackedWidget* m_accountsStack = nullptr;
     QListWidget* m_accountsList = nullptr;
+    QLabel* m_javaStatusLbl = nullptr;
     QTableWidget* m_javaTable = nullptr;
     QTableWidget* m_providersTable = nullptr;
 };
