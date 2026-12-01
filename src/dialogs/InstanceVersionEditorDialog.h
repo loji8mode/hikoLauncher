@@ -14,7 +14,8 @@
 
 namespace hiko {
 
-// §15, §16, §17 Unified Editor for BOTH Custom Instances AND Ordinary Installed MC Versions
+// Unified Profile Editor for standard versions, custom profiles, and modpacks.
+// All installed content tabs are backed by the unified InstalledContentService.
 class InstanceVersionEditorDialog : public QDialog {
     Q_OBJECT
 public:
@@ -22,23 +23,39 @@ public:
                                          const QString& targetId,
                                          int initialSection = 0,
                                          QWidget* parent = nullptr);
+    ~InstanceVersionEditorDialog() override;
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
 private slots:
+    void refreshAllContentViews();
     void rebuildModsTable();
     void rebuildWorldsTable();
-    void rebuildPackTable(QTableWidget* table, const QVector<PackItem>& packs);
+    void rebuildPackTable(LocalContentType type);
+    void rebuildDataPacksWorldSelector();
+    void rebuildDataPacksTable();
     void rebuildMpServersTable();
 
 private:
     QWidget* buildOverviewPage();
     QWidget* buildModsPage();
     QWidget* buildWorldsPage();
-    QWidget* buildPacksPage(const QString& title, const QString& note, QVector<PackItem>* listPtr, QTableWidget** tableOut);
+    QWidget* buildPacksPage(LocalContentType type, const QString& title, const QString& note);
+    QWidget* buildDataPacksPage();
     QWidget* buildMpServersPage();
     QWidget* buildJavaMemoryPage();
     QWidget* buildLaunchSettingsPage();
     QWidget* buildBackupsPage();
     QWidget* buildLogsPage();
+
+    void showContentItemDetails(const InstalledContentItem& item);
+    void showWorldDetails(const InstalledWorldItem& world);
+    void importDroppedFiles(LocalContentType type, const QStringList& paths);
+    QStringList selectedRelativePaths(QTableWidget* table, int pathColumn) const;
+    QTableWidget* tableForPackType(LocalContentType type) const;
+    QLineEdit* searchForPackType(LocalContentType type) const;
+
     void refreshEffectiveConfigPreview();
     void refreshEditorLoaderVersions(bool forceRefresh = false);
     void applyEditorLoaderQueryResult(LoaderType loader, const QString& mcVersion, const LoaderVersionQueryResult& result);
@@ -54,7 +71,7 @@ private:
     QListWidget* m_sectionList = nullptr;
     QStackedWidget* m_stack = nullptr;
 
-    // General (§8, §12, §14: Name, icon, cover, MC version, loader)
+    // General
     QLineEdit* m_nameEdit = nullptr;
     QComboBox* m_iconCombo = nullptr;
     QLineEdit* m_iconPathEdit = nullptr;
@@ -67,26 +84,33 @@ private:
     QComboBox* m_loaderVerCombo = nullptr;
     QPushButton* m_refreshLoaderBtn = nullptr;
     QLabel* m_loaderStatusLbl = nullptr;
+    QLabel* m_diskSummaryLbl = nullptr;
 
-    // Mods (§17)
+    // Mods
     QLineEdit* m_modSearch = nullptr;
     QComboBox* m_modFilter = nullptr;
     QComboBox* m_modSort = nullptr;
     QTableWidget* m_modsTable = nullptr;
 
-    // Worlds (§16)
+    // Worlds
     QTableWidget* m_worldsTable = nullptr;
 
     // Packs
+    QLineEdit* m_rpSearch = nullptr;
     QTableWidget* m_rpTable = nullptr;
+    QLineEdit* m_spSearch = nullptr;
     QTableWidget* m_spTable = nullptr;
+    QComboBox* m_dpWorldCombo = nullptr;
+    QLineEdit* m_dpSearch = nullptr;
+    QLabel* m_dpNbtInfoLbl = nullptr;
     QTableWidget* m_dpTable = nullptr;
+    QLineEdit* m_tpSearch = nullptr;
     QTableWidget* m_tpTable = nullptr;
 
     // Multiplayer Servers
     QTableWidget* m_mpTable = nullptr;
 
-    // Java & Memory / Launch Settings (Milestone 2.1 real overrides + effective config)
+    // Java & Memory / Launch Settings
     QComboBox* m_javaModeCombo = nullptr;
     QComboBox* m_javaCombo = nullptr;
     QLineEdit* m_javaManualEdit = nullptr;

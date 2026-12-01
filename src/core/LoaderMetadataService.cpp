@@ -492,7 +492,7 @@ void LoaderMetadataService::fetchVersionsForMinecraft(LoaderType loader,
     emit versionsUpdated(loader, cleanMc, res);
 
     QNetworkRequest req(QUrl(fabricLoaderListUrl(cleanMc)));
-    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.2.3 (Linux)");
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.2.4 (Linux)");
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     req.setTransferTimeout(15000);
 
@@ -625,7 +625,7 @@ void LoaderMetadataService::fetchFabricProfileOverlay(
     cancelPendingOverlayRequest();
 
     QNetworkRequest req(QUrl(fabricProfileJsonUrl(mcVersion, loaderVersion)));
-    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.2.3 (Linux)");
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.2.4 (Linux)");
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     req.setTransferTimeout(20000);
 
@@ -750,7 +750,7 @@ void LoaderMetadataService::fetchForgeVersionsForMinecraft(const QString& mcVers
 
     // Step 1: Fetch promotions_slim.json (for authoritative Recommended / Latest flags)
     QNetworkRequest promoReq{QUrl(forgePromotionsUrl())};
-    promoReq.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.2.3 (Linux)");
+    promoReq.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.2.4 (Linux)");
     promoReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     promoReq.setTransferTimeout(15000);
 
@@ -771,7 +771,7 @@ void LoaderMetadataService::fetchForgeVersionsForMinecraft(const QString& mcVers
 
         // Step 2: Fetch official maven-metadata.xml from maven.minecraftforge.net
         QNetworkRequest mavenReq{QUrl(forgeMavenMetadataUrl())};
-        mavenReq.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.2.3 (Linux)");
+        mavenReq.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.2.4 (Linux)");
         mavenReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
         mavenReq.setTransferTimeout(20000);
 
@@ -907,7 +907,7 @@ void LoaderMetadataService::fetchNeoForgeVersionsForMinecraft(const QString& mcV
     emit versionsUpdated(LoaderType::NeoForge, mcVersion, loading);
 
     QNetworkRequest mavenReq{QUrl(neoForgeMavenMetadataUrl())};
-    mavenReq.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.2.3 (Linux)");
+    mavenReq.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.2.4 (Linux)");
     mavenReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     mavenReq.setTransferTimeout(20000);
 
@@ -1054,7 +1054,7 @@ void LoaderMetadataService::prepareInstallerBundle(
 
     // Fetch official .sha1 sidecar first (best-effort; verified strictly when valid 40-char SHA-1 returned)
     QNetworkRequest shaReq(QUrl(jarUrl + ".sha1"));
-    shaReq.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.2.3 (Linux)");
+    shaReq.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.2.4 (Linux)");
     shaReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     shaReq.setTransferTimeout(12000);
 
@@ -1126,7 +1126,7 @@ void LoaderMetadataService::prepareInstallerBundle(
 
         // Download official installer JAR atomically
         QNetworkRequest jarReq((QUrl(jarUrl)));
-        jarReq.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.2.3 (Linux)");
+        jarReq.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.2.4 (Linux)");
         jarReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
         jarReq.setTransferTimeout(60000);
 

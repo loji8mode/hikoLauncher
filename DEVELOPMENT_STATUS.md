@@ -1,13 +1,13 @@
 # hikoLauncher — Development Status (`DEVELOPMENT_STATUS.md`)
 
-**Date:** 2026-12-01  
-**Current Milestone:** Milestone 2.3 — Fabric, Forge and NeoForge Support (`v0.2.3`)  
-**Status:** Complete, Automated-Tested (32 Suites), Live End-to-End Verified across **Fabric `1.21.1`**, **Forge `1.20.1`**, **NeoForge `1.21.1`**, and **Vanilla `1.21.4` Regression**, & Visually Inspected — Awaiting User Review & Approval
+**Date:** 2026-12-02  
+**Current Milestone:** Milestone 2.4 — Real Installed Content Management (`v0.2.4`)  
+**Status:** Complete, Automated-Tested (**44 Suites + 180-File Benchmark**), Live End-to-End Verified on Arch Linux / KohikoDE (Real Fabric Mod Enable/Disable Launch Cycle, Forge/NeoForge Metadata Parsing, External Drop Watcher, Resource/Shader Packs, NBT Worlds & Data Packs, Non-Destructive Repair, KohikoDE `DirectoryOpener`), & Visually Inspected (7 Dark & Light Theme Screenshots) — Awaiting User Review & Approval
 
 ## Verified Build & Automated Test Results
 
 - **Environment:** Arch Linux, X11 (`DISPLAY=:0`, `XDG_CURRENT_DESKTOP=Kohiko`), AMD Ryzen 3 3200G, NVIDIA GeForce RTX 3060 12 GB, 13,903 MB RAM detected
-- **Toolchain:** GCC 16.2.1 (`-std=c++20 -Wall -Wextra`), CMake, Ninja, Qt 6.12.1 (`Core`, `Gui`, `Widgets`, `Svg`, `Sql`, `Network` + OpenSSL TLS)
+- **Toolchain:** GCC 16.2.1 (`-std=c++20 -Wall -Wextra`), CMake, Ninja, Qt 6.12.1 (`Core`, `Gui`, `Widgets`, `Svg`, `Sql`, `Network` + OpenSSL TLS), `zlib 1.4`, `minizip 1.4`
 - **Build Command:**
   ```bash
   cd /home/nelyvant/hikoLauncher && cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo && cmake --build build -j4
@@ -17,31 +17,37 @@
   ```bash
   ctest --test-dir /home/nelyvant/hikoLauncher/build --output-on-failure -V
   ```
-- **Test Result:** `1/1 Test #1: hiko_models_test — Passed` in **`0.43s`** (all **32 automated suites** passed with zero runtime warnings):
-  - Suites 1–23: Milestone 2.0, 2.1 & 2.2 persistence, migration, accounts, Java discovery/probing/Adoptium, KohikoDE `DirectoryOpener`, Mojang metadata, `DownloadManager`, `ArchiveExtractor`, `MinecraftLaunchBuilder`, crash diagnostics & repair safety.
-  - Suites 24–26 (Milestone 2.3A): Fabric Meta parsing, unsupported MC version handling, offline disk cache, component overlay merging & library conflict replacement (`ASM 9.10.1` replacing `ASM 9.6`), mod-dependency & Mixin crash classification, Fabric profile persistence.
-  - Suites 27–29 (Milestone 2.3B): Forge `maven-metadata.xml` + `promotions_slim.json` parsing, `ForgeInstallerProcessor` (`spec >= 1` parsing, server-side skip, legacy pre-`spec 1` rejection, JAR manifest `Main-Class` with line continuations, `{VAR}`/`[maven]`/`/data/*` resolution & path-traversal blocking), strict Forge `1.20.1` Java 17 compatibility enforcement.
-  - Suites 30–32 (Milestone 2.3C): NeoForge Maven metadata & MC version prefix mapping (`1.21.1` → `21.1.`, `1.21` → `21.0.`, `26.3` → `26.3.0.`), offline cache, NeoForge `21.1.268` `BootstrapLauncher` overlay merge & strict Java 21 selection, Vanilla `1.21.4` launch regression suite.
+- **Test Result:** `1/1 Test #1: hiko_models_test — Passed` in **`0.77s`** (all **44 automated suites** passed with zero runtime warnings; peak RSS of full test binary incl. 180-file scan: **`54.1 MB`**):
+  - Suites 1–32: All Milestone 2.0–2.3 persistence, migration, accounts, Java discovery/Adoptium, KohikoDE `DirectoryOpener`, Mojang metadata, `DownloadManager`, `ArchiveExtractor`, Fabric, Forge, NeoForge, `ForgeInstallerProcessor`, and Vanilla `1.21.4` regression suites retained and passing.
+  - Suite 33: Additive SQLite schema `v2 -> v3` migration (`content_metadata_cache` created while preserving 100% of existing v2 profiles & accounts).
+  - Suite 34: Real in-process mod metadata parsing (Fabric icon objects/authors/depends, Forge `${file.jarVersion}` manifest expansion & multiple `[[mods]]`, NeoForge `neoforge.mods.toml`, legacy `mcmod.info`, `FMLModType` library-only JAR, metadata-less JAR → `UnknownCompatibility`, corrupt non-ZIP graceful handling).
+  - Suite 35: Fabric SemVer & Forge/NeoForge Maven range evaluators + conservative compatibility analyzer (strict Forge vs NeoForge distinction, duplicate enabled mod IDs, missing vs disabled dependencies, unknown compatibility).
+  - Suite 36: Reversible `.jar` ↔ `.jar.disabled` toggle, filename collision refusal (zero silent overwrites), restart persistence, SHA-1/SHA-512 caching, empty provider IDs for local files, and running-profile modification lock.
+  - Suites 37–38: Resource Packs (ZIP & folder, `pack.mcmeta` `supported_formats`, raw JSON text components + `§` stripping, `pack.png` caching, format compatibility) and Shader Packs (ZIP & folder with Iris/Oculus note).
+  - Suites 39–40: Bounded GZip + Big-Endian NBT `level.dat` parsing, world folder/ZIP import, atomic ZIP export, duplicate, folder-only rename (preserving `LevelName`), cross-profile copy with MC version warning, confirmed delete, and world-specific `<world>/datapacks/` operations verifying `level.dat` remains byte-for-byte untouched.
+  - Suite 41: Cross-profile copying preview, compatibility warnings, conflict skip/replace safety, and independent file ownership.
+  - Suite 42: Security & containment (ZIP path traversal `../../`, absolute path `/tmp/...`, POSIX symlink inside ZIP, uncompressed zip-bomb byte cap, unsafe folder rename rejection).
+  - Suite 43: Live `QFileSystemWatcher` detection of externally dropped JAR files.
+  - Suite 44 (**Large-Collection Performance Benchmark**): **180 local content archives** (`150` mod JARs + `20` resource packs + `10` shader packs) scanned in **`16 ms` cold** and **`14 ms` warm (SQLite v3 cached)** (`MaxRSS = 54.1 MB` for entire test process).
 
-## Mandatory Live Real-Game Verification Matrix (Arch Linux / KohikoDE)
+## Mandatory Live Real-System Verification (Arch Linux / KohikoDE)
 
-All live tests were executed sequentially in an isolated `--data-dir /tmp/hiko-m23-live` directory (never modifying `~/.minecraft`, `~/.tlauncher`, Prism Launcher, system Java, or `~/.config/kohiko/kohiko.conf`):
+Executed via `/home/nelyvant/hikoLauncher/build/hikoLauncher --data-dir /tmp/hiko-m24-live-data --verify-content <screenshots-dir>` (isolated data directory; never modifying `~/.minecraft`, `~/.tlauncher`, Prism Launcher, system Java, or `~/.config/kohiko/kohiko.conf`; temporary directory cleaned up afterward):
 
-| Target | Loader Version & Source | Java Used | Download Size (Delta) | Cold Install / Cold Total | Warm Launch | Offline Relaunch | Shared Reuse (2nd Profile) | Test Mod Loaded & Evidence | Targeted Repair |
-|---|---|---|---|---|---|---|---|---|---|
-| **Fabric `1.21.1`** | **`0.20.1`** (Latest Stable, `meta.fabricmc.net` — 255 versions) | System OpenJDK `21.0.13.1` | `889 MB` cold (`3,956` files incl. MC `1.21.1` assets + Fabric `~3.5 MB`) | ~`100s` cold download; `14.7s` warm | **`15.8s`** (`0.7s` verify) | **`16.6s`** (`0 B`, `sawLithium=true`) | **`0 B`**, `3,956` reused in **`0.7s`** | **`lithium-fabric-0.15.4+mc1.21.1.jar`** (`778.8 KB`, Modrinth CDN): `Loading 5 mods: - fabricloader 0.20.1, - lithium 0.15.4+mc1.21.1` | Corrupted `fabric-loader-0.20.1.jar` → `1` file (`1.9 MB`) repaired in `1.3s`; world & mod intact |
-| **Forge `1.20.1`** | **`47.4.28`** (Recommended, `promotions_slim.json` + `maven.minecraftforge.net` — 138 versions) | **Managed Temurin Java `17.0.21.1`** (`shared/java/`, strictly enforced over system Java 21/25/27) | `100.2 MB` delta (`3,693` files + SHA-1 verified installer JAR + 6 client processors) | **`31.9s`** install+procs / **`54.8s`** cold total | **`24.9s`** (`0.68s` verify, **0 procs re-run**) | **`23.0s`** (`0 B`, **0 procs re-run**, `sawFerriteCore=true`) | **`0 B`**, `3,660` reused + generated outputs valid in **`0.6s`** | **`ferritecore-6.0.1-forge.jar`** (`120.2 KB`, Modrinth CDN): `Found mod file ferritecore-6.0.1-forge.jar of type MOD` + `MinecraftForge v47.4.28 Initialized` | Corrupted `PATCHED` client JAR → `0 B` downloaded, 6 procs regenerated in `15.3s`; world & mod intact |
-| **NeoForge `1.21.1`** | **`21.1.268`** (Latest Stable, `maven.neoforged.net` — 263 versions) | System OpenJDK `21.0.13.1` (strictly enforced over Java 25/27) | `17.0 MB` delta (reused all MC `1.21.1` assets from Fabric; `4,006` files + 6 client processors) | **`24.0s`** install+procs / **`46.0s`** cold total | **`21.7s`** (`0.71s` verify, **0 procs re-run**) | **`22.5s`** (`0 B`, **0 procs re-run**, `sawFerriteCore=true`) | **`0 B`**, `3,984` reused + generated outputs valid in **`0.7s`** | **`ferritecore-7.0.3-neoforge.jar`** (`118.7 KB`, Modrinth CDN): `Reloading ResourceManager: vanilla, mod_resources, mod/ferritecore, mod/neoforge` | Corrupted `PATCHED` client JAR → `0 B` downloaded, 6 procs regenerated in `20.9s`; world & mod intact |
-| **Vanilla `1.21.4`** (Regression) | Pure Vanilla (`piston-meta.mojang.com`) | System OpenJDK `21.0.13.1` | `408.8 MB` delta (`4,113` files) | **`53.0s`** install / **`67.6s`** cold total | Verified (`12.5s` M2.2) | **`14.2s`** (`ready=true`) | **`0 B`**, `4,113` reused in **`0.5s`** | Pure Vanilla (`IsViewable`, `gui.png-atlas`) + GUI `Open Data Folder` button visibly opened PCManFM (`winId=0x3e000aa`) | Corrupted `client-1.21.2.xml` → `1` file (`1.0 KB`) repaired in `0.6s`; world intact |
+| Verification Check | Real Evidence Observed | Result |
+|---|---|---|
+| **Real Mod Parsing (Fabric, Forge, NeoForge)** | `lithium-fabric-0.15.4+mc1.21.1.jar` → `id=lithium`, `ver=0.15.4+mc1.21.1`, `loader=Fabric`, `Compatible (Fabric • MC 1.21 \|\| 1.21.1)`, real purple feather icon cached, `sha1=7d82a004403b`; `ferritecore-6.0.1-forge.jar` → `ver=6.0.1` (expanded `${file.jarVersion}`), `Forge`, `Compatible (Forge • MC [1.20,1.21))`; `ferritecore-7.0.3-neoforge.jar` → `ver=7.0.3`, `NeoForge`, `Compatible (NeoForge • MC [1.21.1,1.22))` | **PASS** |
+| **Live Fabric `1.21.1` Launch 1 (Lithium Enabled)** | `ready=true`, `sawLithium=true` in real game logs, `runningLockActive=true` while Minecraft running | **PASS** |
+| **Reversible Disable + Live Launch 2 (Lithium Disabled)** | Renamed to `mods/lithium-fabric-0.15.4+mc1.21.1.jar.disabled`; relaunched Fabric `1.21.1` → `ready=true`, `sawLithium=false` | **PASS** |
+| **Restart Persistence** | Fresh `AppState` reload confirmed Lithium remained disabled (`.jar.disabled`) | **PASS** |
+| **Re-Enable + Live Launch 3 (Lithium Restored)** | Renamed back to `.jar`; relaunched Fabric `1.21.1` → `ready=true`, `sawLithium=true` | **PASS** |
+| **External Filesystem Drop Watcher (PCManFM simulation)** | Copied `ferritecore-6.0.1-forge.jar` directly into Fabric profile's `mods/` → `QFileSystemWatcher` detected it automatically (`detected=true`) and flagged `Incompatible loader (Forge mod on Fabric)` (`crossLoaderIncompatFlagged=true`) | **PASS** |
+| **Resource Pack, Shader Pack, World & World Data Pack Ops** | Imported `SakuraCleanUI.zip` (`pack.mcmeta` + `pack.png`), `SoftSakuraShaders.zip`, disposable NBT world `HikoValleySurvival` (`importFolder=1`, `dup=1`, `exportZip=1`, `importZip=1`, `renameFolder=1` preserving `LevelName`, `deleteDisposable=1`), and world-specific `HikoBonusLoot.zip` (`dpAdded=1`, `level.dat` untouched) | **PASS** |
+| **Non-Destructive Repair Regression** | `startVerifyOrRepair` on Fabric `1.21.1` → `ok=1`, preserving all `3` mods, `1` resource pack, `1` shader pack, `2` worlds, and `1` data pack intact | **PASS** |
+| **KohikoDE `DirectoryOpener`** | `Open Mods Folder` → `ok=1`, `method=Default file manager (pcmanfm via pcmanfm.desktop)` | **PASS** |
+| **Visual Inspection (7 Dark & Light Theme Screenshots)** | Visually inspected all 7 screenshots in [`archives/screenshots-m2.4/`](archives/screenshots-m2.4/): Home real counts, Browse Dark & Light real Installed Mods panel (with real extracted Lithium & FerriteCore icons and `Preview Catalog` banner), Profile Editor Mods, Resource Packs, Data Packs (world selector + read-only `level.dat` display), and Worlds tabs | **PASS** |
 
-### Visually Inspected Screenshots
-- **Milestone 2.3A (Fabric):** [`archives/screenshots-m2.3a/`](archives/screenshots-m2.3a/) (`01_m23a_fabric_main_menu.png` through `05_m23a_fabric_home_installed.png`)
-- **Milestone 2.3B (Forge):** [`archives/screenshots-m2.3b/`](archives/screenshots-m2.3b/) (`01_m23b_forge_main_menu.png` showing `Forge 47.4.28 / Minecraft 1.20.1 / MCP 20230612.114412 / 2 mods loaded` through `05_m23b_forge_home_installed.png`)
-- **Milestone 2.3C (NeoForge):** [`archives/screenshots-m2.3c/`](archives/screenshots-m2.3c/) (`01_m23c_neoforge_main_menu.png` showing `Minecraft 1.21.1 / NeoForge 21.1.268 (2 mods)` through `05_m23c_all_loaders_home.png` showing all 3 loaders installed side by side)
+## Known Limitations (Intentional for Milestone 2.4)
 
-## Known Limitations (Intentional for Milestone 2.3)
-
-- **Historical Pre-`spec 1` Forge (`<= 1.12.2`):** Legacy Forge installers predating `spec: 1` (`install_profile.json` without `spec: 1` / `LaunchWrapper` format) are explicitly detected and honestly reported as unsupported in Milestone 2.3. Modern `spec >= 1` Forge (`1.13–1.21.x`, including `1.20.1` and `1.21.1`) and NeoForge (`1.20.2+`, including `1.21.1`) are fully supported.
-- **Manual Mod Installation Only:** Online Modrinth/CurseForge browsing, automatic mod downloading, dependency resolution, and modpack installation are intentionally excluded from Milestone 2.3 (scheduled for Milestone 2.4+).
-- **Offline Local Accounts Only:** Real Microsoft OAuth authentication remains deferred to a future milestone.
-- **KohikoDE Workspace Note:** On hosts where `kohiko.conf` routes `Minecraft* 1.21.1` / `Minecraft* 1.20.1` to a specific workspace (e.g. Workspace 3), GLFW waits until that workspace is focused to map the OpenGL window — normal KohikoDE tiling behavior; `hikoLauncher` never modifies KohikoDE configuration files.
+- **Online Content Browsing, Downloads, Updates & Modpacks:** Left Browse catalog remains honestly labeled as `Preview Catalog`; online Modrinth/CurseForge integrations, automatic downloads/updates, dependency resolution, and modpacks are scheduled for Milestone 3.0.
+- **Offline Local Accounts & Prototype Local Servers:** Real Microsoft OAuth and real `QProcess` local dedicated server hosting remain deferred to future milestones.

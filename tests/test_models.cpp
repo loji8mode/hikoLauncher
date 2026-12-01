@@ -1,11 +1,14 @@
 #include "core/AccountRepository.h"
 #include "core/AppState.h"
 #include "core/ArchiveExtractor.h"
+#include "core/ContentArchiveReader.h"
+#include "core/ContentMetadataParser.h"
 #include "core/DataPaths.h"
 #include "core/Database.h"
 #include "core/DirectoryOpener.h"
 #include "core/DownloadManager.h"
 #include "core/ForgeInstallerProcessor.h"
+#include "core/InstalledContentService.h"
 #include "core/JavaInstallerService.h"
 #include "core/JavaRuntimeService.h"
 #include "core/LaunchConfig.h"
@@ -17,8 +20,10 @@
 #include "core/ProfileRepository.h"
 #include "widgets/ProfileMediaManager.h"
 
+#include <QBuffer>
 #include <QCryptographicHash>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QUrl>
 #include <QEventLoop>
 #include <QFile>
@@ -29,6 +34,8 @@
 #include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QtEndian>
+#include <minizip/zip.h>
 #include <iostream>
 
 #define CHECK(cond, msg)                                                   \
@@ -346,8 +353,9 @@ int main(int argc, char* argv[]) {
         }
 
         hiko::AppState migrated(migDir.path(), false);
-        CHECK(migrated.isDatabaseHealthy(), "v1 -> v2 migration must open cleanly");
-        CHECK(migrated.database().schemaVersion() == 2, "Database must migrate to schema v2");
+        CHECK(migrated.isDatabaseHealthy(), "v1 -> v3 migration must open cleanly");
+        CHECK(migrated.database().schemaVersion() == hiko::Database::kCurrentSchemaVersion,
+              "Database must migrate to current schema version");
         CHECK(migrated.targets().size() == 1, "Existing v1 profile must be preserved");
         const auto* p = migrated.findTarget("v1-prof-001");
         CHECK(p != nullptr && p->name == "Legacy v1 Profile", "Migrated profile fields must remain intact");
@@ -1519,6 +1527,710 @@ int main(int argc, char* argv[]) {
         CHECK(cpIdx >= 0 && built.arguments[cpIdx + 1].contains("1.21.4.jar"), "Vanilla client JAR stays on -cp");
     }
 
-    std::cout << "hiko_models_test PASSED (all 32 Milestone 2.0–2.3 persistence, Java, metadata, Fabric, Forge, NeoForge, processor, Vanilla regression & safety suites verified)\n";
+    // ================= Milestone 2.4 Helpers =================
+    auto makePngBytes = [](const QColor& col) -> QByteArray {
+        QImage img(16, 16, QImage::Format_ARGB32);
+        img.fill(col);
+        QByteArray ba;
+        QBuffer buf(&ba);
+        buf.open(QIODevice::WriteOnly);
+        img.save(&buf, "PNG");
+        return ba;
+    };
+
+    auto makeZipArchive = [](const QString& zipPath,
+                             const QList<QPair<QString, QByteArray>>& entries,
+                             const QString& symlinkEntryName = QString()) -> bool {
+        QDir().mkpath(QFileInfo(zipPath).absolutePath());
+        const QByteArray pUtf8 = QFile::encodeName(zipPath);
+        zipFile zf = zipOpen64(pUtf8.constData(), APPEND_STATUS_CREATE);
+        if (!zf) return false;
+        for (const auto& kv : entries) {
+            zip_fileinfo zi{};
+            const QByteArray n = kv.first.toUtf8();
+            if (zipOpenNewFileInZip64(zf, n.constData(), &zi, nullptr, 0, nullptr, 0, nullptr,
+                                      Z_DEFLATED, Z_DEFAULT_COMPRESSION, 0) != ZIP_OK) {
+                zipClose(zf, nullptr);
+                return false;
+            }
+            if (!kv.second.isEmpty()) {
+                zipWriteInFileInZip(zf, kv.second.constData(), static_cast<unsigned int>(kv.second.size()));
+            }
+            zipCloseFileInZip(zf);
+        }
+        if (!symlinkEntryName.isEmpty()) {
+            zip_fileinfo zi{};
+            zi.external_fa = (0120777u << 16); // POSIX symlink mode
+            const QByteArray n = symlinkEntryName.toUtf8();
+            zipOpenNewFileInZip64(zf, n.constData(), &zi, nullptr, 0, nullptr, 0, nullptr, 0, 0, 0);
+            const char* target = "/etc/passwd";
+            zipWriteInFileInZip(zf, target, static_cast<unsigned int>(std::strlen(target)));
+            zipCloseFileInZip(zf);
+        }
+        return zipClose(zf, nullptr) == ZIP_OK;
+    };
+
+    auto buildLevelDatGzip = [](const QString& levelName,
+                                const QString& mcVer,
+                                int dataVer,
+                                int gameType,
+                                bool hardcore,
+                                qint64 lastPlayedMs,
+                                qint64 seed,
+                                const QStringList& enabledDps,
+                                const QStringList& disabledDps) -> QByteArray {
+        QByteArray nbt;
+        auto pushU8 = [&](quint8 v) { nbt.append(static_cast<char>(v)); };
+        auto pushU16 = [&](quint16 v) {
+            quint16 be = qToBigEndian(v);
+            nbt.append(reinterpret_cast<const char*>(&be), 2);
+        };
+        auto pushI32 = [&](qint32 v) {
+            qint32 be = qToBigEndian(v);
+            nbt.append(reinterpret_cast<const char*>(&be), 4);
+        };
+        auto pushI64 = [&](qint64 v) {
+            qint64 be = qToBigEndian(v);
+            nbt.append(reinterpret_cast<const char*>(&be), 8);
+        };
+        auto pushStr = [&](const QString& s) {
+            const QByteArray u = s.toUtf8();
+            pushU16(static_cast<quint16>(u.size()));
+            nbt.append(u);
+        };
+
+        // Root TAG_Compound ""
+        pushU8(10); pushStr("");
+        // Data TAG_Compound
+        pushU8(10); pushStr("Data");
+        pushU8(8); pushStr("LevelName"); pushStr(levelName);
+        pushU8(4); pushStr("LastPlayed"); pushI64(lastPlayedMs);
+        pushU8(3); pushStr("GameType"); pushI32(gameType);
+        pushU8(1); pushStr("hardcore"); pushU8(hardcore ? 1 : 0);
+        pushU8(3); pushStr("DataVersion"); pushI32(dataVer);
+        pushU8(4); pushStr("RandomSeed"); pushI64(seed);
+        // Version compound
+        pushU8(10); pushStr("Version");
+        pushU8(8); pushStr("Name"); pushStr(mcVer);
+        pushU8(3); pushStr("Id"); pushI32(dataVer);
+        pushU8(0); // end Version
+        // DataPacks compound
+        pushU8(10); pushStr("DataPacks");
+        pushU8(9); pushStr("Enabled"); pushU8(8); pushI32(enabledDps.size());
+        for (const QString& s : enabledDps) pushStr(s);
+        pushU8(9); pushStr("Disabled"); pushU8(8); pushI32(disabledDps.size());
+        for (const QString& s : disabledDps) pushStr(s);
+        pushU8(0); // end DataPacks
+        pushU8(0); // end Data
+        pushU8(0); // end Root
+
+        QByteArray gz;
+        hiko::ContentArchiveReader::gzipCompress(nbt, gz);
+        return gz;
+    };
+
+    // 33. SQLite Schema v2 -> v3 Additive Migration (preserves v2 profiles & accounts)
+    {
+        QTemporaryDir m24MigDir;
+        CHECK(m24MigDir.isValid(), "M2.4 migration temp dir");
+        const QString dbPath = m24MigDir.path() + "/database/hiko.sqlite";
+        QDir().mkpath(QFileInfo(dbPath).absolutePath());
+        {
+            const QString conn = "v2-seed-conn";
+            {
+                QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", conn);
+                db.setDatabaseName(dbPath);
+                CHECK(db.open(), "Open v2 seed DB");
+                QSqlQuery q(db);
+                CHECK(q.exec("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"), "schema_migrations");
+                CHECK(q.exec("INSERT INTO schema_migrations VALUES (1, '2026-12-01T10:00:00Z'), (2, '2026-12-01T11:00:00Z')"), "seed v2");
+                CHECK(q.exec("CREATE TABLE profiles (id TEXT PRIMARY KEY, name TEXT NOT NULL, mc_version TEXT NOT NULL, loader_type INTEGER NOT NULL DEFAULT 0, loader_version TEXT NOT NULL DEFAULT '', origin INTEGER NOT NULL DEFAULT 0, version_category INTEGER NOT NULL DEFAULT 0, icon_key TEXT NOT NULL DEFAULT 'cube', custom_icon_path TEXT NOT NULL DEFAULT '', cover_key TEXT NOT NULL DEFAULT 'vanilla_plains', custom_cover_path TEXT NOT NULL DEFAULT '', source_metadata TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', game_dir TEXT NOT NULL, install_state INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, last_played_at TEXT, use_global_java INTEGER NOT NULL DEFAULT 1, java_path TEXT NOT NULL DEFAULT '', use_global_memory INTEGER NOT NULL DEFAULT 1, min_ram_mb INTEGER NOT NULL DEFAULT 1024, max_ram_mb INTEGER NOT NULL DEFAULT 4096, custom_jvm_args TEXT NOT NULL DEFAULT '', account_override_id TEXT NOT NULL DEFAULT '', enable_gamemode INTEGER NOT NULL DEFAULT 0, enable_mangohud INTEGER NOT NULL DEFAULT 0, window_width TEXT NOT NULL DEFAULT '1280', window_height TEXT NOT NULL DEFAULT '720', start_maximized INTEGER NOT NULL DEFAULT 0, java_override_mode INTEGER NOT NULL DEFAULT 0, use_global_jvm_args INTEGER NOT NULL DEFAULT 1, use_global_window INTEGER NOT NULL DEFAULT 1, fullscreen INTEGER NOT NULL DEFAULT 0, use_global_perf INTEGER NOT NULL DEFAULT 1)"), "v2 profiles");
+                CHECK(q.exec("CREATE TABLE accounts (id TEXT PRIMARY KEY, username TEXT NOT NULL, account_type INTEGER NOT NULL DEFAULT 0, is_default INTEGER NOT NULL DEFAULT 0, avatar_color TEXT NOT NULL DEFAULT '#72D6A0', avatar_path TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL, last_used_at TEXT)"), "v2 accounts");
+                CHECK(q.exec("CREATE TABLE java_runtimes (id TEXT PRIMARY KEY, executable_path TEXT NOT NULL UNIQUE, canonical_path TEXT NOT NULL DEFAULT '', version_string TEXT NOT NULL DEFAULT '', major_version INTEGER NOT NULL DEFAULT 0, minor_version INTEGER NOT NULL DEFAULT 0, patch_version INTEGER NOT NULL DEFAULT 0, vendor TEXT NOT NULL DEFAULT '', arch TEXT NOT NULL DEFAULT '', origin INTEGER NOT NULL DEFAULT 0, validation_status INTEGER NOT NULL DEFAULT 5, status_message TEXT NOT NULL DEFAULT '', last_checked_at TEXT NOT NULL DEFAULT '')"), "v2 java");
+                CHECK(q.exec("CREATE TABLE mc_version_java_reqs (mc_version_id TEXT PRIMARY KEY, required_major INTEGER NOT NULL, component TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT 'mojang_package', package_sha1 TEXT NOT NULL DEFAULT '', fetched_at TEXT NOT NULL)"), "v2 java_reqs");
+                CHECK(q.exec("CREATE TABLE mc_versions (id TEXT PRIMARY KEY, type TEXT NOT NULL, url TEXT NOT NULL, release_time TEXT NOT NULL, updated_time TEXT NOT NULL, sha1 TEXT NOT NULL, compliance_level INTEGER NOT NULL DEFAULT 0, sort_order INTEGER NOT NULL)"), "v2 mc_versions");
+                CHECK(q.exec("CREATE TABLE metadata_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)"), "v2 metadata_state");
+                CHECK(q.exec("CREATE TABLE app_relations (key TEXT PRIMARY KEY, value TEXT NOT NULL)"), "v2 app_relations");
+                CHECK(q.exec("INSERT INTO profiles(id, name, mc_version, loader_type, loader_version, game_dir, created_at, updated_at) VALUES ('v2-prof-001', 'Fabric v2 Profile', '1.21.1', 1, '0.16.10', 'profiles/v2-prof-001/game', '2026-12-01T11:00:00Z', '2026-12-01T11:00:00Z')"), "seed v2 profile");
+                CHECK(q.exec("INSERT INTO accounts(id, username, account_type, is_default, created_at, updated_at) VALUES ('v2-acc-001', 'Nelyvant', 0, 1, '2026-12-01T11:00:00Z', '2026-12-01T11:00:00Z')"), "seed v2 account");
+                db.close();
+            }
+            QSqlDatabase::removeDatabase(conn);
+        }
+
+        hiko::AppState st(m24MigDir.path(), false);
+        CHECK(st.isDatabaseHealthy(), "v2 -> v3 migration must succeed");
+        CHECK(st.database().schemaVersion() == 3, "Database must now be schema v3");
+        CHECK(st.findTarget("v2-prof-001") != nullptr, "v2 profile must be preserved");
+        CHECK(st.accounts().size() == 1 && st.accounts().first().username == "Nelyvant", "v2 account must be preserved");
+        QSqlQuery checkTbl(st.database().connection());
+        CHECK(checkTbl.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='content_metadata_cache'") && checkTbl.next(),
+              "content_metadata_cache table must exist after v3 migration");
+    }
+
+    // 34. Mod Metadata Parsing: Fabric, Forge (${file.jarVersion}, multi-mod), NeoForge, legacy mcmod.info, Library JAR, Missing Metadata, Corrupt JAR
+    {
+        QTemporaryDir modDir;
+        CHECK(modDir.isValid(), "Mod parse temp dir");
+        const QString gameDir = modDir.path() + "/game";
+        const QString modsDir = gameDir + "/mods";
+        const QString iconsDir = modDir.path() + "/icons";
+        QDir().mkpath(modsDir);
+        const QByteArray samplePng = makePngBytes(QColor("#72D6A0"));
+
+        // Fabric mod with icon object (pick largest 128x128), object authors, depends
+        const QString fabricJar = modsDir + "/lithium-test.jar";
+        CHECK(makeZipArchive(fabricJar, {
+            {"fabric.mod.json", R"({
+                "schemaVersion": 1,
+                "id": "lithium",
+                "version": "0.15.4+mc1.21.1",
+                "name": "Lithium",
+                "description": "No-compromises game logic optimization mod.",
+                "authors": [{"name": "jellysquid3"}, "2No2Name"],
+                "environment": "*",
+                "icon": {"32x32": "assets/lithium/icon32.png", "128x128": "assets/lithium/icon128.png"},
+                "depends": {"fabricloader": ">=0.16.0", "minecraft": "~1.21.1"}
+            })"},
+            {"assets/lithium/icon128.png", samplePng}
+        }), "Create Fabric test JAR");
+
+        const auto fm = hiko::ContentMetadataParser::parseModFile("p1", gameDir, fabricJar, iconsDir);
+        CHECK(fm.hasMetadata && fm.modId == "lithium" && fm.displayName == "Lithium", "Fabric mod metadata");
+        CHECK(fm.version == "0.15.4+mc1.21.1" && fm.detectedLoader == "Fabric", "Fabric version & loader");
+        CHECK(fm.authors.size() == 2 && fm.authors.contains("jellysquid3") && fm.authors.contains("2No2Name"), "Fabric authors");
+        CHECK(fm.iconEntryPath == "assets/lithium/icon128.png" && !fm.iconCachePath.isEmpty() && QFileInfo::exists(fm.iconCachePath), "Fabric largest icon cached");
+        CHECK(fm.declaredMcVersionRange == "~1.21.1", "Fabric MC range parsed");
+
+        // Forge mod with ${file.jarVersion} expanded from MANIFEST.MF + multiple [[mods]]
+        const QString forgeJar = modsDir + "/ferritecore-forge-test.jar";
+        const QByteArray forgeToml = R"TOML(
+modLoader="javafml"
+loaderVersion="[47,)"
+license="MIT"
+[[mods]]
+modId="ferritecore"
+version="${file.jarVersion}"
+displayName="Ferrite Core"
+authors="malte0811"
+description='''Memory usage optimizations'''
+logoFile="logo.png"
+[[mods]]
+modId="ferritecore_extra"
+version="${file.jarVersion}"
+displayName="Ferrite Extra"
+[[dependencies.ferritecore]]
+modId="forge"
+mandatory=true
+versionRange="[47.1.0,)"
+[[dependencies.ferritecore]]
+modId="minecraft"
+mandatory=true
+versionRange="[1.20.1,1.20.2)"
+)TOML";
+        CHECK(makeZipArchive(forgeJar, {
+            {"META-INF/MANIFEST.MF", "Manifest-Version: 1.0\r\nImplementation-Version: 6.0.1\r\n"},
+            {"META-INF/mods.toml", forgeToml},
+            {"logo.png", samplePng}
+        }), "Create Forge test JAR");
+
+        const auto fgm = hiko::ContentMetadataParser::parseModFile("p1", gameDir, forgeJar, iconsDir);
+        CHECK(fgm.hasMetadata && fgm.modId == "ferritecore" && fgm.displayName == "Ferrite Core", "Forge TOML metadata");
+        CHECK(fgm.version == "6.0.1", "Forge ${file.jarVersion} must expand from MANIFEST.MF");
+        CHECK(fgm.detectedLoader == "Forge" && fgm.additionalModIds.contains("ferritecore_extra"), "Forge loader & multi-mod ID");
+        CHECK(fgm.declaredMcVersionRange == "[1.20.1,1.20.2)", "Forge Maven MC range");
+        CHECK(!fgm.iconCachePath.isEmpty(), "Forge logoFile cached");
+
+        // NeoForge mod with META-INF/neoforge.mods.toml
+        const QString neoJar = modsDir + "/ferritecore-neoforge-test.jar";
+        const QByteArray neoToml = R"TOML(
+[[mods]]
+modId="ferritecore"
+version="${file.jarVersion}"
+displayName="Ferrite Core Neo"
+[[dependencies.ferritecore]]
+modId="neoforge"
+type="required"
+versionRange="[21.1,)"
+[[dependencies.ferritecore]]
+modId="minecraft"
+type="required"
+versionRange="[1.21.1,1.21.2)"
+)TOML";
+        CHECK(makeZipArchive(neoJar, {
+            {"META-INF/MANIFEST.MF", "Manifest-Version: 1.0\nImplementation-Version: 7.0.3\n"},
+            {"META-INF/neoforge.mods.toml", neoToml}
+        }), "Create NeoForge test JAR");
+
+        const auto nfm = hiko::ContentMetadataParser::parseModFile("p1", gameDir, neoJar, iconsDir);
+        CHECK(nfm.hasMetadata && nfm.detectedLoader == "NeoForge" && nfm.version == "7.0.3", "NeoForge TOML detection & version");
+
+        // Legacy Forge mcmod.info
+        const QString legacyJar = modsDir + "/legacy-1122.jar";
+        CHECK(makeZipArchive(legacyJar, {
+            {"mcmod.info", R"([{"modid":"ironchest","name":"Iron Chests","version":"7.0.72","mcversion":"1.12.2","authorList":["progwml6"]}])"}
+        }), "Create legacy mcmod.info JAR");
+        const auto lgm = hiko::ContentMetadataParser::parseModFile("p1", gameDir, legacyJar, iconsDir);
+        CHECK(lgm.hasMetadata && lgm.modId == "ironchest" && lgm.displayName == "Iron Chests" && lgm.metadataSource == "mcmod.info", "Legacy mcmod.info parsed");
+
+        // Library-only JAR (FMLModType: LIBRARY)
+        const QString libJar = modsDir + "/mixinextras-lib.jar";
+        CHECK(makeZipArchive(libJar, {
+            {"META-INF/MANIFEST.MF", "Manifest-Version: 1.0\nFMLModType: GAMELIBRARY\nImplementation-Version: 0.4.1\n"}
+        }), "Create library JAR");
+        const auto libm = hiko::ContentMetadataParser::parseModFile("p1", gameDir, libJar, iconsDir);
+        CHECK(libm.isLibraryOnly && !libm.hasMetadata && libm.detectedLoader == "Library", "Library JAR detected cleanly");
+
+        // Metadata-less JAR -> UnknownCompatibility, never incompatible
+        const QString unknownJar = modsDir + "/custom-local-mod.jar";
+        CHECK(makeZipArchive(unknownJar, {{"com/example/Test.class", "CAFEBABE"}}), "Create metadata-less JAR");
+        const auto unkm = hiko::ContentMetadataParser::parseModFile("p1", gameDir, unknownJar, iconsDir);
+        CHECK(!unkm.hasMetadata && unkm.displayName == "custom-local-mod" && unkm.compatStatus == hiko::LocalCompatStatus::UnknownCompatibility,
+              "Metadata-less JAR must have UnknownCompatibility");
+
+        // Corrupt/non-ZIP file -> handled gracefully without crash
+        const QString corruptJar = modsDir + "/broken.jar";
+        QFile cf(corruptJar);
+        CHECK(cf.open(QIODevice::WriteOnly), "Write corrupt jar");
+        cf.write("NOT_A_ZIP_FILE_AT_ALL");
+        cf.close();
+        const auto corrm = hiko::ContentMetadataParser::parseModFile("p1", gameDir, corruptJar, iconsDir);
+        CHECK(!corrm.hasMetadata && corrm.compatStatus == hiko::LocalCompatStatus::UnknownCompatibility,
+              "Corrupt JAR must not crash and must report UnknownCompatibility");
+    }
+
+    // 35. Version Range Evaluators & Conservative Compatibility Analyzer (Forge vs NeoForge, Duplicates, Missing/Disabled Deps, Unknown)
+    {
+        CHECK(hiko::ContentMetadataParser::matchesFabricVersionRange("1.21.1", "~1.21.1"), "Fabric ~1.21.1 matches 1.21.1");
+        CHECK(hiko::ContentMetadataParser::matchesFabricVersionRange("1.21.4", "~1.21.1"), "Fabric ~1.21.1 matches 1.21.4");
+        CHECK(!hiko::ContentMetadataParser::matchesFabricVersionRange("1.20.1", "~1.21.1"), "Fabric ~1.21.1 rejects 1.20.1");
+        CHECK(hiko::ContentMetadataParser::matchesFabricVersionRange("1.21.4", ">=1.21 <1.21.5"), "Fabric AND range");
+        CHECK(hiko::ContentMetadataParser::matchesFabricVersionRange("1.20.1", "1.20.1 || 1.21.1"), "Fabric OR range");
+        CHECK(hiko::ContentMetadataParser::matchesFabricVersionRange("1.21.4", "1.21.x"), "Fabric wildcard 1.21.x");
+
+        CHECK(hiko::ContentMetadataParser::matchesMavenVersionRange("1.20.1", "[1.20.1,1.20.2)"), "Maven [1.20.1,1.20.2) matches 1.20.1");
+        CHECK(!hiko::ContentMetadataParser::matchesMavenVersionRange("1.20.2", "[1.20.1,1.20.2)"), "Maven upper exclusive rejects 1.20.2");
+        CHECK(hiko::ContentMetadataParser::matchesMavenVersionRange("1.21.1", "[1.21.1]"), "Maven exact [1.21.1]");
+        CHECK(hiko::ContentMetadataParser::matchesMavenVersionRange("1.21.4", "[1.20.1,1.20.4],[1.21.1,1.21.4]"), "Maven multi-interval");
+
+        hiko::GameProfile nfProf;
+        nfProf.mcVersion = "1.21.1";
+        nfProf.loader = hiko::LoaderType::NeoForge;
+
+        QVector<hiko::InstalledContentItem> mods;
+        // 0: Compatible NeoForge mod
+        hiko::InstalledContentItem mOk;
+        mOk.fileName = "good.jar"; mOk.enabled = true; mOk.hasMetadata = true; mOk.modId = "goodmod";
+        mOk.detectedLoader = "NeoForge"; mOk.metadataSource = "META-INF/neoforge.mods.toml"; mOk.declaredMcVersionRange = "[1.21.1,1.21.2)";
+        mods.push_back(mOk);
+        // 1: Forge mod on NeoForge profile -> strictly Incompatible!
+        hiko::InstalledContentItem mForge;
+        mForge.fileName = "forge_only.jar"; mForge.enabled = true; mForge.hasMetadata = true; mForge.modId = "forgemod";
+        mForge.detectedLoader = "Forge"; mForge.metadataSource = "META-INF/mods.toml"; mForge.declaredMcVersionRange = "[1.21.1,)";
+        mods.push_back(mForge);
+        // 2 & 3: Duplicate Mod ID
+        hiko::InstalledContentItem mDup1 = mOk; mDup1.fileName = "dup_a.jar"; mDup1.modId = "dupmod";
+        hiko::InstalledContentItem mDup2 = mOk; mDup2.fileName = "dup_b.jar"; mDup2.modId = "dupmod";
+        mods.push_back(mDup1); mods.push_back(mDup2);
+        // 4: Missing required dep
+        hiko::InstalledContentItem mMiss = mOk; mMiss.fileName = "needs_lib.jar"; mMiss.modId = "needslib";
+        mMiss.dependencies.push_back({"missing_api", "*", true, hiko::ModSide::Both, false});
+        mods.push_back(mMiss);
+        // 5 & 6: Disabled required dep
+        hiko::InstalledContentItem mDepDis = mOk; mDepDis.fileName = "corelib.jar.disabled"; mDepDis.enabled = false; mDepDis.modId = "corelib";
+        hiko::InstalledContentItem mNeedsDis = mOk; mNeedsDis.fileName = "uses_core.jar"; mNeedsDis.modId = "usescore";
+        mNeedsDis.dependencies.push_back({"corelib", "*", true, hiko::ModSide::Both, false});
+        mods.push_back(mDepDis); mods.push_back(mNeedsDis);
+        // 7: Unknown metadata-less mod
+        hiko::InstalledContentItem mUnk; mUnk.fileName = "nometa.jar"; mUnk.enabled = true; mUnk.hasMetadata = false;
+        mods.push_back(mUnk);
+
+        hiko::ContentMetadataParser::analyzeModsCompatibility(nfProf, mods);
+        CHECK(mods[0].compatStatus == hiko::LocalCompatStatus::Compatible, "Matching NeoForge mod must be Compatible");
+        CHECK(mods[1].compatStatus == hiko::LocalCompatStatus::Incompatible, "Forge mod on NeoForge profile must be strictly Incompatible");
+        CHECK(mods[2].compatStatus == hiko::LocalCompatStatus::DuplicateModId && mods[3].compatStatus == hiko::LocalCompatStatus::DuplicateModId,
+              "Duplicate enabled mod IDs must be flagged");
+        CHECK(mods[4].compatStatus == hiko::LocalCompatStatus::MissingDependency && mods[4].missingDepIds.contains("missing_api"),
+              "Missing required dependency must be flagged");
+        CHECK(mods[6].compatStatus == hiko::LocalCompatStatus::DisabledDependency && mods[6].disabledDepIds.contains("corelib"),
+              "Disabled required dependency must be distinguished from missing");
+        CHECK(mods[7].compatStatus == hiko::LocalCompatStatus::UnknownCompatibility,
+              "Missing metadata must be UnknownCompatibility, never Incompatible");
+    }
+
+    // 36. Reversible Mod Enable/Disable, Collision Safety, Restart Persistence & Running-Profile Lock
+    {
+        QTemporaryDir stDir;
+        CHECK(stDir.isValid(), "Enable/disable temp dir");
+        QString profId;
+        {
+            hiko::AppState st(stDir.path(), false);
+            hiko::GameProfile gp;
+            gp.name = "Fabric Mod Toggle Test";
+            gp.mcVersion = "1.21.1";
+            gp.loader = hiko::LoaderType::Fabric;
+            gp.loaderVersion = "0.16.10";
+            profId = st.addProfile(gp, true);
+            CHECK(!profId.isEmpty(), "Create Fabric profile");
+
+            const QString srcJar = stDir.path() + "/sample-mod.jar";
+            CHECK(makeZipArchive(srcJar, {{"fabric.mod.json", R"({"schemaVersion":1,"id":"samplemod","name":"Sample Mod","version":"1.0.0","depends":{"minecraft":"~1.21.1"}})"}}), "Make sample mod");
+
+            QString err;
+            CHECK(st.installedContentService().importFiles(profId, hiko::LocalContentType::Mod, {srcJar}, false, nullptr, &err) == 1,
+                  "Import local mod JAR");
+            auto snap = st.installedContentService().snapshot(profId);
+            CHECK(snap.mods.size() == 1 && snap.mods.first().enabled && snap.mods.first().modId == "samplemod", "Imported mod enabled");
+
+            // Running-profile lock must block disable/remove/import!
+            st.installedContentService().setTestLockedProfileId(profId);
+            QString lockErr;
+            CHECK(!st.installedContentService().setModEnabled(profId, "mods/sample-mod.jar", false, nullptr, &lockErr),
+                  "Running-profile lock must block mod disable");
+            CHECK(lockErr.contains("running Minecraft", Qt::CaseInsensitive), "Clear running-profile lock message");
+            CHECK(st.installedContentService().removeItems(profId, hiko::LocalContentType::Mod, {"mods/sample-mod.jar"}, &lockErr) == 0,
+                  "Running-profile lock must block mod removal");
+            st.installedContentService().setTestLockedProfileId({});
+
+            // Disable -> .jar.disabled
+            QString newRel;
+            CHECK(st.installedContentService().setModEnabled(profId, "mods/sample-mod.jar", false, &newRel, &err), "Disable mod");
+            CHECK(newRel == "mods/sample-mod.jar.disabled", "Disabled filename suffix");
+            const QString modsDir = st.installedContentService().contentDirectoryPath(profId, hiko::LocalContentType::Mod);
+            CHECK(QFileInfo::exists(modsDir + "/sample-mod.jar.disabled") && !QFileInfo::exists(modsDir + "/sample-mod.jar"),
+                  "Filesystem renamed to .jar.disabled");
+
+            // Collision safety: if sample-mod.jar ALSO exists, re-enabling sample-mod.jar.disabled must fail safely without overwrite!
+            CHECK(QFile::copy(srcJar, modsDir + "/sample-mod.jar"), "Plant colliding .jar");
+            QString collErr;
+            CHECK(!st.installedContentService().setModEnabled(profId, "mods/sample-mod.jar.disabled", true, nullptr, &collErr),
+                  "Collision must refuse silent overwrite");
+            CHECK(collErr.contains("already exists", Qt::CaseInsensitive), "Collision error explains conflict");
+            QFile::remove(modsDir + "/sample-mod.jar");
+        }
+
+        // Restart AppState: disabled state must persist from filesystem + SQLite cache!
+        {
+            hiko::AppState restarted(stDir.path(), false);
+            auto snap = restarted.installedContentService().refreshProfileSync(profId, true);
+            CHECK(snap.mods.size() == 1 && !snap.mods.first().enabled && snap.mods.first().fileName == "sample-mod.jar.disabled",
+                  "Disabled mod state persists across restart");
+            CHECK(!snap.mods.first().sha1.isEmpty() && !snap.mods.first().sha512.isEmpty(),
+                  "SHA-1 and SHA-512 fingerprints computed and persisted");
+            CHECK(snap.mods.first().providerId.isEmpty() && snap.mods.first().projectId.isEmpty(),
+                  "Local files must never fabricate online provider IDs");
+
+            // Re-enable cleanly
+            QString err;
+            CHECK(restarted.installedContentService().setModEnabled(profId, "mods/sample-mod.jar.disabled", true, nullptr, &err),
+                  "Re-enable mod cleanly");
+            snap = restarted.installedContentService().snapshot(profId);
+            CHECK(snap.mods.size() == 1 && snap.mods.first().enabled && snap.mods.first().fileName == "sample-mod.jar",
+                  "Re-enabled mod restored to .jar");
+        }
+    }
+
+    // 37 & 38. Resource Packs (ZIP & Folder, JSON text components, pack.png), Shader Packs & Legacy Texture Packs
+    {
+        QTemporaryDir pkDir;
+        CHECK(pkDir.isValid(), "Packs temp dir");
+        hiko::AppState st(pkDir.path(), false);
+        hiko::GameProfile gp;
+        gp.name = "Packs Test"; gp.mcVersion = "1.21.4"; gp.loader = hiko::LoaderType::Vanilla;
+        const QString pid = st.addProfile(gp, true);
+        const QByteArray iconPng = makePngBytes(QColor("#F09BB8"));
+
+        // Resource Pack ZIP with JSON component description + supported_formats + pack.png
+        const QString rpZip = pkDir.path() + "/sakura_ui.zip";
+        CHECK(makeZipArchive(rpZip, {
+            {"pack.mcmeta", R"({"pack":{"pack_format":46,"supported_formats":{"min_inclusive":34,"max_inclusive":46},"description":[{"text":"\u00A7dSakura "},{"text":"UI Pack"}]}})"},
+            {"pack.png", iconPng}
+        }), "Create RP ZIP");
+        // Resource Pack folder
+        const QString rpFolder = pkDir.path() + "/clean_blocks";
+        QDir().mkpath(rpFolder);
+        QFile mf(rpFolder + "/pack.mcmeta");
+        CHECK(mf.open(QIODevice::WriteOnly), "Write folder pack.mcmeta");
+        mf.write(R"({"pack":{"pack_format":15,"description":"\u00A7aOld 1.20 Pack"}})");
+        mf.close();
+        // Shader Pack ZIP
+        const QString spZip = pkDir.path() + "/complementary_local.zip";
+        CHECK(makeZipArchive(spZip, {{"shaders/composite.fsh", "// shader"}}), "Create shader ZIP");
+
+        CHECK(st.installedContentService().importFiles(pid, hiko::LocalContentType::ResourcePack, {rpZip, rpFolder}, false) == 2,
+              "Import ZIP & folder resource packs");
+        CHECK(st.installedContentService().importFiles(pid, hiko::LocalContentType::ShaderPack, {spZip}, false) == 1,
+              "Import shader pack ZIP");
+
+        const auto snap = st.installedContentService().snapshot(pid);
+        CHECK(snap.resourcePacks.size() == 2, "Both ZIP and folder resource packs discovered");
+        bool sawZipRp = false, sawFolderRp = false;
+        for (const auto& rp : snap.resourcePacks) {
+            if (rp.fileName == "sakura_ui.zip") {
+                sawZipRp = true;
+                CHECK(rp.packFormat == 46 && rp.supportedFormatMin == 34 && rp.supportedFormatMax == 46, "RP supported_formats parsed");
+                CHECK(rp.description == "Sakura UI Pack", "JSON text component & § code stripping: " + rp.description.toStdString());
+                CHECK(rp.compatStatus == hiko::LocalCompatStatus::Compatible, "RP matching 1.21.4 is Compatible");
+                CHECK(!rp.iconCachePath.isEmpty() && QFileInfo::exists(rp.iconCachePath), "RP pack.png extracted & cached");
+            } else if (rp.fileName == "clean_blocks") {
+                sawFolderRp = true;
+                CHECK(rp.isDirectory && rp.packFormat == 15 && rp.description == "Old 1.20 Pack", "Folder RP parsed");
+                CHECK(rp.compatStatus == hiko::LocalCompatStatus::Incompatible, "RP format 15 on MC 1.21.4 flags format mismatch");
+            }
+        }
+        CHECK(sawZipRp && sawFolderRp, "Verified both ZIP and folder resource packs");
+        CHECK(snap.shaderPacks.size() == 1 && snap.shaderPacks.first().hasMetadata &&
+              snap.shaderPacks.first().compatSummary.contains("Iris", Qt::CaseInsensitive),
+              "Shader pack discovered with honest Iris/Oculus note");
+    }
+
+    // 39 & 40. Bounded GZip NBT level.dat, Real World Operations & World-Specific Data Packs
+    {
+        QTemporaryDir wDir;
+        CHECK(wDir.isValid(), "World temp dir");
+        hiko::AppState st(wDir.path(), false);
+        hiko::GameProfile gpA, gpB;
+        gpA.name = "World Source 1.21.4"; gpA.mcVersion = "1.21.4"; gpA.loader = hiko::LoaderType::Vanilla;
+        gpB.name = "World Dest 1.20.1"; gpB.mcVersion = "1.20.1"; gpB.loader = hiko::LoaderType::Forge;
+        const QString pidA = st.addProfile(gpA, true);
+        const QString pidB = st.addProfile(gpB, false);
+
+        // Build an external world folder with real GZip NBT level.dat + icon.png + region file
+        const QString extWorld = wDir.path() + "/SurvivalAlpha";
+        QDir().mkpath(extWorld + "/region");
+        const QByteArray levelBytes = buildLevelDatGzip(
+            "\u00A72Sakura Valley", "1.21.4", 4189, 0, false, 1764600000000LL, 123456789LL,
+            {"vanilla", "file/bonus_loot.zip"}, {"bundle"});
+        QFile ldf(extWorld + "/level.dat");
+        CHECK(ldf.open(QIODevice::WriteOnly), "Write level.dat");
+        ldf.write(levelBytes);
+        ldf.close();
+        QFile icf(extWorld + "/icon.png");
+        CHECK(icf.open(QIODevice::WriteOnly), "Write world icon.png");
+        icf.write(makePngBytes(QColor("#72D6A0")));
+        icf.close();
+        QFile regf(extWorld + "/region/r.0.0.mca");
+        CHECK(regf.open(QIODevice::WriteOnly), "Write dummy region");
+        regf.write(QByteArray(4096, 'R'));
+        regf.close();
+
+        // Import world from folder
+        QString importedFolder, err;
+        CHECK(st.installedContentService().importWorldFromFolder(pidA, extWorld, &importedFolder, &err),
+              "Import world from folder: " + err.toStdString());
+        auto snapA = st.installedContentService().snapshot(pidA);
+        CHECK(snapA.worlds.size() == 1, "1 world discovered");
+        const auto& w0 = snapA.worlds.first();
+        CHECK(w0.hasValidLevelDat && w0.displayName == "Sakura Valley" && w0.mcVersionName == "1.21.4", "level.dat NBT parsed accurately");
+        CHECK(w0.gameMode == "Survival" && w0.dataVersion == 4189 && w0.seedText == "123456789", "NBT mode/dataVersion/seed parsed");
+        CHECK(w0.nbtEnabledDataPacks.contains("file/bonus_loot.zip") && w0.nbtDisabledDataPacks.contains("bundle"), "Read-only NBT datapack lists");
+        CHECK(!w0.iconPath.isEmpty() && w0.sizeBytes >= 4096, "World icon & real folder size");
+
+        // World-specific Data Pack import + verify level.dat is NEVER modified!
+        const QString dpZip = wDir.path() + "/bonus_loot.zip";
+        CHECK(makeZipArchive(dpZip, {
+            {"pack.mcmeta", R"({"pack":{"pack_format":61,"description":"Extra Dungeon Loot"}})"},
+            {"pack.png", makePngBytes(QColor("#7FB6F0"))},
+            {"data/bonus/loot_table/test.json", "{}"}
+        }), "Create datapack ZIP");
+        CHECK(st.installedContentService().importDataPacks(pidA, importedFolder, {dpZip}, false, nullptr, &err) == 1,
+              "Import world-specific datapack");
+        snapA = st.installedContentService().snapshot(pidA);
+        CHECK(snapA.worlds.first().dataPacks.size() == 1 &&
+              snapA.worlds.first().dataPacks.first().packFormat == 61 &&
+              snapA.worlds.first().dataPacks.first().compatStatus == hiko::LocalCompatStatus::Compatible,
+              "World datapack discovered & parsed");
+        QFile afterLd(snapA.worlds.first().absolutePath + "/level.dat");
+        CHECK(afterLd.open(QIODevice::ReadOnly) && afterLd.readAll() == levelBytes,
+              "level.dat MUST remain byte-for-byte untouched after datapack operations");
+
+        // Duplicate world & Rename world folder (directory only; LevelName preserved!)
+        QString dupFolder;
+        CHECK(st.installedContentService().duplicateWorld(pidA, importedFolder, "SurvivalClone", &dupFolder, &err), "Duplicate world");
+        CHECK(dupFolder == "SurvivalClone", "Duplicate folder name");
+        CHECK(st.installedContentService().renameWorldFolder(pidA, dupFolder, "SurvivalRenamedDir", &err), "Rename world folder");
+        snapA = st.installedContentService().snapshot(pidA);
+        const auto* renamedW = snapA.findWorld("SurvivalRenamedDir");
+        CHECK(renamedW != nullptr && renamedW->displayName == "Sakura Valley",
+              "Folder rename must preserve level.dat NBT LevelName");
+
+        // Copy datapack between worlds: existing datapack skips cleanly without overwrite; new datapack copies!
+        const auto dpSkipRes = st.installedContentService().copyDataPacksToWorld(
+            pidA, importedFolder, pidA, "SurvivalRenamedDir",
+            {"saves/" + importedFolder + "/datapacks/bonus_loot.zip"}, false);
+        CHECK(dpSkipRes.ok && dpSkipRes.skippedCount == 1 && dpSkipRes.copiedCount == 0,
+              "Duplicate datapack already present skips without silent overwrite");
+        const QString dpZip2 = wDir.path() + "/extra_recipes.zip";
+        CHECK(makeZipArchive(dpZip2, {{"pack.mcmeta", R"({"pack":{"pack_format":61,"description":"Extra Recipes"}})"}}), "Create second datapack");
+        CHECK(st.installedContentService().importDataPacks(pidA, importedFolder, {dpZip2}, false, nullptr, &err) == 1, "Import second datapack");
+        const auto dpCopyRes = st.installedContentService().copyDataPacksToWorld(
+            pidA, importedFolder, pidA, "SurvivalRenamedDir",
+            {"saves/" + importedFolder + "/datapacks/extra_recipes.zip"}, false);
+        CHECK(dpCopyRes.ok && dpCopyRes.copiedCount == 1, "Copy new datapack to another world");
+
+        // Export world to ZIP -> Re-import from ZIP
+        const QString exportedZip = wDir.path() + "/exported_world.zip";
+        CHECK(st.installedContentService().exportWorldToZip(pidA, importedFolder, exportedZip, &err), "Export world to ZIP");
+        QString reimpFolder;
+        CHECK(st.installedContentService().importWorldFromZip(pidA, exportedZip, &reimpFolder, &err), "Re-import world from ZIP");
+        CHECK(reimpFolder != importedFolder, "Non-colliding folder name picked on ZIP import");
+
+        // Copy world to different MC version profile -> warns honestly & copies independently
+        QString verWarn;
+        CHECK(st.installedContentService().copyWorldToProfile(pidA, pidB, importedFolder, false, &verWarn, &err),
+              "Copy world to another profile");
+        CHECK(!verWarn.isEmpty() && verWarn.contains("1.21.4") && verWarn.contains("1.20.1"),
+              "Cross-version world copy emits MC version warning");
+        CHECK(st.installedContentService().snapshot(pidB).worlds.size() == 1 &&
+              st.installedContentService().snapshot(pidB).worlds.first().versionMismatchWarning,
+              "Copied world flagged with version mismatch on target profile");
+
+        // Delete disposable world cleanly
+        CHECK(st.installedContentService().deleteWorld(pidA, reimpFolder, &err), "Delete disposable world");
+        CHECK(st.installedContentService().snapshot(pidA).findWorld(reimpFolder) == nullptr, "Deleted world removed from disk & snapshot");
+    }
+
+    // 41. Cross-Profile Content Copying & Conflict Safety
+    {
+        QTemporaryDir cpDir;
+        CHECK(cpDir.isValid(), "Cross-profile copy dir");
+        hiko::AppState st(cpDir.path(), false);
+        hiko::GameProfile p1, p2;
+        p1.name = "Fabric 1.21.1"; p1.mcVersion = "1.21.1"; p1.loader = hiko::LoaderType::Fabric;
+        p2.name = "Forge 1.20.1"; p2.mcVersion = "1.20.1"; p2.loader = hiko::LoaderType::Forge;
+        const QString id1 = st.addProfile(p1, true);
+        const QString id2 = st.addProfile(p2, false);
+
+        const QString modJar = cpDir.path() + "/modA.jar";
+        CHECK(makeZipArchive(modJar, {{"fabric.mod.json", R"({"schemaVersion":1,"id":"moda","name":"Mod A","version":"1.0"})"}}), "Create modA");
+        CHECK(st.installedContentService().importFiles(id1, hiko::LocalContentType::Mod, {modJar}, false) == 1, "Import to p1");
+
+        const auto prev = st.installedContentService().previewCopyToProfile(id1, id2, hiko::LocalContentType::Mod, {"mods/modA.jar"});
+        CHECK(prev.compatibilityWarnings.size() >= 2, "Cross-loader + cross-MC warnings generated");
+        CHECK(prev.conflictingFileNames.isEmpty(), "No initial conflicts");
+
+        const auto res1 = st.installedContentService().copyItemsToProfile(id1, id2, hiko::LocalContentType::Mod, {"mods/modA.jar"}, false);
+        CHECK(res1.ok && res1.copiedCount == 1, "First copy succeeds");
+
+        // Second copy with replaceConflicts=false must skip, NOT overwrite!
+        const auto prev2 = st.installedContentService().previewCopyToProfile(id1, id2, hiko::LocalContentType::Mod, {"mods/modA.jar"});
+        CHECK(prev2.conflictingFileNames.contains("modA.jar"), "Conflict detected on second preview");
+        const auto resSkip = st.installedContentService().copyItemsToProfile(id1, id2, hiko::LocalContentType::Mod, {"mods/modA.jar"}, false);
+        CHECK(resSkip.skippedCount == 1 && resSkip.copiedCount == 0, "Conflict skipped safely when replaceConflicts=false");
+
+        // Verify source and destination are independent copies (removing destination leaves source intact!)
+        CHECK(st.installedContentService().removeItems(id2, hiko::LocalContentType::Mod, {"mods/modA.jar"}) == 1, "Remove destination copy");
+        CHECK(st.installedContentService().snapshot(id1).mods.size() == 1, "Source copy remains completely untouched");
+    }
+
+    // 42. Security: Path Traversal, Absolute Paths, Symlink Archive Entry & Zip-Bomb Cap
+    {
+        QTemporaryDir secDir;
+        CHECK(secDir.isValid(), "Security temp dir");
+        const QString travZip = secDir.path() + "/traversal.zip";
+        CHECK(makeZipArchive(travZip, {{"../../evil.txt", "pwn"}, {"level.dat", "fake"}}), "Create traversal ZIP");
+        QString err;
+        CHECK(!hiko::ContentArchiveReader::extractZipSafely(travZip, secDir.path() + "/out1", "", 100, 1024 * 1024, &err),
+              "Must reject path traversal in ZIP");
+
+        const QString absZip = secDir.path() + "/abs.zip";
+        CHECK(makeZipArchive(absZip, {{"/tmp/evil_abs.txt", "pwn"}}), "Create absolute-path ZIP");
+        CHECK(!hiko::ContentArchiveReader::extractZipSafely(absZip, secDir.path() + "/out2", "", 100, 1024 * 1024, &err),
+              "Must reject absolute path in ZIP");
+
+        const QString symZip = secDir.path() + "/symlink.zip";
+        CHECK(makeZipArchive(symZip, {{"ok.txt", "hi"}}, "sneaky_link"), "Create symlink ZIP");
+        CHECK(!hiko::ContentArchiveReader::extractZipSafely(symZip, secDir.path() + "/out3", "", 100, 1024 * 1024, &err),
+              "Must reject symlink inside ZIP");
+
+        const QString bombZip = secDir.path() + "/overcap.zip";
+        CHECK(makeZipArchive(bombZip, {{"big.bin", QByteArray(200000, 'A')}}), "Create over-cap ZIP");
+        CHECK(!hiko::ContentArchiveReader::extractZipSafely(bombZip, secDir.path() + "/out4", "", 100, 50000, &err),
+              "Must reject ZIP exceeding uncompressed byte cap");
+
+        CHECK(!hiko::DataPaths::isSafeSingleFileName("../escape"), "Reject ../escape folder rename");
+        CHECK(!hiko::DataPaths::isSafeSingleFileName("sub/dir"), "Reject slash in folder rename");
+    }
+
+    // 43. Filesystem Watcher External Drop Detection
+    {
+        QTemporaryDir watchDir;
+        CHECK(watchDir.isValid(), "Watcher temp dir");
+        hiko::AppState st(watchDir.path(), false);
+        hiko::GameProfile gp;
+        gp.name = "Watcher Test"; gp.mcVersion = "1.21.1"; gp.loader = hiko::LoaderType::Fabric;
+        const QString pid = st.addProfile(gp, true);
+        st.installedContentService().watchProfile(pid);
+        st.installedContentService().refreshProfileSync(pid, false);
+
+        bool detected = false;
+        QEventLoop loop;
+        QObject::connect(&st, &hiko::AppState::installedContentChanged, &loop, [&](const QString& changedPid) {
+            if (changedPid == pid && st.installedContentService().snapshot(pid).mods.size() == 1) {
+                detected = true;
+                loop.quit();
+            }
+        });
+        QTimer::singleShot(3000, &loop, &QEventLoop::quit);
+
+        // Simulate external PCManFM drop directly into profile's mods/ directory
+        const QString modsDir = st.installedContentService().contentDirectoryPath(pid, hiko::LocalContentType::Mod);
+        QTimer::singleShot(100, &loop, [&]() {
+            makeZipArchive(modsDir + "/external_drop.jar", {
+                {"fabric.mod.json", R"({"schemaVersion":1,"id":"extdrop","name":"External Drop Mod","version":"2.0.0"})"}
+            });
+        });
+        loop.exec();
+        CHECK(detected, "QFileSystemWatcher must detect external JAR dropped into mods/");
+        CHECK(st.installedContentService().snapshot(pid).mods.first().modId == "extdrop",
+              "Externally dropped mod metadata must be parsed live");
+    }
+
+    // 44. Large-Collection Performance Benchmark (150 Mod JARs + 20 Resource Packs + 10 Shaders)
+    {
+        QTemporaryDir perfDir;
+        CHECK(perfDir.isValid(), "Perf temp dir");
+        hiko::AppState st(perfDir.path(), false);
+        hiko::GameProfile gp;
+        gp.name = "Large Modpack 1.21.1"; gp.mcVersion = "1.21.1"; gp.loader = hiko::LoaderType::Fabric;
+        const QString pid = st.addProfile(gp, true);
+
+        const QString modsDir = st.installedContentService().contentDirectoryPath(pid, hiko::LocalContentType::Mod);
+        const QString rpDir = st.installedContentService().contentDirectoryPath(pid, hiko::LocalContentType::ResourcePack);
+        const QString spDir = st.installedContentService().contentDirectoryPath(pid, hiko::LocalContentType::ShaderPack);
+        QDir().mkpath(modsDir); QDir().mkpath(rpDir); QDir().mkpath(spDir);
+
+        for (int i = 0; i < 150; ++i) {
+            const QString id = QString("bench_mod_%1").arg(i, 3, 10, QChar('0'));
+            const QByteArray json = QString(R"({"schemaVersion":1,"id":"%1","name":"Bench Mod %2","version":"1.%3.0","depends":{"minecraft":"~1.21.1"}})")
+                                        .arg(id).arg(i).arg(i % 20).toUtf8();
+            CHECK(makeZipArchive(modsDir + "/" + id + ".jar", {{"fabric.mod.json", json}}), "Generate bench mod");
+        }
+        for (int i = 0; i < 20; ++i) {
+            const QByteArray mcmeta = QString(R"({"pack":{"pack_format":34,"description":"Bench RP %1"}})").arg(i).toUtf8();
+            CHECK(makeZipArchive(rpDir + QString("/bench_rp_%1.zip").arg(i), {{"pack.mcmeta", mcmeta}}), "Generate bench RP");
+        }
+        for (int i = 0; i < 10; ++i) {
+            CHECK(makeZipArchive(spDir + QString("/bench_sh_%1.zip").arg(i), {{"shaders/main.fsh", "//"}}), "Generate bench shader");
+        }
+
+        QElapsedTimer coldTimer;
+        coldTimer.start();
+        const auto coldSnap = st.installedContentService().refreshProfileSync(pid, false);
+        const qint64 coldMs = coldTimer.elapsed();
+        CHECK(coldSnap.mods.size() == 150 && coldSnap.resourcePacks.size() == 20 && coldSnap.shaderPacks.size() == 10,
+              "All 180 benchmark files discovered");
+        CHECK(coldMs < 5000, "Cold 180-file scan must finish well under 5 seconds");
+
+        QElapsedTimer warmTimer;
+        warmTimer.start();
+        const auto warmSnap = st.installedContentService().refreshProfileSync(pid, false);
+        const qint64 warmMs = warmTimer.elapsed();
+        CHECK(warmSnap.mods.size() == 150 && warmMs < 1000, "Warm SQLite-cached 180-file scan must be sub-second");
+        std::cout << "[Benchmark] 180 local content archives (150 mods + 20 RPs + 10 shaders): cold="
+                  << coldMs << " ms, warm(cached)=" << warmMs << " ms\n";
+    }
+
+    std::cout << "hiko_models_test PASSED (all 44 Milestone 2.0–2.4 persistence, Java, metadata, Fabric/Forge/NeoForge, installed content, NBT worlds, security & benchmark suites verified)\n";
     return 0;
 }

@@ -23,6 +23,8 @@ public:
     static QString coverDisplayName(const QString& coverKey);
     static QPixmap avatarPixmap(const QString& username, const QString& colorHex, bool isMicrosoft, int size = 30);
     static QPixmap projectPixmap(const QString& name, const QString& colorHex, ContentType type, int size = 42);
+    static QPixmap installedContentPixmap(const InstalledContentItem& item, int size = 32);
+    static QPixmap worldIconPixmap(const InstalledWorldItem& world, int size = 32);
     static QPixmap navIcon(const QString& key, const QColor& color, int size = 18);
     static QPixmap statusDot(const QColor& color, int size = 10);
 };

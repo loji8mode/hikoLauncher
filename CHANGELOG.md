@@ -1,16 +1,30 @@
 # Changelog
 
+## [0.2.4] — 2026-12-02 — Milestone 2.4: Real Installed Content Management
+
+### Added
+- **Unified Installed Content Backend (`src/core/InstalledContentService.*`, `src/core/ContentArchiveReader.*`, `src/core/ContentMetadataParser.*`):**
+  - Replaced all mock installed-content lists with a single widget-free `hiko_core` service shared across **Browse**, **Profile Editor**, and **Home**.
+  - Linked native `zlib` and `minizip` for bounded, zero-execution in-process ZIP/JAR inspection, atomic ZIP world export, and GZip + Big-Endian Minecraft `level.dat` NBT parsing (scanning 180 local archives in **16 ms cold / 14 ms warm**).
+  - Additive transactional SQLite **schema v3** migration (`content_metadata_cache`) storing parsed metadata, extracted icon paths, SHA-1/SHA-512 fingerprints, and provider-ready columns (`provider_id`, `project_id`, `version_id`, `source_url` — always empty for local files).
+  - Debounced `QFileSystemWatcher` monitoring active Home/Browse/Editor profile directories for live external PCManFM drops, plus manual `Refresh` fallback and running-profile modification lock.
+- **Real Mod Metadata & Conservative Compatibility Analysis:**
+  - Parses `fabric.mod.json` (including icon size-maps and object authors), `META-INF/neoforge.mods.toml`, `META-INF/mods.toml` (with `${file.jarVersion}` expansion from `META-INF/MANIFEST.MF` and multi-mod `[[mods]]` blocks), legacy `mcmod.info`, `quilt.mod.json`, and `FMLModType` library-only JARs.
+  - Evaluates Fabric SemVer and Forge/NeoForge Maven version ranges; strictly distinguishes Forge vs NeoForge vs Fabric vs Vanilla; detects duplicate enabled mod IDs, missing vs disabled dependencies, and displays metadata-less JARs honestly as `Unknown Compatibility`.
+  - Reversible `.jar` ↔ `.jar.disabled` enable/disable with filename collision protection, drag-and-drop import, bulk actions, and independent cross-profile copying (`src/dialogs/CopyContentDialog.*`).
+- **Real Resource Packs, Shader Packs, Legacy Texture Packs, Worlds & World-Specific Data Packs:**
+  - Resource/Data/Texture pack ZIP & folder parsing (`pack.mcmeta` `pack_format`, `supported_formats`, raw JSON text components + `§` code stripping, `pack.png` extraction/caching), explicitly distinguishing installation from in-game activation.
+  - Shader pack discovery (`shaderpacks/`) with honest Iris/Oculus requirement notice.
+  - Real `saves/` world management (`level.dat` NBT `LevelName`/`Version.Name`/`DataVersion`/`GameType`/`hardcore`/`LastPlayed`/read-only `DataPacks`, `icon.png`, real folder size, import folder/ZIP, atomic export ZIP, duplicate, folder-only rename preserving NBT, cross-profile copy with MC version warning, confirmed delete).
+  - Real world-specific `<world>/datapacks/` management with world selector in both Browse and Profile Editor, never silently rewriting `level.dat`.
+- **GUI Synchronization & Automated/Live Verification:**
+  - Updated **Home** (`HomePlayPage`), **Browse** (`ContentBrowserPage`, adding honest `Preview Catalog` notice on the left pane), **Profile Editor** (`InstanceVersionEditorDialog`), and `IconFactory` to display real extracted icons and live counts across Dark and Light themes.
+  - Expanded automated tests from 32 to **44 suites** (including security/zip-bomb/traversal tests and 180-file benchmark) + live Arch Linux / KohikoDE verification (`--verify-content`) confirming real Fabric `1.21.1` launches with Lithium enabled → disabled → restart persisted → re-enabled.
+
 ## [0.2.3] — 2026-12-01 — Milestone 2.3: Fabric, Forge & NeoForge Support
 
 ### Added
-- **Unified Mod Loader Metadata & Overlay Merging (`src/core/LoaderMetadataService.*`, `src/core/MinecraftMetadata.*`):**
-  - **Fabric (Milestone 2.3A):** Official Fabric Meta API (`meta.fabricmc.net` + `maven.fabricmc.net`), persistent offline cache (`shared/loaders/fabric/`), Prism-informed Maven `group:artifact[:classifier]` library deduplication & conflict replacement (e.g. Fabric ASM `9.10.1` replacing Vanilla ASM `9.6`), `KnotClient` mainClass override, and JVM/game argument merging.
-  - **Forge (Milestone 2.3B):** Official Forge `promotions_slim.json` (authoritative Recommended/Latest tags) + `maven-metadata.xml`, SHA-1 verified `-installer.jar` acquisition, `install_profile.json` + `version.json` extraction & offline caching, and explicit honest rejection of legacy pre-`spec 1` (`<= 1.12.2`) Forge formats.
-  - **NeoForge (Milestone 2.3C):** Official NeoForge `maven-metadata.xml` (`maven.neoforged.net`) with distinct MC-to-NeoForge compatibility prefix mapping (`1.21.1` → `21.1.`, `1.21` → `21.0.`, `26.3` → `26.3.0.`), SHA-1 verified `-installer.jar` acquisition, and isolated `shared/loaders/neoforge/` storage.
-- **Shared Modern Installer Processor Engine (`src/core/ForgeInstallerProcessor.*`):** Async structured-`QProcess` client processor runner shared by Forge and NeoForge (zero shell strings), JAR manifest `Main-Class` extraction (handling continuation lines), safe `{VAR}` / `[maven]` / `/data/*` token resolution with path-traversal protection, SHA-1 / ZIP integrity validation of generated artifacts (`PATCHED`, `MC_SLIM`, `MC_EXTRA`, `MC_SRG`), and automatic skip of redundant processor runs when valid cached outputs exist.
-- **Loader-Aware Java Constraints (`src/core/MinecraftVersionService.cpp`, `src/core/MinecraftMetadata.cpp`):** Enforces strict Java 17 for Forge on Minecraft `1.18–1.20.4` (verified installing managed Temurin Java `17.0.21.1` for Forge `1.20.1` rather than picking system Java 21+) and strict Java 21 for Forge/NeoForge on `1.20.5–1.21.x`.
-- **Profile Creation, Editing & Manual Mod Controls (`src/dialogs/CreateInstanceDialog.*`, `src/dialogs/InstanceVersionEditorDialog.*`, `src/mainwindow/MainWindow.cpp`):** Real compatible loader version selection across Fabric/Forge/NeoForge (with Loading, Unsupported, Offline Cached, Recommended/Latest/Stable/Beta, `[Cached]`, and Refresh states), confirmation + install-state reset when changing profile MC/loader versions (preserving all mutable files), real `+ Local JAR` file copy into `<gameDir>/mods/`, `Refresh` disk rescan, and distinct bottom-bar loader installation phases.
-- **Automated Tests & Full Live Verification Matrix:** Expanded from 23 to **32 automated suites** + live end-to-end verification on Arch Linux / KohikoDE for **Fabric `1.21.1` (`0.20.1` + `Lithium`)**, **Forge `1.20.1` (`47.4.28` + Managed Java 17 + `FerriteCore`)**, **NeoForge `1.21.1` (`21.1.268` + `FerriteCore`)**, and **Vanilla `1.21.4` Regression** (Main Menu, manual mods, warm + offline relaunch, shared cache reuse, and targeted non-destructive repair).
+- Unified Fabric, Forge (`spec >= 1`), and NeoForge (`spec >= 1`) metadata, shared modern client installer processor engine (`ForgeInstallerProcessor`), Prism-informed component overlay merging, loader-aware Java constraints (strict Java 17 for Forge `1.20.1`, Java 21 for Forge/NeoForge `1.21.1`), manual mod JAR support, 32 automated test suites, and live end-to-end verification across all 4 targets.
 
 ## [0.2.2] — 2026-12-01 — Milestone 2.2: Real Vanilla Minecraft Installation & Launching
 

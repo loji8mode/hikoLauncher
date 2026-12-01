@@ -306,6 +306,10 @@ HomePlayPage::HomePlayPage(AppState* state, QWidget* parent)
 
     connect(m_state, &AppState::targetsChanged, this, &HomePlayPage::rebuildLibrary);
     connect(m_state, &AppState::selectionChanged, this, &HomePlayPage::refreshPreview);
+    connect(m_state, &AppState::installedContentChanged, this, [this](const QString&) {
+        rebuildLibrary();
+        refreshPreview();
+    });
 
     rebuildLibrary();
     refreshPreview();
@@ -435,14 +439,24 @@ void HomePlayPage::refreshPreview() {
                                   ? loaderName(t->loader)
                                   : QString("%1 %2").arg(loaderName(t->loader), t->loaderVersion);
     m_loaderValLbl->setText(loaderStr);
-    m_modsValLbl->setText(t->mods.isEmpty() ? "0 mods" : QString("%1 mod%2").arg(t->mods.size()).arg(t->mods.size() == 1 ? "" : "s"));
+    int enabledMods = 0;
+    for (const auto& m : t->mods) if (m.enabled) ++enabledMods;
+    if (t->mods.isEmpty()) {
+        m_modsValLbl->setText("0 mods");
+    } else if (enabledMods == t->mods.size()) {
+        m_modsValLbl->setText(QString("%1 mod%2").arg(t->mods.size()).arg(t->mods.size() == 1 ? "" : "s"));
+    } else {
+        m_modsValLbl->setText(QString("%1/%2 enabled").arg(enabledMods).arg(t->mods.size()));
+    }
     m_installValLbl->setText(profileInstallStateName(t->installState));
 
     QStringList subParts;
     if (!t->sourceMetadata.isEmpty()) subParts << t->sourceMetadata;
     subParts << (t->lastPlayed.isEmpty() ? "Never played" : ("Last played: " + t->lastPlayed));
     if (!t->createdAt.isEmpty()) subParts << ("Created: " + t->createdAt.left(10));
-    if (!t->worlds.isEmpty()) subParts << QString("%1 save%2").arg(t->worlds.size()).arg(t->worlds.size() == 1 ? "" : "s");
+    if (!t->worlds.isEmpty()) subParts << QString("%1 world%2").arg(t->worlds.size()).arg(t->worlds.size() == 1 ? "" : "s");
+    if (!t->resourcePacks.isEmpty()) subParts << QString("%1 resource pack%2").arg(t->resourcePacks.size()).arg(t->resourcePacks.size() == 1 ? "" : "s");
+    if (!t->shaderPacks.isEmpty()) subParts << QString("%1 shader%2").arg(t->shaderPacks.size()).arg(t->shaderPacks.size() == 1 ? "" : "s");
     m_subMetaLbl->setText(subParts.join("  •  "));
 
     m_profileList->blockSignals(true);

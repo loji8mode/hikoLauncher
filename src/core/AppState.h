@@ -4,6 +4,7 @@
 #include "BackendBoundary.h"
 #include "DataPaths.h"
 #include "Database.h"
+#include "InstalledContentService.h"
 #include "JavaInstallerService.h"
 #include "JavaRuntimeService.h"
 #include "LaunchConfig.h"
@@ -65,6 +66,9 @@ public:
 
     MinecraftLauncherService& launcherService() { return m_launcherService; }
     const MinecraftLauncherService& launcherService() const { return m_launcherService; }
+
+    InstalledContentService& installedContentService() { return m_contentService; }
+    const InstalledContentService& installedContentService() const { return m_contentService; }
 
     // System & Real Java Runtimes (Milestone 2.1)
     const SystemProbeInfo& systemInfo() const { return m_systemInfo; }
@@ -210,6 +214,7 @@ signals:
     void targetsChanged();
     void selectionChanged(const QString& targetId);
     void browseTargetChanged(const QString& profileId);
+    void installedContentChanged(const QString& profileId);
     void launchStateChanged();
     void providersChanged();
     void templatesChanged();
@@ -236,6 +241,7 @@ private:
     JavaRuntimeService m_javaService;
     JavaInstallerService m_javaInstaller;
     MinecraftLauncherService m_launcherService;
+    InstalledContentService m_contentService;
 
     SystemProbeInfo m_systemInfo;
     GlobalSettings m_settings;

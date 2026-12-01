@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(hikoLauncher VERSION 0.2.3 LANGUAGES CXX)
+project(hikoLauncher VERSION 0.2.4 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -10,6 +10,9 @@ set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Svg Sql Network)
+find_package(ZLIB REQUIRED)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(MINIZIP REQUIRED IMPORTED_TARGET minizip)
 
 set(HIKO_CORE_SOURCES
     src/core/Models.h
@@ -34,6 +37,12 @@ set(HIKO_CORE_SOURCES
     src/core/DownloadManager.cpp
     src/core/ArchiveExtractor.h
     src/core/ArchiveExtractor.cpp
+    src/core/ContentArchiveReader.h
+    src/core/ContentArchiveReader.cpp
+    src/core/ContentMetadataParser.h
+    src/core/ContentMetadataParser.cpp
+    src/core/InstalledContentService.h
+    src/core/InstalledContentService.cpp
     src/core/MinecraftLaunchBuilder.h
     src/core/MinecraftLaunchBuilder.cpp
     src/core/MinecraftLauncherService.h
@@ -82,6 +91,8 @@ set(HIKO_GUI_SOURCES
     src/dialogs/DependencyDialog.cpp
     src/dialogs/ContentDetailDialog.h
     src/dialogs/ContentDetailDialog.cpp
+    src/dialogs/CopyContentDialog.h
+    src/dialogs/CopyContentDialog.cpp
     src/dialogs/TemplateEditorDialog.h
     src/dialogs/TemplateEditorDialog.cpp
     src/dialogs/ServerModAnalysisDialog.h
@@ -106,7 +117,7 @@ set(HIKO_GUI_SOURCES
 )
 
 add_library(hiko_core STATIC ${HIKO_CORE_SOURCES})
-target_link_libraries(hiko_core PUBLIC Qt6::Core Qt6::Sql Qt6::Network)
+target_link_libraries(hiko_core PUBLIC Qt6::Core Qt6::Sql Qt6::Network ZLIB::ZLIB PkgConfig::MINIZIP)
 target_include_directories(hiko_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_options(hiko_core PRIVATE -Wall -Wextra)
 

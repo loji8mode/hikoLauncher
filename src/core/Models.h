@@ -809,4 +809,215 @@ struct GlobalSettings {
     bool developerOverlay = false;
 };
 
+// ================= Milestone 2.4: Real Installed Content Models =================
+
+enum class LocalContentType {
+    Mod = 0,
+    ResourcePack = 1,
+    ShaderPack = 2,
+    DataPack = 3,
+    World = 4,
+    TexturePack = 5
+};
+
+inline QString localContentTypeName(LocalContentType t) {
+    switch (t) {
+        case LocalContentType::Mod: return "Mods";
+        case LocalContentType::ResourcePack: return "Resource Packs";
+        case LocalContentType::ShaderPack: return "Shader Packs";
+        case LocalContentType::DataPack: return "Data Packs";
+        case LocalContentType::World: return "Worlds";
+        case LocalContentType::TexturePack: return "Texture Packs";
+    }
+    return "Mods";
+}
+
+inline QString localContentSubdir(LocalContentType t) {
+    switch (t) {
+        case LocalContentType::Mod: return "mods";
+        case LocalContentType::ResourcePack: return "resourcepacks";
+        case LocalContentType::ShaderPack: return "shaderpacks";
+        case LocalContentType::DataPack: return "datapacks";
+        case LocalContentType::World: return "saves";
+        case LocalContentType::TexturePack: return "texturepacks";
+    }
+    return "mods";
+}
+
+enum class LocalCompatStatus {
+    Compatible = 0,
+    Incompatible = 1,
+    MissingDependency = 2,
+    DisabledDependency = 3,
+    DuplicateModId = 4,
+    UnknownCompatibility = 5
+};
+
+inline QString localCompatStatusName(LocalCompatStatus s) {
+    switch (s) {
+        case LocalCompatStatus::Compatible: return "Compatible";
+        case LocalCompatStatus::Incompatible: return "Incompatible";
+        case LocalCompatStatus::MissingDependency: return "Missing Dependency";
+        case LocalCompatStatus::DisabledDependency: return "Disabled Dependency";
+        case LocalCompatStatus::DuplicateModId: return "Duplicate Mod ID";
+        case LocalCompatStatus::UnknownCompatibility: return "Unknown Compatibility";
+    }
+    return "Unknown Compatibility";
+}
+
+struct DeclaredDependency {
+    QString modId;
+    QString versionRange;
+    bool required = true;
+    ModSide side = ModSide::Both;
+    bool isPlatformConstraint = false; // minecraft, fabricloader, forge, neoforge, java
+};
+
+struct InstalledContentItem {
+    QString id;                   // Stable key within profile: relativePath
+    QString profileId;
+    LocalContentType type = LocalContentType::Mod;
+    QString worldFolder;          // Non-empty for LocalContentType::DataPack
+
+    QString fileName;
+    QString relativePath;         // Relative to profile gameDir (e.g. "mods/lithium.jar")
+    QString absolutePath;
+    bool isDirectory = false;
+    bool enabled = true;
+    bool supportsEnableToggle = false;
+
+    qint64 fileSizeBytes = 0;
+    qint64 mtimeMs = 0;
+    QString sizeText;
+    QString lastModifiedText;
+
+    // Parsed local metadata (never executes mod code)
+    QString modId;
+    QStringList additionalModIds; // Multi-mod JARs & bundled Jar-in-Jar IDs
+    QString displayName;
+    QString version;
+    QStringList authors;
+    QString description;
+    QString homepageUrl;
+    QString license;
+    QString detectedLoader;       // "Fabric", "Forge", "NeoForge", "Legacy Forge", "Library", ""
+    bool isLibraryOnly = false;
+    bool hasMetadata = false;
+    QString metadataSource;       // "fabric.mod.json", "META-INF/neoforge.mods.toml", "pack.mcmeta", etc.
+    ModSide side = ModSide::Unknown;
+    QString declaredMcVersionRange;
+    QString declaredLoaderRange;
+    QVector<DeclaredDependency> dependencies;
+
+    // Resource / Data pack format metadata
+    int packFormat = -1;
+    int supportedFormatMin = -1;
+    int supportedFormatMax = -1;
+    QString packFormatSummary;
+
+    // Cached icon & fallback color
+    QString iconEntryPath;
+    QString iconCachePath;
+    QString iconColor;
+
+    // Conservative local compatibility analysis
+    LocalCompatStatus compatStatus = LocalCompatStatus::UnknownCompatibility;
+    QString compatSummary;
+    QStringList compatDetails;
+    QStringList missingDepIds;
+    QStringList disabledDepIds;
+    QString duplicateConflictFile;
+
+    // Future online provider readiness (empty for local files; never fabricated)
+    QString sourceLabel = "Local file";
+    QString providerId;
+    QString projectId;
+    QString versionId;
+    QString sourceUrl;
+    QString sha1;
+    QString sha512;
+};
+
+struct InstalledWorldItem {
+    QString id;                   // Stable key: "saves/<folderName>"
+    QString profileId;
+    QString folderName;
+    QString relativePath;
+    QString absolutePath;
+    bool hasValidLevelDat = false;
+
+    QString displayName;          // LevelName from level.dat (fallback folderName)
+    QString mcVersionName;        // Version.Name from level.dat
+    int dataVersion = 0;
+    QString gameMode;             // Survival, Creative, Adventure, Spectator, Hardcore, Unknown
+    bool hardcore = false;
+    QString seedText;
+    qint64 lastPlayedMs = 0;
+    QString lastPlayedText;
+    qint64 sizeBytes = 0;
+    QString sizeText;
+    QString iconPath;             // <world>/icon.png if present
+
+    // Read-only datapack lists inspected from level.dat (never silently rewritten)
+    QStringList nbtEnabledDataPacks;
+    QStringList nbtDisabledDataPacks;
+    QVector<InstalledContentItem> dataPacks;
+
+    QString compatibilityNote;
+    bool versionMismatchWarning = false;
+};
+
+struct ProfileContentSnapshot {
+    QString profileId;
+    qint64 scannedAtMs = 0;
+    qint64 scanDurationMs = 0;
+    bool loaded = false;
+
+    QVector<InstalledContentItem> mods;
+    QVector<InstalledContentItem> resourcePacks;
+    QVector<InstalledContentItem> shaderPacks;
+    QVector<InstalledContentItem> texturePacks;
+    QVector<InstalledWorldItem> worlds;
+
+    int enabledModCount() const {
+        int n = 0;
+        for (const auto& m : mods) if (m.enabled) ++n;
+        return n;
+    }
+    int disabledModCount() const {
+        int n = 0;
+        for (const auto& m : mods) if (!m.enabled) ++n;
+        return n;
+    }
+    int totalDataPackCount() const {
+        int n = 0;
+        for (const auto& w : worlds) n += w.dataPacks.size();
+        return n;
+    }
+    const InstalledWorldItem* findWorld(const QString& folderName) const {
+        for (const auto& w : worlds) if (w.folderName == folderName) return &w;
+        return nullptr;
+    }
+};
+
+struct ContentCopyPreview {
+    QString sourceProfileId;
+    QString targetProfileId;
+    LocalContentType type = LocalContentType::Mod;
+    QStringList itemRelativePaths;
+    QStringList conflictingFileNames;
+    QStringList compatibilityWarnings;
+    bool targetProfileRunning = false;
+};
+
+struct ContentCopyResult {
+    bool ok = false;
+    int copiedCount = 0;
+    int skippedCount = 0;
+    int replacedCount = 0;
+    QStringList copiedNames;
+    QStringList skippedNames;
+    QString errorMessage;
+};
+
 } // namespace hiko

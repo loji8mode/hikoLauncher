@@ -5,7 +5,7 @@ Use this document to resume development cleanly in any new conversation without 
 ## 1. Project Location & Artifacts
 
 - **Permanent Project Directory:** `/home/nelyvant/hikoLauncher`
-- **Git Branch & Checkpoints:** `main` — tags:
+- **Git Branch & Checkpoints:** `main` (local only; never pushed remotely) — tags:
   - `milestone-1-gui` (`aabbf2a`)
   - `milestone-1.1-gui` (`1238d87`)
   - `milestone-2.0-profiles` (`b152a21`)
@@ -13,31 +13,30 @@ Use this document to resume development cleanly in any new conversation without 
   - `milestone-2.2-vanilla-launch` (`0dce5db`)
   - `milestone-2.3a-fabric` (`ee64cd9`)
   - `milestone-2.3b-forge` (`5a3351c`)
-  - `milestone-2.3-modloaders` (latest, `v0.2.3`)
+  - `milestone-2.3-modloaders` (`933b695`, `v0.2.3`)
+  - `milestone-2.4-local-content` (latest, `v0.2.4`)
 - **Executable Path:** `/home/nelyvant/hikoLauncher/build/hikoLauncher`
-- **Isolated Dev Data Directory:** `~/.local/share/hikoLauncher-dev/` (`database/hiko.sqlite` schema v2; `shared/{versions,libraries,assets,log_configs,java,loaders/{fabric,forge,neoforge}}/`; `profiles/<uuid>/{game,natives,logs}/`; overridable with `--data-dir <path>` which also isolates `settings.ini`)
+- **Isolated Dev Data Directory:** `~/.local/share/hikoLauncher-dev/` (`database/hiko.sqlite` **schema v3**; `shared/{versions,libraries,assets,log_configs,java,loaders/{fabric,forge,neoforge}}/`; `profiles/<uuid>/{game,natives,logs}/`; `cache/content_icons/`; overridable with `--data-dir <path>` which also isolates `settings.ini`)
 - **Source Archives (`/home/nelyvant/hikoLauncher/archives/`):**
   - `hikoLauncher-milestone1-gui-src.tar.gz`
   - `hikoLauncher-milestone1.1-gui-src.tar.gz`
   - `hikoLauncher-milestone2.0-src.tar.gz`
   - `hikoLauncher-milestone2.1-src.tar.gz`
   - `hikoLauncher-milestone2.2-src.tar.gz`
-  - `hikoLauncher-milestone2.3a-src.tar.gz` (Fabric checkpoint)
-  - `hikoLauncher-milestone2.3b-src.tar.gz` (Forge checkpoint)
-  - `hikoLauncher-milestone2.3-src.tar.gz` (Final Milestone 2.3 `v0.2.3`)
-- **Milestone 2.3 Verification Screenshots:**
-  - `/home/nelyvant/hikoLauncher/archives/screenshots-m2.3a/` (Fabric `1.21.1` + `0.20.1` + Lithium)
-  - `/home/nelyvant/hikoLauncher/archives/screenshots-m2.3b/` (Forge `1.20.1` + `47.4.28` + Managed Java 17 + FerriteCore)
-  - `/home/nelyvant/hikoLauncher/archives/screenshots-m2.3c/` (NeoForge `1.21.1` + `21.1.268` + FerriteCore)
+  - `hikoLauncher-milestone2.3a-src.tar.gz`
+  - `hikoLauncher-milestone2.3b-src.tar.gz`
+  - `hikoLauncher-milestone2.3-src.tar.gz`
+  - `hikoLauncher-milestone2.4-src.tar.gz` (Final Milestone 2.4 `v0.2.4`)
+- **Milestone 2.4 Verification Screenshots:**
+  - `/home/nelyvant/hikoLauncher/archives/screenshots-m2.4/` (7 visually inspected Dark & Light theme screenshots: Home real counts, Browse Installed Mods Dark & Light, Profile Editor Mods, Resource Packs, World-Specific Data Packs, Worlds)
 
-## 2. Exact Current State (`v0.2.3`)
+## 2. Exact Current State (`v0.2.4`)
 
-- **Milestone 2.3 (Fabric, Forge & NeoForge Support, `v0.2.3`) is complete, compiled with zero warnings, verified with 32 automated test suites, live end-to-end verified on Arch Linux / KohikoDE across Fabric `1.21.1`, Forge `1.20.1`, NeoForge `1.21.1`, and Vanilla `1.21.4` regression, and visually inspected.**
-- Official cached/offline metadata services for Fabric Meta, Forge promotions+Maven, and NeoForge Maven (`LoaderMetadataService`).
-- Shared modern `spec >= 1` Forge & NeoForge client installer processor runner (`ForgeInstallerProcessor`) with structured `QProcess` execution (zero shell strings), SHA-1/ZIP output validation, and zero redundant processor runs on warm/offline launches.
-- Prism-informed component overlay merging (`MinecraftMetadata::mergeLoaderOverlay`) with Maven `group:artifact[:classifier]` library conflict replacement and loader-aware Java compatibility enforcement (strict Java 17 for Forge `1.20.1`, strict Java 21 for Forge/NeoForge `1.21.1`).
-- Manual mod JAR support (`+ Local JAR`, `Refresh`, `Open Mods Folder` via KohikoDE-safe `DirectoryOpener`, non-destructive Verify / Repair).
-- Microsoft OAuth, live Modrinth/CurseForge browsing & automatic downloads, dependency resolution, modpack installation, local dedicated server `QProcess` hosting, backup archiving, and self-updating remain intentionally deferred until Milestone 2.3 is reviewed and approved.
+- **Milestone 2.4 (Real Installed Content Management, `v0.2.4`) is complete, compiled with zero warnings, verified with 44 automated test suites + 180-archive benchmark (`16 ms` cold / `14 ms` warm, `54.1 MB` peak RSS), live end-to-end verified on Arch Linux / KohikoDE, and visually inspected.**
+- Unified widget-free `InstalledContentService`, `ContentMetadataParser`, and `ContentArchiveReader` (`zlib` + `minizip`) manage real local Mods, Resource Packs, Shader Packs, Legacy Texture Packs, Worlds (`saves/` + bounded GZip NBT `level.dat`), and World-Specific Data Packs (`<world>/datapacks/`) shared across **Browse**, **Profile Editor**, and **Home**.
+- SQLite schema v3 `content_metadata_cache` stores parsed metadata, cached icons, SHA-1/SHA-512 fingerprints, and provider-ready fields (`provider_id`, `project_id`, `version_id`, `source_url`) prepared directly for Milestone 3.0 online providers.
+- Live-verified real Fabric `1.21.1` launch cycle with official `Lithium 0.15.4+mc1.21.1` enabled → loaded → disabled (`.jar.disabled`) → not loaded → persisted across restart → re-enabled → loaded again, plus external PCManFM drop detection, Forge `FerriteCore 6.0.1` `${file.jarVersion}` parsing, NeoForge `FerriteCore 7.0.3` parsing, cross-loader incompatibility detection, non-destructive repair, and KohikoDE PCManFM folder opening.
+- Online Modrinth/CurseForge browsing & downloads, online updates, dependency resolution, modpack installation, Microsoft OAuth, real local dedicated server `QProcess` hosting, and backup archiving remain intentionally deferred until Milestone 2.4 is reviewed and approved.
 
 ## 3. Quick Build, Test & Run Commands
 
@@ -45,15 +44,16 @@ Use this document to resume development cleanly in any new conversation without 
 cd /home/nelyvant/hikoLauncher
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build -j4
-ctest --test-dir /home/nelyvant/hikoLauncher/build --output-on-failure
+ctest --test-dir /home/nelyvant/hikoLauncher/build --output-on-failure -V
 /home/nelyvant/hikoLauncher/build/hikoLauncher
 ```
 
 Optional verification flags:
 - `--data-dir <path>` — Completely isolated SQLite DB, shared cache, profiles, media, and `settings.ini`.
-- `--verify-vanilla <dir>` / `--verify-fabric <dir>` / `--verify-forge <dir>` / `--verify-neoforge <dir>` — Real end-to-end game launch & screenshot verification suites.
+- `--verify-content <dir>` — Real Milestone 2.4 live installed-content & mod enable/disable launch verification.
+- `--verify-vanilla <dir>` / `--verify-fabric <dir>` / `--verify-forge <dir>` / `--verify-neoforge <dir>` — Real end-to-end game launch verification suites.
 
-## 4. Recommended Next Milestones (After User Approves Milestone 2.3)
+## 4. Recommended Next Milestones (After User Approves Milestone 2.4)
 
-1. **Milestone 2.4 — Real Content Providers (Modrinth / CurseForge) & Deterministic Mod Dependency Resolution** (or Microsoft OAuth per user priority).
-2. **Milestone 2.5+ — Modpack Import/Install, Preset Application & Real Local Dedicated Server `QProcess` Hosting.**
+1. **Milestone 3.0 — Real Online Content Providers (Modrinth & CurseForge), Deterministic Dependency Resolution & Safe Updates** (plugging directly into `InstalledContentService` + SQLite v3 `content_metadata_cache` SHA-1/SHA-512 hashes and provider fields).
+2. **Milestone 3.1+ — Modpack Import/Install, Real Microsoft OAuth, and Local Dedicated Server `QProcess` Hosting.**

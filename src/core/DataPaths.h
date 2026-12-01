@@ -44,6 +44,7 @@ public:
     QString iconsDir() const;
     QString coversDir() const;
     QString cacheDir() const;
+    QString contentIconsCacheDir() const;
     QString manifestCacheFilePath() const;
     QString logsDir() const;
     QString serversDir() const;
@@ -58,6 +59,7 @@ public:
     static bool isValidProfileId(const QString& profileId);
     static bool isValidVersionId(const QString& versionId);
     static bool isValidLoaderVersion(const QString& loaderVersion);
+    static bool isSafeSingleFileName(const QString& fileName);
     static bool isSafeRelativePath(const QString& relPath);
     static bool isPathStrictlyInside(const QString& parentDir, const QString& candidatePath);
     static bool safeRemoveDirectoryInside(const QString& expectedParentDir,

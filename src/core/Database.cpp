@@ -195,6 +195,34 @@ bool Database::runMigrations(QString* errorOut) {
         currentVer = 2;
     }
 
+    if (currentVer < 3) {
+        if (!db.transaction()) {
+            m_lastError = "Failed to start schema v3 migration transaction: " + db.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            return false;
+        }
+        if (!applyMigrationV3(db, errorOut)) {
+            db.rollback();
+            return false;
+        }
+        QSqlQuery mark(db);
+        mark.prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)");
+        mark.addBindValue(3);
+        mark.addBindValue(QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+        if (!mark.exec()) {
+            m_lastError = "Failed to record schema v3 migration: " + mark.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            db.rollback();
+            return false;
+        }
+        if (!db.commit()) {
+            m_lastError = "Failed to commit schema v3 migration: " + db.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            return false;
+        }
+        currentVer = 3;
+    }
+
     m_schemaVersion = currentVer;
     return true;
 }
@@ -361,6 +389,44 @@ bool Database::applyMigrationV2(QSqlDatabase& db, QString* errorOut) {
         return false;
     }
 
+    return true;
+}
+
+bool Database::applyMigrationV3(QSqlDatabase& db, QString* errorOut) {
+    // Additive migration v2 -> v3: persistent installed-content metadata & fingerprint cache
+    // prepared for future online providers (Modrinth, CurseForge, etc.). Filesystem remains authoritative.
+    const QStringList ddl = {
+        R"(
+        CREATE TABLE IF NOT EXISTS content_metadata_cache (
+            profile_id TEXT NOT NULL,
+            content_type INTEGER NOT NULL,
+            relative_path TEXT NOT NULL,
+            file_size INTEGER NOT NULL DEFAULT 0,
+            mtime_ms INTEGER NOT NULL DEFAULT 0,
+            sha1 TEXT NOT NULL DEFAULT '',
+            sha512 TEXT NOT NULL DEFAULT '',
+            metadata_json TEXT NOT NULL DEFAULT '{}',
+            icon_cache_path TEXT NOT NULL DEFAULT '',
+            provider_id TEXT NOT NULL DEFAULT '',
+            project_id TEXT NOT NULL DEFAULT '',
+            version_id TEXT NOT NULL DEFAULT '',
+            source_url TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (profile_id, content_type, relative_path)
+        )
+        )",
+        "CREATE INDEX IF NOT EXISTS idx_content_cache_profile ON content_metadata_cache(profile_id, content_type)",
+        "CREATE INDEX IF NOT EXISTS idx_content_cache_sha1 ON content_metadata_cache(sha1)"
+    };
+
+    QSqlQuery q(db);
+    for (const QString& sql : ddl) {
+        if (!q.exec(sql)) {
+            m_lastError = "Schema migration v3 failed: " + q.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            return false;
+        }
+    }
     return true;
 }
 

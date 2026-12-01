@@ -1,5 +1,6 @@
 #include "InstanceVersionEditorDialog.h"
 #include "../core/DirectoryOpener.h"
+#include "CopyContentDialog.h"
 #include "CreateServerWizard.h"
 #include "JavaInstallDialog.h"
 #include "SystemDialogs.h"
@@ -8,13 +9,17 @@
 #include "../widgets/ProfileMediaManager.h"
 
 #include <QDir>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
+#include <QMenu>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QPushButton>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -22,15 +27,16 @@
 
 namespace hiko {
 
-static QString compatStateText(CompatState c) {
-    switch (c) {
-        case CompatState::Compatible: return "Compatible";
-        case CompatState::UpdateAvailable: return "Update Available";
-        case CompatState::MissingDependency: return "Missing Dependency";
-        case CompatState::PotentialIncompatibility: return "Potential Incompatibility";
-        case CompatState::UnknownCompatibility: return "Unknown Compatibility";
+static QColor compatStatusColor(LocalCompatStatus s) {
+    switch (s) {
+        case LocalCompatStatus::Compatible: return QColor("#72D6A0");
+        case LocalCompatStatus::Incompatible:
+        case LocalCompatStatus::DuplicateModId: return QColor("#E57373");
+        case LocalCompatStatus::MissingDependency:
+        case LocalCompatStatus::DisabledDependency: return QColor("#E6B86A");
+        case LocalCompatStatus::UnknownCompatibility: return QColor("#9FA8B3");
     }
-    return "Unknown";
+    return QColor("#9FA8B3");
 }
 
 InstanceVersionEditorDialog::InstanceVersionEditorDialog(AppState* state,
@@ -39,11 +45,11 @@ InstanceVersionEditorDialog::InstanceVersionEditorDialog(AppState* state,
                                                          QWidget* parent)
     : QDialog(parent), m_state(state), m_targetId(targetId) {
     if (auto* t = m_state->findTarget(targetId)) {
-        m_state->profileRepository().refreshDiskContent(targetId);
+        m_working = *t;
+        m_state->installedContentService().watchProfile(targetId);
+        m_state->installedContentService().refreshProfileSync(targetId, false);
         if (auto* fresh = m_state->findTarget(targetId)) {
             m_working = *fresh;
-        } else {
-            m_working = *t;
         }
     }
     m_origMcVersion = m_working.mcVersion;
@@ -51,7 +57,7 @@ InstanceVersionEditorDialog::InstanceVersionEditorDialog(AppState* state,
     m_origLoaderVersion = m_working.loaderVersion;
 
     setWindowTitle(QString("%1 — Profile Editor").arg(m_working.name));
-    resize(1040, 680);
+    resize(1080, 690);
 
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(14, 14, 14, 14);
@@ -121,16 +127,22 @@ InstanceVersionEditorDialog::InstanceVersionEditorDialog(AppState* state,
     m_stack = new QStackedWidget(this);
     m_stack->addWidget(buildOverviewPage());
     m_stack->addWidget(buildModsPage());
-    m_stack->addWidget(buildPacksPage("Resource Packs", "Installed resource packs for this profile.", &m_working.resourcePacks, &m_rpTable));
-    m_stack->addWidget(buildPacksPage("Shader Packs", "Shader packs used by Iris or OptiFine.", &m_working.shaderPacks, &m_spTable));
-    m_stack->addWidget(buildPacksPage("Data Packs", "World data packs managed for this profile.", &m_working.dataPacks, &m_dpTable));
+    m_stack->addWidget(buildPacksPage(
+        LocalContentType::ResourcePack, "Resource Packs",
+        "Installed resource packs in resourcepacks/. Installing here does not automatically activate or reorder packs inside Minecraft."));
+    m_stack->addWidget(buildPacksPage(
+        LocalContentType::ShaderPack, "Shader Packs",
+        "Installed shader packs in shaderpacks/. Shader rendering requires a shader mod (such as Iris or Oculus) and in-game selection."));
+    m_stack->addWidget(buildDataPacksPage());
     m_stack->addWidget(buildWorldsPage());
     m_stack->addWidget(buildMpServersPage());
     m_stack->addWidget(buildJavaMemoryPage());
     m_stack->addWidget(buildLaunchSettingsPage());
     m_stack->addWidget(buildBackupsPage());
     m_stack->addWidget(buildLogsPage());
-    m_stack->addWidget(buildPacksPage("Texture Packs (Legacy)", "Historical pre-1.6 texture packs where applicable.", &m_working.texturePacks, &m_tpTable));
+    m_stack->addWidget(buildPacksPage(
+        LocalContentType::TexturePack, "Texture Packs (Legacy)",
+        "Legacy pre-1.6 texture packs stored in texturepacks/ where applicable."));
 
     body->addWidget(m_sectionList);
     body->addWidget(m_stack, 1);
@@ -141,7 +153,7 @@ InstanceVersionEditorDialog::InstanceVersionEditorDialog(AppState* state,
 
     // Footer
     auto* footer = new QHBoxLayout();
-    auto* note = new QLabel("Unified profile editor shared across standard versions, custom profiles, and modpacks.", this);
+    auto* note = new QLabel("Unified profile editor backed by InstalledContentService — local file changes take effect immediately.", this);
     note->setObjectName("MutedText");
     auto* cancelBtn = new QPushButton("Close", this);
     auto* saveBtn = new QPushButton("Save Changes", this);
@@ -157,6 +169,216 @@ InstanceVersionEditorDialog::InstanceVersionEditorDialog(AppState* state,
         if (!commitTargetChanges()) return;
         accept();
     });
+
+    connect(m_state, &AppState::installedContentChanged, this, [this](const QString& pid) {
+        if (pid == m_targetId) refreshAllContentViews();
+    });
+
+    refreshAllContentViews();
+}
+
+InstanceVersionEditorDialog::~InstanceVersionEditorDialog() {
+    if (m_state && !m_targetId.isEmpty() &&
+        m_targetId != m_state->selectedTargetId() &&
+        m_targetId != m_state->browseTargetProfileId()) {
+        m_state->installedContentService().unwatchProfile(m_targetId);
+    }
+}
+
+bool InstanceVersionEditorDialog::eventFilter(QObject* watched, QEvent* event) {
+    auto matchTableType = [this](QObject* obj, LocalContentType* typeOut) -> bool {
+        if (obj == m_modsTable || (m_modsTable && obj == m_modsTable->viewport())) {
+            *typeOut = LocalContentType::Mod; return true;
+        }
+        if (obj == m_rpTable || (m_rpTable && obj == m_rpTable->viewport())) {
+            *typeOut = LocalContentType::ResourcePack; return true;
+        }
+        if (obj == m_spTable || (m_spTable && obj == m_spTable->viewport())) {
+            *typeOut = LocalContentType::ShaderPack; return true;
+        }
+        if (obj == m_dpTable || (m_dpTable && obj == m_dpTable->viewport())) {
+            *typeOut = LocalContentType::DataPack; return true;
+        }
+        if (obj == m_tpTable || (m_tpTable && obj == m_tpTable->viewport())) {
+            *typeOut = LocalContentType::TexturePack; return true;
+        }
+        if (obj == m_worldsTable || (m_worldsTable && obj == m_worldsTable->viewport())) {
+            *typeOut = LocalContentType::World; return true;
+        }
+        return false;
+    };
+
+    LocalContentType dropType = LocalContentType::Mod;
+    if (matchTableType(watched, &dropType)) {
+        if (event->type() == QEvent::DragEnter) {
+            auto* de = static_cast<QDragEnterEvent*>(event);
+            if (de->mimeData()->hasUrls()) {
+                de->acceptProposedAction();
+                return true;
+            }
+        } else if (event->type() == QEvent::Drop) {
+            auto* drop = static_cast<QDropEvent*>(event);
+            QStringList paths;
+            for (const QUrl& u : drop->mimeData()->urls()) {
+                if (u.isLocalFile()) paths << u.toLocalFile();
+            }
+            if (!paths.isEmpty()) {
+                importDroppedFiles(dropType, paths);
+                drop->acceptProposedAction();
+                return true;
+            }
+        }
+    }
+    return QDialog::eventFilter(watched, event);
+}
+
+void InstanceVersionEditorDialog::refreshAllContentViews() {
+    const auto snap = m_state->installedContentService().snapshot(m_targetId);
+    if (m_diskSummaryLbl) {
+        const int enabledMods = snap.enabledModCount();
+        const QString modStr = (snap.mods.size() == enabledMods)
+            ? QString("%1 mods").arg(snap.mods.size())
+            : QString("%1 mods (%2 enabled)").arg(snap.mods.size()).arg(enabledMods);
+        m_diskSummaryLbl->setText(
+            QString("%1  •  %2 resource packs  •  %3 shaders  •  %4 worlds (%5 data packs)")
+                .arg(modStr)
+                .arg(snap.resourcePacks.size())
+                .arg(snap.shaderPacks.size())
+                .arg(snap.worlds.size())
+                .arg(snap.totalDataPackCount()));
+    }
+    rebuildModsTable();
+    rebuildPackTable(LocalContentType::ResourcePack);
+    rebuildPackTable(LocalContentType::ShaderPack);
+    rebuildPackTable(LocalContentType::TexturePack);
+    rebuildWorldsTable();
+    rebuildDataPacksWorldSelector();
+    rebuildDataPacksTable();
+}
+
+void InstanceVersionEditorDialog::importDroppedFiles(LocalContentType type, const QStringList& paths) {
+    auto& svc = m_state->installedContentService();
+    if (type == LocalContentType::World) {
+        for (const QString& p : paths) {
+            QString created, err;
+            const QFileInfo fi(p);
+            const bool ok = fi.isDir()
+                ? svc.importWorldFromFolder(m_targetId, p, &created, &err)
+                : svc.importWorldFromZip(m_targetId, p, &created, &err);
+            if (!ok) QMessageBox::warning(this, "Import World Failed", err);
+        }
+        return;
+    }
+
+    QStringList conflicts;
+    QString err;
+    if (type == LocalContentType::DataPack) {
+        const QString wf = m_dpWorldCombo ? m_dpWorldCombo->currentData().toString() : QString();
+        if (wf.isEmpty()) {
+            QMessageBox::information(this, "Select a World", "Create or import a world first to add data packs.");
+            return;
+        }
+        svc.importDataPacks(m_targetId, wf, paths, false, &conflicts, &err);
+        if (!conflicts.isEmpty()) {
+            const auto ans = QMessageBox::question(
+                this, "Replace Existing Data Packs?",
+                QString("%1 data pack(s) already exist in '%2/datapacks/':\n%3\n\nReplace them?")
+                    .arg(conflicts.size()).arg(wf, conflicts.join(", ")));
+            if (ans == QMessageBox::Yes) {
+                svc.importDataPacks(m_targetId, wf, paths, true, nullptr, &err);
+            }
+        }
+        if (!err.isEmpty()) QMessageBox::warning(this, "Add Data Packs", err);
+        return;
+    }
+
+    svc.importFiles(m_targetId, type, paths, false, &conflicts, &err);
+    if (!conflicts.isEmpty()) {
+        const auto ans = QMessageBox::question(
+            this, "Replace Existing Files?",
+            QString("%1 file(s) already exist in this profile:\n%2\n\nReplace them?")
+                .arg(conflicts.size()).arg(conflicts.join(", ")));
+        if (ans == QMessageBox::Yes) {
+            svc.importFiles(m_targetId, type, paths, true, nullptr, &err);
+        }
+    }
+    if (!err.isEmpty()) QMessageBox::warning(this, "Import Local Content", err);
+}
+
+QStringList InstanceVersionEditorDialog::selectedRelativePaths(QTableWidget* table, int pathColumn) const {
+    QStringList rels;
+    if (!table || !table->selectionModel()) return rels;
+    const auto rows = table->selectionModel()->selectedRows();
+    for (const auto& idx : rows) {
+        if (auto* it = table->item(idx.row(), pathColumn)) {
+            const QString r = it->data(Qt::UserRole).toString();
+            if (!r.isEmpty()) rels << r;
+        }
+    }
+    return rels;
+}
+
+void InstanceVersionEditorDialog::showContentItemDetails(const InstalledContentItem& item) {
+    QString sha1 = item.sha1;
+    QString sha512 = item.sha512;
+    if (!item.isDirectory && sha1.isEmpty()) {
+        m_state->installedContentService().ensureItemHashes(m_targetId, item.type, item.relativePath, &sha1, &sha512);
+    }
+
+    QStringList lines;
+    lines << QString("Name: %1").arg(item.displayName);
+    lines << QString("File: %1").arg(item.fileName);
+    lines << QString("Path: %1").arg(item.absolutePath);
+    if (!item.modId.isEmpty()) lines << QString("Mod ID: %1").arg(item.modId);
+    if (!item.additionalModIds.isEmpty()) lines << QString("Additional Provided IDs: %1").arg(item.additionalModIds.join(", "));
+    if (!item.detectedLoader.isEmpty()) lines << QString("Detected Loader: %1").arg(item.detectedLoader);
+    if (!item.version.isEmpty()) lines << QString("Version / Format: %1").arg(item.version);
+    if (!item.authors.isEmpty()) lines << QString("Author(s): %1").arg(item.authors.join(", "));
+    if (item.type == LocalContentType::Mod) {
+        lines << QString("Enabled: %1").arg(item.enabled ? "Yes (.jar)" : "No (.jar.disabled)");
+        lines << QString("Side: %1").arg(modSideName(item.side));
+        if (!item.declaredMcVersionRange.isEmpty()) lines << QString("Declared Minecraft Range: %1").arg(item.declaredMcVersionRange);
+    }
+    lines << QString("Metadata Source: %1").arg(item.metadataSource);
+    lines << QString("Compatibility: %1").arg(item.compatSummary);
+    if (!item.compatDetails.isEmpty()) lines << "Notes: " + item.compatDetails.join(" ");
+    lines << QString("Size: %1  •  Modified: %2").arg(item.sizeText, item.lastModifiedText);
+    if (!sha1.isEmpty()) lines << QString("SHA-1: %1").arg(sha1);
+    if (!sha512.isEmpty()) lines << QString("SHA-512: %1...").arg(sha512.left(48));
+    if (!item.dependencies.isEmpty()) {
+        QStringList depLines;
+        for (const auto& d : item.dependencies) {
+            depLines << QString("  • %1 %2 (%3)")
+                            .arg(d.modId, d.versionRange.isEmpty() ? "*" : d.versionRange,
+                                 d.required ? "required" : "optional");
+        }
+        lines << "" << "Declared Dependencies:" << depLines.join("\n");
+    }
+    if (!item.description.isEmpty()) lines << "" << item.description;
+    QMessageBox::information(this, "Details — " + item.displayName, lines.join("\n"));
+}
+
+void InstanceVersionEditorDialog::showWorldDetails(const InstalledWorldItem& world) {
+    QStringList lines;
+    lines << QString("World Display Name (level.dat): %1").arg(world.displayName);
+    lines << QString("Save Folder Name: %1").arg(world.folderName);
+    lines << QString("Path: %1").arg(world.absolutePath);
+    lines << QString("Minecraft Version: %1 (DataVersion %2)")
+                 .arg(world.mcVersionName.isEmpty() ? "Unknown" : world.mcVersionName)
+                 .arg(world.dataVersion);
+    lines << QString("Game Mode: %1").arg(world.gameMode);
+    if (!world.seedText.isEmpty()) lines << QString("Seed: %1").arg(world.seedText);
+    lines << QString("Last Played: %1").arg(world.lastPlayedText);
+    lines << QString("Folder Size: %1").arg(world.sizeText);
+    lines << QString("Compatibility: %1").arg(world.compatibilityNote);
+    lines << QString("Data Packs in datapacks/: %1").arg(world.dataPacks.size());
+    if (!world.nbtEnabledDataPacks.isEmpty()) {
+        lines << QString("level.dat Enabled Packs (read-only): %1").arg(world.nbtEnabledDataPacks.join(", "));
+    }
+    if (!world.nbtDisabledDataPacks.isEmpty()) {
+        lines << QString("level.dat Disabled Packs (read-only): %1").arg(world.nbtDisabledDataPacks.join(", "));
+    }
+    QMessageBox::information(this, "World Details — " + world.displayName, lines.join("\n"));
 }
 
 QWidget* InstanceVersionEditorDialog::buildOverviewPage() {
@@ -234,10 +456,9 @@ QWidget* InstanceVersionEditorDialog::buildOverviewPage() {
     fl->addRow("", m_loaderStatusLbl);
     fl->addRow("Origin / Source:", new QLabel(m_working.sourceMetadata.isEmpty() ? profileOriginName(m_working.origin) : m_working.sourceMetadata, card));
     fl->addRow("Game Directory:", new QLabel(m_working.gameDir.isEmpty() ? m_working.installPath : m_working.gameDir, card));
-    fl->addRow("Local Disk Content:", new QLabel(
-        QString("%1 mods  •  %2 shaders  •  %3 resource packs  •  %4 worlds")
-            .arg(m_working.mods.size()).arg(m_working.shaderPacks.size())
-            .arg(m_working.resourcePacks.size()).arg(m_working.worlds.size()), card));
+    m_diskSummaryLbl = new QLabel(card);
+    m_diskSummaryLbl->setWordWrap(true);
+    fl->addRow("Local Disk Content:", m_diskSummaryLbl);
     topSplit->addWidget(card, 1);
 
     auto* covCard = new QFrame(page);
@@ -361,17 +582,28 @@ QWidget* InstanceVersionEditorDialog::buildModsPage() {
     auto* lay = new QVBoxLayout(page);
     lay->setSpacing(8);
 
-    // Search, Filter, Sort (§17)
+    // Search, Filter, Sort
     auto* top = new QHBoxLayout();
     m_modSearch = new QLineEdit(page);
-    m_modSearch->setPlaceholderText("Search installed mods...");
+    m_modSearch->setPlaceholderText("Search installed mods (or drag & drop .jar files into table)...");
     m_modSearch->setClearButtonEnabled(true);
 
     m_modFilter = new QComboBox(page);
-    m_modFilter->addItems({"All States", "Enabled", "Disabled", "Updates Available", "Warnings / Missing Deps", "Client Side", "Server Side", "Both Sides"});
+    m_modFilter->addItems({
+        "All States",
+        "Enabled",
+        "Disabled",
+        "Compatible",
+        "Incompatible / Duplicate",
+        "Missing / Disabled Deps",
+        "Unknown Compatibility",
+        "Client Side",
+        "Server Side",
+        "Both Sides"
+    });
 
     m_modSort = new QComboBox(page);
-    m_modSort->addItems({"Sort: Name (A-Z)", "Sort: Status", "Sort: Side"});
+    m_modSort->addItems({"Sort: Name (A-Z)", "Sort: Compatibility", "Sort: Enabled", "Sort: Size"});
 
     top->addWidget(m_modSearch, 1);
     top->addWidget(m_modFilter);
@@ -382,38 +614,47 @@ QWidget* InstanceVersionEditorDialog::buildModsPage() {
     auto* bar = new QHBoxLayout();
     bar->setSpacing(6);
     auto* addLocalBtn = new QPushButton("+ Local JAR", page);
+    addLocalBtn->setObjectName("PrimaryBtn");
     auto* refreshModsBtn = new QPushButton("Refresh", page);
-    auto* checkUpdBtn = new QPushButton("Check Updates", page);
-    auto* updAllBtn = new QPushButton("Update All", page);
-    updAllBtn->setObjectName("PrimaryBtn");
-    auto* toggleBtn = new QPushButton("Toggle", page);
+    auto* enableBtn = new QPushButton("Enable", page);
+    auto* disableBtn = new QPushButton("Disable", page);
+    auto* copyBtn = new QPushButton("Copy to Profile...", page);
     auto* detailsBtn = new QPushButton("Details", page);
+    auto* checkUpdBtn = new QPushButton("Check Updates", page);
+    checkUpdBtn->setToolTip("Online update checks require live provider integration (planned)");
     auto* removeBtn = new QPushButton("Remove", page);
     removeBtn->setObjectName("DangerBtn");
     auto* openModsDir = new QPushButton("Open Mods Folder", page);
 
     bar->addWidget(addLocalBtn);
     bar->addWidget(refreshModsBtn);
-    bar->addWidget(checkUpdBtn);
-    bar->addWidget(updAllBtn);
-    bar->addWidget(toggleBtn);
+    bar->addWidget(enableBtn);
+    bar->addWidget(disableBtn);
+    bar->addWidget(copyBtn);
     bar->addWidget(detailsBtn);
+    bar->addWidget(checkUpdBtn);
     bar->addWidget(removeBtn);
     bar->addStretch();
     bar->addWidget(openModsDir);
     lay->addLayout(bar);
 
     m_modsTable = new QTableWidget(0, 7, page);
-    m_modsTable->setHorizontalHeaderLabels({"Enabled", "Mod Name", "Version", "Side", "Compatibility / State", "Source", "Size"});
+    m_modsTable->setHorizontalHeaderLabels({"State", "Mod", "Version", "Loader / Side", "Compatibility", "File", "Size"});
     m_modsTable->horizontalHeader()->setStretchLastSection(true);
     m_modsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_modsTable->setSelectionMode(QAbstractItemView::ExtendedSelection);
     m_modsTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_modsTable->setAlternatingRowColors(true);
+    m_modsTable->setIconSize(QSize(24, 24));
+    m_modsTable->setAcceptDrops(true);
+    m_modsTable->viewport()->setAcceptDrops(true);
+    m_modsTable->installEventFilter(this);
+    m_modsTable->viewport()->installEventFilter(this);
     lay->addWidget(m_modsTable, 1);
 
     auto* legend = new QLabel(
-        "Note: 'Unknown Compatibility' (e.g., local JARs without external metadata) is shown distinctly and never treated as confirmed incompatibility (§17).",
+        "Reversible enable/disable renames between .jar and .jar.disabled. "
+        "'Unknown Compatibility' is shown distinctly for local JARs without metadata and is never treated as confirmed incompatibility.",
         page);
     legend->setObjectName("MutedText");
     legend->setWordWrap(true);
@@ -424,92 +665,76 @@ QWidget* InstanceVersionEditorDialog::buildModsPage() {
     connect(m_modSort, &QComboBox::currentIndexChanged, this, &InstanceVersionEditorDialog::rebuildModsTable);
 
     connect(refreshModsBtn, &QPushButton::clicked, this, [this]() {
-        m_state->profileRepository().refreshDiskContent(m_working.id);
-        if (auto* fresh = m_state->findTarget(m_working.id)) {
-            m_working.mods = fresh->mods;
-        }
-        rebuildModsTable();
+        m_state->installedContentService().refreshProfileSync(m_targetId, false);
     });
     connect(addLocalBtn, &QPushButton::clicked, this, [this]() {
-        const QString f = QFileDialog::getOpenFileName(this, "Add Local Mod JAR", "", "Java Archives (*.jar)");
-        if (f.isEmpty()) return;
-        const QFileInfo srcInfo(f);
-        const QString base = m_working.gameDir.isEmpty() ? m_working.installPath : m_working.gameDir;
-        const QString modsDir = base + "/mods";
-        QDir().mkpath(modsDir);
-        const QString dstPath = modsDir + "/" + srcInfo.fileName();
-        if (QFileInfo::exists(dstPath)) {
-            const auto ans = QMessageBox::question(
-                this, "Replace Existing Mod File?",
-                QString("'%1' already exists in this profile's mods folder. Replace it?").arg(srcInfo.fileName()));
-            if (ans != QMessageBox::Yes) return;
-            QFile::remove(dstPath);
-        }
-        if (!QFile::copy(f, dstPath)) {
-            QMessageBox::warning(this, "Copy Failed", "Could not copy mod JAR into:\n" + dstPath);
-            return;
-        }
-        m_state->profileRepository().refreshDiskContent(m_working.id);
-        if (auto* fresh = m_state->findTarget(m_working.id)) {
-            m_working.mods = fresh->mods;
-        }
-        rebuildModsTable();
+        const QStringList files = QFileDialog::getOpenFileNames(this, "Add Local Mod JAR(s)", "", "Java Archives (*.jar)");
+        if (!files.isEmpty()) importDroppedFiles(LocalContentType::Mod, files);
+    });
+    connect(enableBtn, &QPushButton::clicked, this, [this]() {
+        const QStringList rels = selectedRelativePaths(m_modsTable, 1);
+        if (rels.isEmpty()) return;
+        QStringList errs;
+        m_state->installedContentService().setModsEnabledBulk(m_targetId, rels, true, &errs);
+        if (!errs.isEmpty()) QMessageBox::warning(this, "Enable Mods", errs.join("\n"));
+    });
+    connect(disableBtn, &QPushButton::clicked, this, [this]() {
+        const QStringList rels = selectedRelativePaths(m_modsTable, 1);
+        if (rels.isEmpty()) return;
+        QStringList errs;
+        m_state->installedContentService().setModsEnabledBulk(m_targetId, rels, false, &errs);
+        if (!errs.isEmpty()) QMessageBox::warning(this, "Disable Mods", errs.join("\n"));
+    });
+    connect(copyBtn, &QPushButton::clicked, this, [this]() {
+        const QStringList rels = selectedRelativePaths(m_modsTable, 1);
+        if (rels.isEmpty()) return;
+        CopyContentDialog dlg(m_state, m_targetId, LocalContentType::Mod, rels, QString(), this);
+        dlg.exec();
     });
     connect(checkUpdBtn, &QPushButton::clicked, this, [this]() {
-        QMessageBox::information(this, "Check for Mod Updates (Mock)", "Mock check complete: 1 compatible update available (Sodium 0.6.5 -> 0.6.9).");
-    });
-    connect(updAllBtn, &QPushButton::clicked, this, [this]() {
-        int updated = 0;
-        for (auto& m : m_working.mods) {
-            if (m.compat == CompatState::UpdateAvailable) {
-                m.version = m.latestVersion;
-                m.compat = CompatState::Compatible;
-                ++updated;
-            }
-        }
-        rebuildModsTable();
-        QMessageBox::information(this, "Update All Compatible (Mock)",
-                                 QString("Updated %1 compatible mod(s) in mock data.").arg(updated));
-    });
-    connect(toggleBtn, &QPushButton::clicked, this, [this]() {
-        const auto rows = m_modsTable->selectionModel()->selectedRows();
-        for (const auto& idx : rows) {
-            const QString id = m_modsTable->item(idx.row(), 1)->data(Qt::UserRole).toString();
-            for (auto& m : m_working.mods) if (m.id == id) m.enabled = !m.enabled;
-        }
-        rebuildModsTable();
+        QMessageBox::information(
+            this, "Online Updates Pending Provider Integration",
+            "Online mod update checks require live Modrinth / CurseForge provider integration in a future milestone.");
     });
     connect(detailsBtn, &QPushButton::clicked, this, [this]() {
         const int r = m_modsTable->currentRow();
         if (r < 0) return;
-        const QString id = m_modsTable->item(r, 1)->data(Qt::UserRole).toString();
-        for (const auto& m : m_working.mods) {
-            if (m.id == id) {
-                QMessageBox::information(
-                    this, "Mod Details — " + m.name,
-                    QString("Name: %1\nFile: %2\nVersion: %3 (Latest: %4)\nAuthor: %5\nSource: %6\nSide: %7\nStatus: %8\nDependencies: %9\nMissing Dep: %10\n\n%11")
-                        .arg(m.name, m.fileName, m.version, m.latestVersion, m.author, m.source,
-                             modSideName(m.side), compatStateText(m.compat),
-                             m.dependencies.isEmpty() ? "None" : m.dependencies.join(", "),
-                             m.missingDepName.isEmpty() ? "None" : m.missingDepName,
-                             m.description));
+        const QString rel = m_modsTable->item(r, 1)->data(Qt::UserRole).toString();
+        const auto snap = m_state->installedContentService().snapshot(m_targetId);
+        for (const auto& m : snap.mods) {
+            if (m.relativePath == rel) {
+                showContentItemDetails(m);
+                break;
+            }
+        }
+    });
+    connect(m_modsTable, &QTableWidget::cellDoubleClicked, this, [this](int r, int) {
+        if (r < 0) return;
+        const QString rel = m_modsTable->item(r, 1)->data(Qt::UserRole).toString();
+        const auto snap = m_state->installedContentService().snapshot(m_targetId);
+        for (const auto& m : snap.mods) {
+            if (m.relativePath == rel) {
+                showContentItemDetails(m);
                 break;
             }
         }
     });
     connect(removeBtn, &QPushButton::clicked, this, [this]() {
-        const auto rows = m_modsTable->selectionModel()->selectedRows();
-        if (rows.isEmpty()) return;
-        QStringList ids;
-        for (const auto& idx : rows) ids << m_modsTable->item(idx.row(), 1)->data(Qt::UserRole).toString();
-        QVector<ModItem> kept;
-        for (const auto& m : m_working.mods) if (!ids.contains(m.id)) kept.push_back(m);
-        m_working.mods = kept;
-        rebuildModsTable();
+        const QStringList rels = selectedRelativePaths(m_modsTable, 1);
+        if (rels.isEmpty()) return;
+        const auto ans = QMessageBox::warning(
+            this, "Confirm Mod Removal",
+            QString("Permanently delete %1 selected mod file%2 from '%3'?")
+                .arg(rels.size()).arg(rels.size() == 1 ? "" : "s", m_working.name),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (ans != QMessageBox::Yes) return;
+        QString err;
+        m_state->installedContentService().removeItems(m_targetId, LocalContentType::Mod, rels, &err);
+        if (!err.isEmpty()) QMessageBox::warning(this, "Remove Mods", err);
     });
     connect(openModsDir, &QPushButton::clicked, this, [this]() {
-        const QString base = m_working.gameDir.isEmpty() ? m_working.installPath : m_working.gameDir;
-        const auto res = DirectoryOpener::openDirectory(base + "/mods", true);
+        const QString dir = m_state->installedContentService().contentDirectoryPath(m_targetId, LocalContentType::Mod);
+        const auto res = DirectoryOpener::openDirectory(dir, true);
         if (!res.ok) QMessageBox::warning(this, "Unable to Open Mods Folder", res.errorMessage);
     });
 
@@ -519,44 +744,59 @@ QWidget* InstanceVersionEditorDialog::buildModsPage() {
 
 void InstanceVersionEditorDialog::rebuildModsTable() {
     if (!m_modsTable) return;
-    const QString q = m_modSearch->text().trimmed();
-    const int fIdx = m_modFilter->currentIndex();
+    const auto snap = m_state->installedContentService().snapshot(m_targetId);
+    const QString q = m_modSearch ? m_modSearch->text().trimmed() : QString();
+    const int fIdx = m_modFilter ? m_modFilter->currentIndex() : 0;
 
-    QVector<ModItem> list;
-    for (const auto& m : m_working.mods) {
-        if (!q.isEmpty() && !m.name.contains(q, Qt::CaseInsensitive) && !m.fileName.contains(q, Qt::CaseInsensitive))
-            continue;
+    QVector<InstalledContentItem> list;
+    for (const auto& m : snap.mods) {
+        if (!q.isEmpty()) {
+            const QString hay = m.displayName + " " + m.fileName + " " + m.modId + " " + m.authors.join(" ");
+            if (!hay.contains(q, Qt::CaseInsensitive)) continue;
+        }
         if (fIdx == 1 && !m.enabled) continue;
         if (fIdx == 2 && m.enabled) continue;
-        if (fIdx == 3 && m.compat != CompatState::UpdateAvailable) continue;
-        if (fIdx == 4 && m.compat != CompatState::MissingDependency && m.compat != CompatState::PotentialIncompatibility) continue;
-        if (fIdx == 5 && m.side != ModSide::Client) continue;
-        if (fIdx == 6 && m.side != ModSide::Server) continue;
-        if (fIdx == 7 && m.side != ModSide::Both) continue;
+        if (fIdx == 3 && m.compatStatus != LocalCompatStatus::Compatible) continue;
+        if (fIdx == 4 && m.compatStatus != LocalCompatStatus::Incompatible && m.compatStatus != LocalCompatStatus::DuplicateModId) continue;
+        if (fIdx == 5 && m.compatStatus != LocalCompatStatus::MissingDependency && m.compatStatus != LocalCompatStatus::DisabledDependency) continue;
+        if (fIdx == 6 && m.compatStatus != LocalCompatStatus::UnknownCompatibility) continue;
+        if (fIdx == 7 && m.side != ModSide::Client) continue;
+        if (fIdx == 8 && m.side != ModSide::Server) continue;
+        if (fIdx == 9 && m.side != ModSide::Both) continue;
         list.push_back(m);
     }
 
-    const int sIdx = m_modSort->currentIndex();
-    std::sort(list.begin(), list.end(), [sIdx](const ModItem& a, const ModItem& b) {
-        if (sIdx == 1) return static_cast<int>(a.compat) > static_cast<int>(b.compat);
-        if (sIdx == 2) return static_cast<int>(a.side) < static_cast<int>(b.side);
-        return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
+    const int sIdx = m_modSort ? m_modSort->currentIndex() : 0;
+    std::sort(list.begin(), list.end(), [sIdx](const InstalledContentItem& a, const InstalledContentItem& b) {
+        if (sIdx == 1) return static_cast<int>(a.compatStatus) < static_cast<int>(b.compatStatus);
+        if (sIdx == 2) return a.enabled > b.enabled;
+        if (sIdx == 3) return a.fileSizeBytes > b.fileSizeBytes;
+        return a.displayName.compare(b.displayName, Qt::CaseInsensitive) < 0;
     });
 
     m_modsTable->setRowCount(list.size());
     for (int i = 0; i < list.size(); ++i) {
         const auto& m = list[i];
-        m_modsTable->setItem(i, 0, new QTableWidgetItem(m.enabled ? "Enabled" : "Disabled"));
-        auto* nameIt = new QTableWidgetItem(m.name);
-        nameIt->setData(Qt::UserRole, m.id);
+        auto* stIt = new QTableWidgetItem(m.enabled ? "Enabled" : "Disabled");
+        stIt->setForeground(m.enabled ? QColor("#72D6A0") : QColor("#8D96A0"));
+        m_modsTable->setItem(i, 0, stIt);
+
+        auto* nameIt = new QTableWidgetItem(QIcon(IconFactory::installedContentPixmap(m, 24)), m.displayName);
+        nameIt->setData(Qt::UserRole, m.relativePath);
+        nameIt->setToolTip(m.description.isEmpty() ? m.fileName : m.description);
         m_modsTable->setItem(i, 1, nameIt);
-        m_modsTable->setItem(i, 2, new QTableWidgetItem(
-            m.compat == CompatState::UpdateAvailable ? QString("%1 → %2").arg(m.version, m.latestVersion) : m.version));
-        m_modsTable->setItem(i, 3, new QTableWidgetItem(modSideName(m.side)));
-        QString stateStr = compatStateText(m.compat);
-        if (!m.missingDepName.isEmpty()) stateStr += " (" + m.missingDepName + ")";
-        m_modsTable->setItem(i, 4, new QTableWidgetItem(stateStr));
-        m_modsTable->setItem(i, 5, new QTableWidgetItem(m.source));
+
+        m_modsTable->setItem(i, 2, new QTableWidgetItem(m.version.isEmpty() ? "—" : m.version));
+        const QString ldSide = m.detectedLoader.isEmpty()
+            ? modSideName(m.side)
+            : QString("%1 • %2").arg(m.detectedLoader, modSideName(m.side));
+        m_modsTable->setItem(i, 3, new QTableWidgetItem(ldSide));
+
+        auto* compIt = new QTableWidgetItem(m.compatSummary);
+        compIt->setForeground(compatStatusColor(m.compatStatus));
+        m_modsTable->setItem(i, 4, compIt);
+
+        m_modsTable->setItem(i, 5, new QTableWidgetItem(m.fileName));
         m_modsTable->setItem(i, 6, new QTableWidgetItem(m.sizeText));
     }
     m_modsTable->resizeColumnsToContents();
@@ -567,115 +807,163 @@ QWidget* InstanceVersionEditorDialog::buildWorldsPage() {
     auto* lay = new QVBoxLayout(page);
     lay->setSpacing(10);
 
-    // Explicit §16 note
     auto* info = new QFrame(page);
     info->setObjectName("BannerInfo");
     auto* il = new QHBoxLayout(info);
     auto* lbl = new QLabel(
-        "<b>Optional World Management:</b> Worlds always remain accessible normally inside Minecraft's Singleplayer menu. "
-        "You never need to select a world before pressing Play. hikoLauncher never silently deletes, overwrites, or migrates save data.",
+        "<b>Real World Management (saves/):</b> Worlds always remain accessible inside Minecraft's Singleplayer menu. "
+        "hikoLauncher reads level.dat read-only, never silently overwrites saves, and never modifies NBT display names when renaming folders.",
         info);
     lbl->setWordWrap(true);
     il->addWidget(lbl);
     lay->addWidget(info);
 
     auto* bar = new QHBoxLayout();
-    auto* importBtn = new QPushButton("Import World", page);
-    auto* exportBtn = new QPushButton("Export World", page);
-    auto* backupBtn = new QPushButton("Create Backup", page);
-    backupBtn->setObjectName("PrimaryBtn");
-    auto* restoreBtn = new QPushButton("Restore Backup", page);
+    bar->setSpacing(6);
+    auto* importBtn = new QPushButton("Import ▾", page);
+    importBtn->setObjectName("PrimaryBtn");
+    importBtn->setToolTip("Import a Minecraft world from a local folder or ZIP archive");
+    auto* exportBtn = new QPushButton("Export ZIP", page);
     auto* dupBtn = new QPushButton("Duplicate", page);
-    auto* renBtn = new QPushButton("Rename", page);
+    auto* renBtn = new QPushButton("Rename Folder", page);
+    renBtn->setToolTip("Rename save folder only (preserves level.dat NBT display name)");
+    auto* copyBtn = new QPushButton("Copy...", page);
+    copyBtn->setToolTip("Copy world independently to another profile");
+    auto* detailsBtn = new QPushButton("Details", page);
     auto* delBtn = new QPushButton("Delete", page);
     delBtn->setObjectName("DangerBtn");
+    auto* refreshBtn = new QPushButton("Refresh", page);
     auto* openBtn = new QPushButton("Open Folder", page);
-    auto* srvFromWorldBtn = new QPushButton("Create Local Server (Safe Copy)", page);
-    srvFromWorldBtn->setObjectName("PinkBtn");
 
     bar->addWidget(importBtn);
     bar->addWidget(exportBtn);
-    bar->addWidget(backupBtn);
-    bar->addWidget(restoreBtn);
     bar->addWidget(dupBtn);
     bar->addWidget(renBtn);
+    bar->addWidget(copyBtn);
+    bar->addWidget(detailsBtn);
     bar->addWidget(delBtn);
-    bar->addWidget(openBtn);
     bar->addStretch();
-    bar->addWidget(srvFromWorldBtn);
+    bar->addWidget(refreshBtn);
+    bar->addWidget(openBtn);
     lay->addLayout(bar);
 
-    m_worldsTable = new QTableWidget(0, 6, page);
-    m_worldsTable->setHorizontalHeaderLabels({"World Name", "MC Version", "Mode", "Last Modified", "Size", "Compatibility Info"});
+    m_worldsTable = new QTableWidget(0, 7, page);
+    m_worldsTable->setHorizontalHeaderLabels({"World Name", "Folder", "MC Version", "Mode", "Last Played", "Size", "Compatibility"});
     m_worldsTable->horizontalHeader()->setStretchLastSection(true);
     m_worldsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_worldsTable->setSelectionMode(QAbstractItemView::SingleSelection);
     m_worldsTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_worldsTable->setAlternatingRowColors(true);
+    m_worldsTable->setIconSize(QSize(28, 28));
+    m_worldsTable->setAcceptDrops(true);
+    m_worldsTable->viewport()->setAcceptDrops(true);
+    m_worldsTable->installEventFilter(this);
+    m_worldsTable->viewport()->installEventFilter(this);
     lay->addWidget(m_worldsTable, 1);
 
-    connect(importBtn, &QPushButton::clicked, this, [this]() {
-        const QString f = QFileDialog::getOpenFileName(this, "Import World Archive (Mock)", "", "World Archives (*.zip)");
-        if (!f.isEmpty()) {
-            const QString n = f.section('/', -1).chopped(4);
-            m_working.worlds.push_back({"w-imp-" + n, n, n, m_working.mcVersion, "Just imported", "64.0 MB", "Survival", "Imported mock world", "0"});
-            rebuildWorldsTable();
-        }
-    });
-    connect(exportBtn, &QPushButton::clicked, this, [this]() {
+    auto currentWorldFolder = [this]() -> QString {
         const int r = m_worldsTable->currentRow();
-        if (r >= 0 && r < m_working.worlds.size())
-            QMessageBox::information(this, "Export World (Mock)", "Would safely package world '" + m_working.worlds[r].name + "' as a ZIP archive.");
+        if (r < 0 || !m_worldsTable->item(r, 0)) return {};
+        return m_worldsTable->item(r, 0)->data(Qt::UserRole).toString();
+    };
+
+    connect(refreshBtn, &QPushButton::clicked, this, [this]() {
+        m_state->installedContentService().refreshProfileSync(m_targetId, false);
     });
-    connect(backupBtn, &QPushButton::clicked, this, [this]() {
-        const int r = m_worldsTable->currentRow();
-        const QString wn = (r >= 0 && r < m_working.worlds.size()) ? m_working.worlds[r].name : m_working.name;
-        CreateBackupDialog dlg(m_state, wn, this);
-        if (dlg.exec() == QDialog::Accepted) m_state->addBackup(dlg.createdBackup());
-    });
-    connect(restoreBtn, &QPushButton::clicked, this, [this]() {
-        if (!m_state->backups().isEmpty()) {
-            BackupRestoreDialog dlg(m_state->backups().first(), this);
-            dlg.exec();
-        }
-    });
-    connect(dupBtn, &QPushButton::clicked, this, [this]() {
-        const int r = m_worldsTable->currentRow();
-        if (r >= 0 && r < m_working.worlds.size()) {
-            auto copy = m_working.worlds[r];
-            copy.id += "-copy";
-            copy.name += " (Copy)";
-            m_working.worlds.push_back(copy);
-            rebuildWorldsTable();
-        }
-    });
-    connect(renBtn, &QPushButton::clicked, this, [this]() {
-        const int r = m_worldsTable->currentRow();
-        if (r >= 0 && r < m_working.worlds.size()) {
-            bool ok = false;
-            const QString n = QInputDialog::getText(this, "Rename World", "New world display name:", QLineEdit::Normal, m_working.worlds[r].name, &ok);
-            if (ok && !n.trimmed().isEmpty()) { m_working.worlds[r].name = n.trimmed(); rebuildWorldsTable(); }
-        }
-    });
-    connect(delBtn, &QPushButton::clicked, this, [this]() {
-        const int r = m_worldsTable->currentRow();
-        if (r >= 0 && r < m_working.worlds.size()) {
-            if (QMessageBox::warning(this, "Confirm World Deletion (Mock)",
-                                     QString("Delete mock world '%1' from this prototype list?\n(Your real Minecraft saves are never touched.)").arg(m_working.worlds[r].name),
-                                     QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes) {
-                m_working.worlds.removeAt(r);
-                rebuildWorldsTable();
+    connect(importBtn, &QPushButton::clicked, this, [this, importBtn]() {
+        QMenu menu(this);
+        menu.addAction("Import World from Folder...", [this]() {
+            const QString dir = QFileDialog::getExistingDirectory(this, "Import World Folder");
+            if (dir.isEmpty()) return;
+            QString created, err;
+            if (!m_state->installedContentService().importWorldFromFolder(m_targetId, dir, &created, &err)) {
+                QMessageBox::warning(this, "Import World Failed", err);
             }
+        });
+        menu.addAction("Import World from ZIP Archive...", [this]() {
+            const QString f = QFileDialog::getOpenFileName(this, "Import World ZIP Archive", "", "World Archives (*.zip)");
+            if (f.isEmpty()) return;
+            QString created, err;
+            if (!m_state->installedContentService().importWorldFromZip(m_targetId, f, &created, &err)) {
+                QMessageBox::warning(this, "Import World Failed", err);
+            }
+        });
+        menu.exec(importBtn->mapToGlobal(QPoint(0, importBtn->height() + 2)));
+    });
+    connect(exportBtn, &QPushButton::clicked, this, [this, currentWorldFolder]() {
+        const QString wf = currentWorldFolder();
+        if (wf.isEmpty()) return;
+        const QString dst = QFileDialog::getSaveFileName(this, "Export World to ZIP", wf + ".zip", "ZIP Archives (*.zip)");
+        if (dst.isEmpty()) return;
+        QString err;
+        if (!m_state->installedContentService().exportWorldToZip(m_targetId, wf, dst, &err)) {
+            QMessageBox::warning(this, "Export World Failed", err);
+        } else {
+            QMessageBox::information(this, "World Exported", "Safely exported world archive to:\n" + dst);
+        }
+    });
+    connect(dupBtn, &QPushButton::clicked, this, [this, currentWorldFolder]() {
+        const QString wf = currentWorldFolder();
+        if (wf.isEmpty()) return;
+        QString created, err;
+        if (!m_state->installedContentService().duplicateWorld(m_targetId, wf, "", &created, &err)) {
+            QMessageBox::warning(this, "Duplicate World Failed", err);
+        }
+    });
+    connect(renBtn, &QPushButton::clicked, this, [this, currentWorldFolder]() {
+        const QString wf = currentWorldFolder();
+        if (wf.isEmpty()) return;
+        bool ok = false;
+        const QString nn = QInputDialog::getText(
+            this, "Rename World Folder",
+            "New folder name inside saves/ (renames directory only; preserves level.dat NBT LevelName):",
+            QLineEdit::Normal, wf, &ok);
+        if (!ok || nn.trimmed().isEmpty()) return;
+        QString err;
+        if (!m_state->installedContentService().renameWorldFolder(m_targetId, wf, nn.trimmed(), &err)) {
+            QMessageBox::warning(this, "Rename World Folder Failed", err);
+        }
+    });
+    connect(copyBtn, &QPushButton::clicked, this, [this, currentWorldFolder]() {
+        const QString wf = currentWorldFolder();
+        if (wf.isEmpty()) return;
+        CopyContentDialog dlg(m_state, m_targetId, LocalContentType::World, {"saves/" + wf}, QString(), this);
+        dlg.exec();
+    });
+    connect(detailsBtn, &QPushButton::clicked, this, [this, currentWorldFolder]() {
+        const QString wf = currentWorldFolder();
+        if (wf.isEmpty()) return;
+        const auto snap = m_state->installedContentService().snapshot(m_targetId);
+        if (const auto* w = snap.findWorld(wf)) showWorldDetails(*w);
+    });
+    connect(m_worldsTable, &QTableWidget::cellDoubleClicked, this, [this, currentWorldFolder](int, int) {
+        const QString wf = currentWorldFolder();
+        if (wf.isEmpty()) return;
+        const auto snap = m_state->installedContentService().snapshot(m_targetId);
+        if (const auto* w = snap.findWorld(wf)) showWorldDetails(*w);
+    });
+    connect(delBtn, &QPushButton::clicked, this, [this, currentWorldFolder]() {
+        const QString wf = currentWorldFolder();
+        if (wf.isEmpty()) return;
+        const auto snap = m_state->installedContentService().snapshot(m_targetId);
+        const auto* w = snap.findWorld(wf);
+        const QString disp = w ? w->displayName : wf;
+        const QString sz = w ? w->sizeText : "";
+        const auto ans = QMessageBox::warning(
+            this, "Confirm Permanent World Deletion",
+            QString("Permanently delete world '%1'?\nFolder: saves/%2 (%3)\n\nThis cannot be undone.")
+                .arg(disp, wf, sz),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (ans != QMessageBox::Yes) return;
+        QString err;
+        if (!m_state->installedContentService().deleteWorld(m_targetId, wf, &err)) {
+            QMessageBox::warning(this, "Delete World Failed", err);
         }
     });
     connect(openBtn, &QPushButton::clicked, this, [this]() {
-        const QString base = m_working.gameDir.isEmpty() ? m_working.installPath : m_working.gameDir;
-        const auto res = DirectoryOpener::openDirectory(base + "/saves", true);
+        const QString dir = m_state->installedContentService().contentDirectoryPath(m_targetId, LocalContentType::World);
+        const auto res = DirectoryOpener::openDirectory(dir, true);
         if (!res.ok) QMessageBox::warning(this, "Unable to Open Worlds Folder", res.errorMessage);
-    });
-    connect(srvFromWorldBtn, &QPushButton::clicked, this, [this]() {
-        const int r = m_worldsTable->currentRow();
-        const QString wn = (r >= 0 && r < m_working.worlds.size()) ? m_working.worlds[r].name : "";
-        CreateServerWizard wiz(m_state, 3, wn, this);
-        wiz.exec();
     });
 
     rebuildWorldsTable();
@@ -684,87 +972,391 @@ QWidget* InstanceVersionEditorDialog::buildWorldsPage() {
 
 void InstanceVersionEditorDialog::rebuildWorldsTable() {
     if (!m_worldsTable) return;
-    m_worldsTable->setRowCount(m_working.worlds.size());
-    for (int i = 0; i < m_working.worlds.size(); ++i) {
-        const auto& w = m_working.worlds[i];
-        m_worldsTable->setItem(i, 0, new QTableWidgetItem(w.name));
-        m_worldsTable->setItem(i, 1, new QTableWidgetItem(w.mcVersion));
-        m_worldsTable->setItem(i, 2, new QTableWidgetItem(w.gameMode));
-        m_worldsTable->setItem(i, 3, new QTableWidgetItem(w.lastModified));
-        m_worldsTable->setItem(i, 4, new QTableWidgetItem(w.sizeText));
-        m_worldsTable->setItem(i, 5, new QTableWidgetItem(w.compatibilityNote));
+    const auto snap = m_state->installedContentService().snapshot(m_targetId);
+    m_worldsTable->setRowCount(snap.worlds.size());
+    for (int i = 0; i < snap.worlds.size(); ++i) {
+        const auto& w = snap.worlds[i];
+        auto* nameIt = new QTableWidgetItem(QIcon(IconFactory::worldIconPixmap(w, 28)), w.displayName);
+        nameIt->setData(Qt::UserRole, w.folderName);
+        m_worldsTable->setItem(i, 0, nameIt);
+        m_worldsTable->setItem(i, 1, new QTableWidgetItem(w.folderName));
+        m_worldsTable->setItem(i, 2, new QTableWidgetItem(w.mcVersionName.isEmpty() ? "Unknown" : w.mcVersionName));
+        m_worldsTable->setItem(i, 3, new QTableWidgetItem(w.gameMode));
+        m_worldsTable->setItem(i, 4, new QTableWidgetItem(w.lastPlayedText));
+        m_worldsTable->setItem(i, 5, new QTableWidgetItem(w.sizeText));
+        auto* compIt = new QTableWidgetItem(w.compatibilityNote);
+        if (w.versionMismatchWarning) compIt->setForeground(QColor("#E6B86A"));
+        m_worldsTable->setItem(i, 6, compIt);
     }
     m_worldsTable->resizeColumnsToContents();
 }
 
-QWidget* InstanceVersionEditorDialog::buildPacksPage(const QString& title,
-                                                     const QString& note,
-                                                     QVector<PackItem>* listPtr,
-                                                     QTableWidget** tableOut) {
+QTableWidget* InstanceVersionEditorDialog::tableForPackType(LocalContentType type) const {
+    if (type == LocalContentType::ResourcePack) return m_rpTable;
+    if (type == LocalContentType::ShaderPack) return m_spTable;
+    if (type == LocalContentType::TexturePack) return m_tpTable;
+    if (type == LocalContentType::DataPack) return m_dpTable;
+    return nullptr;
+}
+
+QLineEdit* InstanceVersionEditorDialog::searchForPackType(LocalContentType type) const {
+    if (type == LocalContentType::ResourcePack) return m_rpSearch;
+    if (type == LocalContentType::ShaderPack) return m_spSearch;
+    if (type == LocalContentType::TexturePack) return m_tpSearch;
+    if (type == LocalContentType::DataPack) return m_dpSearch;
+    return nullptr;
+}
+
+QWidget* InstanceVersionEditorDialog::buildPacksPage(LocalContentType type,
+                                                     const QString& title,
+                                                     const QString& note) {
     auto* page = new QWidget(this);
     auto* lay = new QVBoxLayout(page);
     lay->setSpacing(8);
 
+    auto* info = new QFrame(page);
+    info->setObjectName("BannerInfo");
+    auto* il = new QHBoxLayout(info);
+    auto* lbl = new QLabel(note, info);
+    lbl->setWordWrap(true);
+    il->addWidget(lbl);
+    lay->addWidget(info);
+
     auto* hdr = new QHBoxLayout();
-    auto* lbl = new QLabel(note, page);
-    lbl->setObjectName("SecondaryText");
-    auto* addBtn = new QPushButton("+ Add Local Archive", page);
-    auto* toggleBtn = new QPushButton("Enable / Disable", page);
+    hdr->setSpacing(6);
+    auto* search = new QLineEdit(page);
+    search->setPlaceholderText(QString("Search %1 (or drag & drop .zip / folders)...").arg(title.toLower()));
+    search->setClearButtonEnabled(true);
+    auto* addZipBtn = new QPushButton("+ Add ZIP", page);
+    addZipBtn->setObjectName("PrimaryBtn");
+    auto* addFolderBtn = new QPushButton("+ Add Folder", page);
+    auto* copyBtn = new QPushButton("Copy to Profile...", page);
+    auto* detailsBtn = new QPushButton("Details", page);
+    auto* remBtn = new QPushButton("Remove", page);
+    remBtn->setObjectName("DangerBtn");
+    auto* refreshBtn = new QPushButton("Refresh", page);
     auto* openBtn = new QPushButton("Open Folder", page);
-    hdr->addWidget(lbl, 1);
-    hdr->addWidget(addBtn);
-    hdr->addWidget(toggleBtn);
+
+    hdr->addWidget(search, 1);
+    hdr->addWidget(addZipBtn);
+    hdr->addWidget(addFolderBtn);
+    hdr->addWidget(copyBtn);
+    hdr->addWidget(detailsBtn);
+    hdr->addWidget(remBtn);
+    hdr->addWidget(refreshBtn);
     hdr->addWidget(openBtn);
     lay->addLayout(hdr);
 
     auto* table = new QTableWidget(0, 5, page);
-    table->setHorizontalHeaderLabels({"Status", "Name", "Version", "Author", "Compatibility / Size"});
+    table->setHorizontalHeaderLabels({"Name", "Format / Type", "Description / Notes", "Modified", "Size"});
     table->horizontalHeader()->setStretchLastSection(true);
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->setSelectionMode(QAbstractItemView::ExtendedSelection);
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->setAlternatingRowColors(true);
+    table->setIconSize(QSize(26, 26));
+    table->setAcceptDrops(true);
+    table->viewport()->setAcceptDrops(true);
+    table->installEventFilter(this);
+    table->viewport()->installEventFilter(this);
     lay->addWidget(table, 1);
-    *tableOut = table;
 
-    connect(addBtn, &QPushButton::clicked, this, [this, title, listPtr, table]() {
-        const QString f = QFileDialog::getOpenFileName(this, "Add " + title + " (Mock)", "", "Archives (*.zip)");
-        if (!f.isEmpty()) {
-            listPtr->push_back({"p-local", f.section('/', -1), "Local", "Local", "Local", title, "Local", true, CompatState::Compatible, "1.2 MB", "Local archive"});
-            rebuildPackTable(table, *listPtr);
-        }
+    if (type == LocalContentType::ResourcePack) { m_rpTable = table; m_rpSearch = search; }
+    else if (type == LocalContentType::ShaderPack) { m_spTable = table; m_spSearch = search; }
+    else if (type == LocalContentType::TexturePack) { m_tpTable = table; m_tpSearch = search; }
+
+    connect(search, &QLineEdit::textChanged, this, [this, type]() { rebuildPackTable(type); });
+    connect(refreshBtn, &QPushButton::clicked, this, [this]() {
+        m_state->installedContentService().refreshProfileSync(m_targetId, false);
     });
-    connect(toggleBtn, &QPushButton::clicked, this, [this, listPtr, table]() {
+    connect(addZipBtn, &QPushButton::clicked, this, [this, type, title]() {
+        const QStringList files = QFileDialog::getOpenFileNames(this, "Add " + title, "", "ZIP Archives (*.zip)");
+        if (!files.isEmpty()) importDroppedFiles(type, files);
+    });
+    connect(addFolderBtn, &QPushButton::clicked, this, [this, type, title]() {
+        const QString dir = QFileDialog::getExistingDirectory(this, "Add " + title + " Folder");
+        if (!dir.isEmpty()) importDroppedFiles(type, {dir});
+    });
+    connect(copyBtn, &QPushButton::clicked, this, [this, type, table]() {
+        const QStringList rels = selectedRelativePaths(table, 0);
+        if (rels.isEmpty()) return;
+        CopyContentDialog dlg(m_state, m_targetId, type, rels, QString(), this);
+        dlg.exec();
+    });
+    connect(detailsBtn, &QPushButton::clicked, this, [this, type, table]() {
         const int r = table->currentRow();
-        if (r >= 0 && r < listPtr->size()) {
-            (*listPtr)[r].enabled = !(*listPtr)[r].enabled;
-            rebuildPackTable(table, *listPtr);
+        if (r < 0 || !table->item(r, 0)) return;
+        const QString rel = table->item(r, 0)->data(Qt::UserRole).toString();
+        const auto snap = m_state->installedContentService().snapshot(m_targetId);
+        const auto& vec = (type == LocalContentType::ResourcePack) ? snap.resourcePacks
+                        : (type == LocalContentType::ShaderPack) ? snap.shaderPacks
+                        : snap.texturePacks;
+        for (const auto& it : vec) {
+            if (it.relativePath == rel) { showContentItemDetails(it); break; }
         }
     });
-    connect(openBtn, &QPushButton::clicked, this, [this, title]() {
-        const QString base = m_working.gameDir.isEmpty() ? m_working.installPath : m_working.gameDir;
-        QString sub = "resourcepacks";
-        if (title.contains("Shader", Qt::CaseInsensitive)) sub = "shaderpacks";
-        else if (title.contains("Data", Qt::CaseInsensitive)) sub = "datapacks";
-        else if (title.contains("Texture", Qt::CaseInsensitive)) sub = "texturepacks";
-        const auto res = DirectoryOpener::openDirectory(base + "/" + sub, true);
+    connect(remBtn, &QPushButton::clicked, this, [this, type, title, table]() {
+        const QStringList rels = selectedRelativePaths(table, 0);
+        if (rels.isEmpty()) return;
+        const auto ans = QMessageBox::warning(
+            this, "Confirm Removal",
+            QString("Permanently remove %1 selected %2 item%3 from '%4'?")
+                .arg(rels.size()).arg(title, rels.size() == 1 ? "" : "s", m_working.name),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (ans != QMessageBox::Yes) return;
+        QString err;
+        m_state->installedContentService().removeItems(m_targetId, type, rels, &err);
+        if (!err.isEmpty()) QMessageBox::warning(this, "Remove Failed", err);
+    });
+    connect(openBtn, &QPushButton::clicked, this, [this, type, title]() {
+        const QString dir = m_state->installedContentService().contentDirectoryPath(m_targetId, type);
+        const auto res = DirectoryOpener::openDirectory(dir, true);
         if (!res.ok) QMessageBox::warning(this, "Unable to Open " + title + " Folder", res.errorMessage);
     });
 
-    rebuildPackTable(table, *listPtr);
+    rebuildPackTable(type);
     return page;
 }
 
-void InstanceVersionEditorDialog::rebuildPackTable(QTableWidget* table, const QVector<PackItem>& packs) {
+void InstanceVersionEditorDialog::rebuildPackTable(LocalContentType type) {
+    QTableWidget* table = tableForPackType(type);
     if (!table) return;
-    table->setRowCount(packs.size());
-    for (int i = 0; i < packs.size(); ++i) {
-        const auto& p = packs[i];
-        table->setItem(i, 0, new QTableWidgetItem(p.enabled ? "Enabled" : "Disabled"));
-        table->setItem(i, 1, new QTableWidgetItem(p.name));
-        table->setItem(i, 2, new QTableWidgetItem(p.version));
-        table->setItem(i, 3, new QTableWidgetItem(p.author));
-        table->setItem(i, 4, new QTableWidgetItem(p.compatNote + " • " + p.sizeText));
+    const auto snap = m_state->installedContentService().snapshot(m_targetId);
+    const auto& vec = (type == LocalContentType::ResourcePack) ? snap.resourcePacks
+                    : (type == LocalContentType::ShaderPack) ? snap.shaderPacks
+                    : snap.texturePacks;
+    QLineEdit* search = searchForPackType(type);
+    const QString q = search ? search->text().trimmed() : QString();
+
+    QVector<InstalledContentItem> filtered;
+    for (const auto& it : vec) {
+        if (!q.isEmpty() &&
+            !it.displayName.contains(q, Qt::CaseInsensitive) &&
+            !it.fileName.contains(q, Qt::CaseInsensitive) &&
+            !it.description.contains(q, Qt::CaseInsensitive)) {
+            continue;
+        }
+        filtered.push_back(it);
+    }
+
+    table->setRowCount(filtered.size());
+    for (int i = 0; i < filtered.size(); ++i) {
+        const auto& p = filtered[i];
+        auto* nameIt = new QTableWidgetItem(QIcon(IconFactory::installedContentPixmap(p, 26)), p.displayName);
+        nameIt->setData(Qt::UserRole, p.relativePath);
+        nameIt->setToolTip(p.fileName);
+        table->setItem(i, 0, nameIt);
+        table->setItem(i, 1, new QTableWidgetItem(p.packFormatSummary.isEmpty() ? p.version : p.packFormatSummary));
+        table->setItem(i, 2, new QTableWidgetItem(p.description.isEmpty() ? p.compatSummary : p.description));
+        table->setItem(i, 3, new QTableWidgetItem(p.lastModifiedText));
+        table->setItem(i, 4, new QTableWidgetItem(p.sizeText));
     }
     table->resizeColumnsToContents();
+}
+
+QWidget* InstanceVersionEditorDialog::buildDataPacksPage() {
+    auto* page = new QWidget(this);
+    auto* lay = new QVBoxLayout(page);
+    lay->setSpacing(8);
+
+    auto* info = new QFrame(page);
+    info->setObjectName("BannerInfo");
+    auto* il = new QHBoxLayout(info);
+    auto* lbl = new QLabel(
+        "<b>World-Specific Data Packs:</b> Data packs are stored inside each world's <code>saves/&lt;world&gt;/datapacks/</code> folder. "
+        "hikoLauncher reads level.dat pack state read-only and never silently rewrites level.dat.",
+        info);
+    lbl->setWordWrap(true);
+    il->addWidget(lbl);
+    lay->addWidget(info);
+
+    auto* worldRow = new QHBoxLayout();
+    worldRow->setSpacing(8);
+    auto* wLbl = new QLabel("Target World:", page);
+    wLbl->setStyleSheet("font-weight: 600;");
+    m_dpWorldCombo = new QComboBox(page);
+    m_dpWorldCombo->setMinimumWidth(240);
+    m_dpSearch = new QLineEdit(page);
+    m_dpSearch->setPlaceholderText("Filter data packs (or drag & drop .zip / folders)...");
+    m_dpSearch->setClearButtonEnabled(true);
+    worldRow->addWidget(wLbl);
+    worldRow->addWidget(m_dpWorldCombo);
+    worldRow->addWidget(m_dpSearch, 1);
+    lay->addLayout(worldRow);
+
+    auto* bar = new QHBoxLayout();
+    bar->setSpacing(6);
+    auto* addZipBtn = new QPushButton("+ Add Data Pack ZIP", page);
+    addZipBtn->setObjectName("PrimaryBtn");
+    auto* addFolderBtn = new QPushButton("+ Add Folder", page);
+    auto* copyBtn = new QPushButton("Copy to Another World...", page);
+    auto* detailsBtn = new QPushButton("Details", page);
+    auto* remBtn = new QPushButton("Remove", page);
+    remBtn->setObjectName("DangerBtn");
+    auto* refreshBtn = new QPushButton("Refresh", page);
+    auto* openBtn = new QPushButton("Open Data Packs Folder", page);
+    bar->addWidget(addZipBtn);
+    bar->addWidget(addFolderBtn);
+    bar->addWidget(copyBtn);
+    bar->addWidget(detailsBtn);
+    bar->addWidget(remBtn);
+    bar->addStretch();
+    bar->addWidget(refreshBtn);
+    bar->addWidget(openBtn);
+    lay->addLayout(bar);
+
+    m_dpTable = new QTableWidget(0, 5, page);
+    m_dpTable->setHorizontalHeaderLabels({"Data Pack", "Format", "Description / Compatibility", "Modified", "Size"});
+    m_dpTable->horizontalHeader()->setStretchLastSection(true);
+    m_dpTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_dpTable->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    m_dpTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_dpTable->setAlternatingRowColors(true);
+    m_dpTable->setIconSize(QSize(26, 26));
+    m_dpTable->setAcceptDrops(true);
+    m_dpTable->viewport()->setAcceptDrops(true);
+    m_dpTable->installEventFilter(this);
+    m_dpTable->viewport()->installEventFilter(this);
+    lay->addWidget(m_dpTable, 1);
+
+    m_dpNbtInfoLbl = new QLabel(page);
+    m_dpNbtInfoLbl->setObjectName("MutedText");
+    m_dpNbtInfoLbl->setWordWrap(true);
+    lay->addWidget(m_dpNbtInfoLbl);
+
+    connect(m_dpWorldCombo, &QComboBox::currentIndexChanged, this, &InstanceVersionEditorDialog::rebuildDataPacksTable);
+    connect(m_dpSearch, &QLineEdit::textChanged, this, &InstanceVersionEditorDialog::rebuildDataPacksTable);
+    connect(refreshBtn, &QPushButton::clicked, this, [this]() {
+        m_state->installedContentService().refreshProfileSync(m_targetId, false);
+    });
+    connect(addZipBtn, &QPushButton::clicked, this, [this]() {
+        const QStringList files = QFileDialog::getOpenFileNames(this, "Add World Data Pack ZIP(s)", "", "ZIP Archives (*.zip)");
+        if (!files.isEmpty()) importDroppedFiles(LocalContentType::DataPack, files);
+    });
+    connect(addFolderBtn, &QPushButton::clicked, this, [this]() {
+        const QString dir = QFileDialog::getExistingDirectory(this, "Add World Data Pack Folder");
+        if (!dir.isEmpty()) importDroppedFiles(LocalContentType::DataPack, {dir});
+    });
+    connect(copyBtn, &QPushButton::clicked, this, [this]() {
+        const QString wf = m_dpWorldCombo->currentData().toString();
+        const QStringList rels = selectedRelativePaths(m_dpTable, 0);
+        if (wf.isEmpty() || rels.isEmpty()) return;
+        CopyContentDialog dlg(m_state, m_targetId, LocalContentType::DataPack, rels, wf, this);
+        dlg.exec();
+    });
+    connect(detailsBtn, &QPushButton::clicked, this, [this]() {
+        const QString wf = m_dpWorldCombo->currentData().toString();
+        const int r = m_dpTable->currentRow();
+        if (wf.isEmpty() || r < 0 || !m_dpTable->item(r, 0)) return;
+        const QString rel = m_dpTable->item(r, 0)->data(Qt::UserRole).toString();
+        const auto snap = m_state->installedContentService().snapshot(m_targetId);
+        if (const auto* w = snap.findWorld(wf)) {
+            for (const auto& dp : w->dataPacks) {
+                if (dp.relativePath == rel) { showContentItemDetails(dp); break; }
+            }
+        }
+    });
+    connect(remBtn, &QPushButton::clicked, this, [this]() {
+        const QString wf = m_dpWorldCombo->currentData().toString();
+        const QStringList rels = selectedRelativePaths(m_dpTable, 0);
+        if (wf.isEmpty() || rels.isEmpty()) return;
+        const auto ans = QMessageBox::warning(
+            this, "Confirm Data Pack Removal",
+            QString("Permanently remove %1 selected data pack%2 from world '%3'?")
+                .arg(rels.size()).arg(rels.size() == 1 ? "" : "s", wf),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (ans != QMessageBox::Yes) return;
+        QString err;
+        m_state->installedContentService().removeDataPacks(m_targetId, wf, rels, &err);
+        if (!err.isEmpty()) QMessageBox::warning(this, "Remove Data Packs Failed", err);
+    });
+    connect(openBtn, &QPushButton::clicked, this, [this]() {
+        const QString wf = m_dpWorldCombo->currentData().toString();
+        if (wf.isEmpty()) {
+            QMessageBox::information(this, "No World Selected", "Create or import a world first to open its datapacks folder.");
+            return;
+        }
+        const QString dir = m_state->installedContentService().contentDirectoryPath(m_targetId, LocalContentType::DataPack, wf);
+        const auto res = DirectoryOpener::openDirectory(dir, true);
+        if (!res.ok) QMessageBox::warning(this, "Unable to Open Data Packs Folder", res.errorMessage);
+    });
+
+    rebuildDataPacksWorldSelector();
+    rebuildDataPacksTable();
+    return page;
+}
+
+void InstanceVersionEditorDialog::rebuildDataPacksWorldSelector() {
+    if (!m_dpWorldCombo) return;
+    const QString prev = m_dpWorldCombo->currentData().toString();
+    m_dpWorldCombo->blockSignals(true);
+    m_dpWorldCombo->clear();
+
+    const auto snap = m_state->installedContentService().snapshot(m_targetId);
+    int idx = 0;
+    bool matchedPrev = false;
+    bool pickedWithPacks = false;
+    for (int i = 0; i < snap.worlds.size(); ++i) {
+        const auto& w = snap.worlds[i];
+        m_dpWorldCombo->addItem(
+            QString("%1  (folder: %2 • %3 pack%4)")
+                .arg(w.displayName, w.folderName).arg(w.dataPacks.size()).arg(w.dataPacks.size() == 1 ? "" : "s"),
+            w.folderName);
+        if (!prev.isEmpty() && w.folderName == prev) {
+            idx = i;
+            matchedPrev = true;
+        } else if (!matchedPrev && !pickedWithPacks && !w.dataPacks.isEmpty()) {
+            idx = i;
+            pickedWithPacks = true;
+        }
+    }
+    if (m_dpWorldCombo->count() > 0) {
+        m_dpWorldCombo->setCurrentIndex(idx);
+    } else {
+        m_dpWorldCombo->addItem("No worlds in this profile yet", "");
+    }
+    m_dpWorldCombo->blockSignals(false);
+}
+
+void InstanceVersionEditorDialog::rebuildDataPacksTable() {
+    if (!m_dpTable || !m_dpWorldCombo) return;
+    const QString wf = m_dpWorldCombo->currentData().toString();
+    const auto snap = m_state->installedContentService().snapshot(m_targetId);
+    const auto* world = snap.findWorld(wf);
+    if (!world) {
+        m_dpTable->setRowCount(0);
+        if (m_dpNbtInfoLbl) m_dpNbtInfoLbl->setText("Create a world in Minecraft or import a world in the Worlds tab to manage world data packs.");
+        return;
+    }
+
+    const QString q = m_dpSearch ? m_dpSearch->text().trimmed() : QString();
+    QVector<InstalledContentItem> filtered;
+    for (const auto& dp : world->dataPacks) {
+        if (!q.isEmpty() && !dp.displayName.contains(q, Qt::CaseInsensitive) && !dp.fileName.contains(q, Qt::CaseInsensitive)) continue;
+        filtered.push_back(dp);
+    }
+
+    m_dpTable->setRowCount(filtered.size());
+    for (int i = 0; i < filtered.size(); ++i) {
+        const auto& dp = filtered[i];
+        auto* nameIt = new QTableWidgetItem(QIcon(IconFactory::installedContentPixmap(dp, 26)), dp.displayName);
+        nameIt->setData(Qt::UserRole, dp.relativePath);
+        m_dpTable->setItem(i, 0, nameIt);
+        m_dpTable->setItem(i, 1, new QTableWidgetItem(dp.packFormatSummary.isEmpty() ? dp.version : dp.packFormatSummary));
+        m_dpTable->setItem(i, 2, new QTableWidgetItem(dp.description.isEmpty() ? dp.compatSummary : dp.description));
+        m_dpTable->setItem(i, 3, new QTableWidgetItem(dp.lastModifiedText));
+        m_dpTable->setItem(i, 4, new QTableWidgetItem(dp.sizeText));
+    }
+    m_dpTable->resizeColumnsToContents();
+
+    if (m_dpNbtInfoLbl) {
+        if (!world->nbtEnabledDataPacks.isEmpty()) {
+            m_dpNbtInfoLbl->setText(QString("Read-only level.dat Enabled DataPacks: %1")
+                                        .arg(world->nbtEnabledDataPacks.join(", ")));
+        } else {
+            m_dpNbtInfoLbl->setText(QString("Showing data packs inside saves/%1/datapacks/.").arg(world->folderName));
+        }
+    }
 }
 
 QWidget* InstanceVersionEditorDialog::buildMpServersPage() {
@@ -1074,7 +1666,7 @@ QWidget* InstanceVersionEditorDialog::buildLaunchSettingsPage() {
     auto* ecLay = new QVBoxLayout(effCard);
     ecLay->setContentsMargins(12, 10, 12, 10);
     ecLay->setSpacing(4);
-    auto* ecHdr = new QLabel("Effective Launch Configuration (Prepared for Milestone 2.2)", effCard);
+    auto* ecHdr = new QLabel("Effective Launch Configuration", effCard);
     ecHdr->setStyleSheet("font-weight: 700;");
     m_effSummaryLbl = new QLabel(effCard);
     m_effSummaryLbl->setObjectName("SecondaryText");
@@ -1409,6 +2001,15 @@ bool InstanceVersionEditorDialog::commitTargetChanges() {
     m_working.startMaximized = m_startMaxChk->isChecked();
     m_working.fullscreen = m_fullscreenChk->isChecked();
     m_working.accountOverrideId = m_accountOverrideCombo->currentData().toString();
+    // Preserve latest live disk content counts managed by InstalledContentService
+    if (const auto* live = m_state->findTarget(m_working.id)) {
+        m_working.mods = live->mods;
+        m_working.worlds = live->worlds;
+        m_working.resourcePacks = live->resourcePacks;
+        m_working.shaderPacks = live->shaderPacks;
+        m_working.dataPacks = live->dataPacks;
+        m_working.texturePacks = live->texturePacks;
+    }
     m_state->updateTarget(m_working);
     return true;
 }

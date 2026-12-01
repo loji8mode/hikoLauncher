@@ -27,7 +27,8 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
       m_javaService(&m_database, &m_paths, this),
       m_javaInstaller(&m_paths, &m_javaService, this),
       m_launcherService(&m_paths, &m_profileRepo, &m_accountRepo, &m_versionService,
-                        &m_loaderMetaService, &m_javaService, &m_settings, &m_systemInfo, this) {
+                        &m_loaderMetaService, &m_javaService, &m_settings, &m_systemInfo, this),
+      m_contentService(&m_database, &m_paths, &m_profileRepo, &m_launcherService, this) {
     m_systemInfo = MockData::probeSystemReadOnly();
 
     // Remaining prototype mock subsystems (catalog, presets, servers, backups)
@@ -60,6 +61,12 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
     connect(&m_javaService, &JavaRuntimeService::logMessage, this, &AppState::addLog);
     connect(&m_javaInstaller, &JavaInstallerService::logMessage, this, &AppState::addLog);
     connect(&m_launcherService, &MinecraftLauncherService::logMessage, this, &AppState::addLog);
+    connect(&m_contentService, &InstalledContentService::logMessage, this, &AppState::addLog);
+    connect(&m_contentService, &InstalledContentService::profileContentChanged,
+            this, &AppState::installedContentChanged);
+    connect(&m_launcherService, &MinecraftLauncherService::gameExited, this, [this](const QString& pid, const CrashDiagnosticReport&) {
+        if (!pid.isEmpty()) m_contentService.refreshProfileAsync(pid);
+    });
     connect(&m_launcherService, &MinecraftLauncherService::gameLogAdded, this, [this](const QString&, const LogEntry& entry) {
         if (m_logs.size() >= 2000) m_logs.removeFirst();
         m_logs.push_back(entry);
@@ -201,6 +208,9 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
         } else {
             m_browseTargetId = m_selectedTargetId;
         }
+
+        // Watch & asynchronously scan active Home and Browse profiles for real local content
+        m_contentService.syncWatchedProfiles({m_selectedTargetId, m_browseTargetId});
     }
 
     // 3. Load cached Minecraft version metadata immediately, then refresh asynchronously if online
@@ -478,6 +488,7 @@ void AppState::setSelectedTarget(const QString& id) {
     if (const auto* sel = m_profileRepo.findById(id)) {
         m_versionService.ensureVersionJavaMetadata(sel->mcVersion, m_offlineMode);
     }
+    m_contentService.syncWatchedProfiles({m_selectedTargetId, m_browseTargetId});
     emit selectionChanged(id);
 }
 
@@ -496,6 +507,7 @@ void AppState::setBrowseTargetProfileId(const QString& id) {
     if (m_database.isOpen()) {
         m_database.setRelationValue("selected_browse_profile_id", id);
     }
+    m_contentService.syncWatchedProfiles({m_selectedTargetId, m_browseTargetId});
     emit browseTargetChanged(id);
 }
 
@@ -523,6 +535,7 @@ QString AppState::addProfile(const LaunchTarget& profile, bool selectAsLaunchTar
 bool AppState::updateTarget(const LaunchTarget& updated, QString* errorOut) {
     const bool ok = m_profileRepo.updateProfile(updated, errorOut);
     if (ok) {
+        m_contentService.refreshProfileAsync(updated.id);
         if (updated.id == m_selectedTargetId) emit selectionChanged(updated.id);
         if (updated.id == m_browseTargetId) emit browseTargetChanged(updated.id);
     }
@@ -562,6 +575,7 @@ QString AppState::duplicateInstance(const QString& id, const QString& newName, Q
 bool AppState::removeTarget(const QString& id, bool deleteLocalFiles, QString* errorOut) {
     const bool ok = m_profileRepo.deleteProfile(id, deleteLocalFiles, errorOut);
     if (ok) {
+        m_contentService.unwatchProfile(id);
         reconcileSelectionsAfterProfileRemoval(id);
     }
     return ok;

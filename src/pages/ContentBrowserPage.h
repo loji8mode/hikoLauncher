@@ -14,27 +14,37 @@
 
 namespace hiko {
 
-// Milestone 1.1 Browse Page (§9–§15):
-// Top control panel (Destination Profile + Presets) + Central Available Content Browser
-// + Right Independent Installed Content Manager visible simultaneously.
+// Browse Page: Top control panel (Destination Profile + Presets) + Central Available Content Browser
+// + Right Independent Real Installed Content Manager (backed by InstalledContentService).
 class ContentBrowserPage : public QWidget {
     Q_OBJECT
 public:
     explicit ContentBrowserPage(AppState* state, QWidget* parent = nullptr);
 
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
 private slots:
     void rebuildProfileSelector();
     void rebuildPresetSelector();
     void rebuildAvailableList();
+    void rebuildInstalledWorldSelector();
     void rebuildInstalledPanel();
 
 private:
     LaunchTarget* targetProfile() const;
+    LocalContentType installedLocalType() const;
     void setBrowseCategory(ContentType type);
     void setInstalledCategory(ContentType type);
     void installProject(const ContentProject& proj);
     void openProjectDetails(const ContentProject& proj);
     void showInstalledItemMenu(const QString& itemId, const QPoint& globalPos);
+    void showInstalledItemDetails(const InstalledContentItem& item);
+    void showInstalledWorldDetails(const InstalledWorldItem& world);
+    void handleAddLocalContent();
+    void handleDroppedPaths(const QStringList& localPaths);
+    void handleRemoveSelectedInstalled();
+    void handleCopySelectedInstalled();
     void updateAdvancedFilterMenu();
 
     AppState* m_state = nullptr;
@@ -61,12 +71,18 @@ private:
     QLabel* m_statusLabel = nullptr;
     QVBoxLayout* m_cardsLay = nullptr;
 
-    // Right Installed Content Panel (independent category)
+    // Right Installed Content Panel (independent category, real InstalledContentService)
     ContentType m_installedCategory = ContentType::Mod;
     QLabel* m_installedTitleLbl = nullptr;
     QLabel* m_installedLockLbl = nullptr;
     QButtonGroup* m_instCatGroup = nullptr;
     QPushButton* m_instMoreBtn = nullptr;
+    QLineEdit* m_instSearch = nullptr;
+    QWidget* m_instWorldRow = nullptr;
+    QComboBox* m_instWorldCombo = nullptr;
+    QPushButton* m_instAddBtn = nullptr;
+    QPushButton* m_instRefreshBtn = nullptr;
+    QPushButton* m_instOpenDirBtn = nullptr;
     QPushButton* m_updateAllBtn = nullptr;
     QListWidget* m_installedList = nullptr;
 };

@@ -115,6 +115,7 @@ QString DataPaths::mediaDir() const { return m_rootDir + "/media"; }
 QString DataPaths::iconsDir() const { return mediaDir() + "/icons"; }
 QString DataPaths::coversDir() const { return mediaDir() + "/covers"; }
 QString DataPaths::cacheDir() const { return m_rootDir + "/cache"; }
+QString DataPaths::contentIconsCacheDir() const { return cacheDir() + "/content_icons"; }
 QString DataPaths::manifestCacheFilePath() const { return cacheDir() + "/mojang_version_manifest_v2.json"; }
 QString DataPaths::logsDir() const { return m_rootDir + "/logs"; }
 QString DataPaths::serversDir() const { return m_rootDir + "/servers"; }
@@ -153,6 +154,16 @@ bool DataPaths::isValidLoaderVersion(const QString& loaderVersion) {
     if (loaderVersion.contains("..") || loaderVersion.contains('/') || loaderVersion.contains('\\')) return false;
     static const QRegularExpression rx("^[A-Za-z0-9._+-]+$");
     return rx.match(loaderVersion).hasMatch();
+}
+
+bool DataPaths::isSafeSingleFileName(const QString& fileName) {
+    if (fileName.isEmpty() || fileName.size() > 200) return false;
+    if (fileName == "." || fileName == "..") return false;
+    if (fileName.contains('/') || fileName.contains('\\')) return false;
+    for (const QChar& ch : fileName) {
+        if (ch.unicode() < 32 || ch.unicode() == 127) return false;
+    }
+    return true;
 }
 
 bool DataPaths::isSafeRelativePath(const QString& relPath) {

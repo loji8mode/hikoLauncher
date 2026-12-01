@@ -546,4 +546,61 @@ QPixmap IconFactory::statusDot(const QColor& color, int size) {
     return pm;
 }
 
+static QPixmap loadRoundedIconFromPath(const QString& path, int size) {
+    if (path.isEmpty() || !QFile::exists(path)) return {};
+    QImageReader reader(path);
+    reader.setAutoTransform(true);
+    const QSize orig = reader.size();
+    if (orig.isValid() && (orig.width() > size * 2 || orig.height() > size * 2)) {
+        QSize sc = orig;
+        sc.scale(size * 2, size * 2, Qt::KeepAspectRatioByExpanding);
+        reader.setScaledSize(sc);
+    }
+    const QImage img = reader.read();
+    if (img.isNull()) return {};
+
+    QPixmap pm(size, size);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setRenderHint(QPainter::SmoothPixmapTransform);
+    QPainterPath clip;
+    clip.addRoundedRect(QRectF(0, 0, size, size), 6.0, 6.0);
+    p.setClipPath(clip);
+    const QPixmap scaled = QPixmap::fromImage(img).scaled(size, size, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+    p.drawPixmap((size - scaled.width()) / 2, (size - scaled.height()) / 2, scaled);
+    return pm;
+}
+
+static ContentType toDisplayContentType(LocalContentType t) {
+    switch (t) {
+        case LocalContentType::Mod: return ContentType::Mod;
+        case LocalContentType::ResourcePack: return ContentType::ResourcePack;
+        case LocalContentType::ShaderPack: return ContentType::ShaderPack;
+        case LocalContentType::DataPack: return ContentType::DataPack;
+        case LocalContentType::World: return ContentType::WorldMap;
+        case LocalContentType::TexturePack: return ContentType::TexturePack;
+    }
+    return ContentType::Mod;
+}
+
+QPixmap IconFactory::installedContentPixmap(const InstalledContentItem& item, int size) {
+    if (!item.iconCachePath.isEmpty()) {
+        const QPixmap custom = loadRoundedIconFromPath(item.iconCachePath, size);
+        if (!custom.isNull()) return custom;
+    }
+    const QString col = item.iconColor.isEmpty() ? "#72D6A0" : item.iconColor;
+    return projectPixmap(item.displayName.isEmpty() ? item.fileName : item.displayName,
+                         col, toDisplayContentType(item.type), size);
+}
+
+QPixmap IconFactory::worldIconPixmap(const InstalledWorldItem& world, int size) {
+    if (!world.iconPath.isEmpty()) {
+        const QPixmap custom = loadRoundedIconFromPath(world.iconPath, size);
+        if (!custom.isNull()) return custom;
+    }
+    return projectPixmap(world.displayName.isEmpty() ? world.folderName : world.displayName,
+                         "#72D6A0", ContentType::WorldMap, size);
+}
+
 } // namespace hiko

@@ -395,7 +395,7 @@ void MinecraftLauncherService::stepLoadOrFetchVersionJson() {
     QNetworkRequest req((QUrl(manifestEntry->url)));
     req.setTransferTimeout(20000);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.2.3");
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.2.4");
 
     const QString expectedSha1 = manifestEntry->sha1;
     m_metaReply = m_nam.get(req);
@@ -599,7 +599,7 @@ void MinecraftLauncherService::stepLoadOrFetchAssetIndex() {
     QNetworkRequest req((QUrl(ai.url)));
     req.setTransferTimeout(20000);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.2.3");
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.2.4");
 
     m_metaReply = m_nam.get(req);
     connect(m_metaReply, &QNetworkReply::finished, this, [this, ai, indexPath]() {

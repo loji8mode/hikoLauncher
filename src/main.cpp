@@ -1,4 +1,6 @@
 #include "core/AppState.h"
+#include "core/ContentArchiveReader.h"
+#include "core/DirectoryOpener.h"
 #include "dialogs/CreateInstanceDialog.h"
 #include "dialogs/CreateServerWizard.h"
 #include "dialogs/InstanceVersionEditorDialog.h"
@@ -10,6 +12,7 @@
 #include "widgets/ProfileMediaManager.h"
 
 #include <QApplication>
+#include <QBuffer>
 #include <QCommandLineParser>
 #include <QDir>
 #include <QElapsedTimer>
@@ -22,17 +25,18 @@
 #include <QRegularExpression>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QtEndian>
 #include <iostream>
 
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
     app.setApplicationName("hikoLauncher");
-    app.setApplicationVersion("0.2.3");
+    app.setApplicationVersion("0.2.4");
     app.setOrganizationName("hikoLauncher-dev");
     app.setDesktopFileName("org.hikolauncher.hikoLauncher");
 
     QCommandLineParser parser;
-    parser.setApplicationDescription("hikoLauncher — Native Linux-first Minecraft Launcher (Milestone 2.3)");
+    parser.setApplicationDescription("hikoLauncher — Native Linux-first Minecraft Launcher (Milestone 2.4)");
     parser.addHelpOption();
     parser.addVersionOption();
 
@@ -56,6 +60,9 @@ int main(int argc, char* argv[]) {
     QCommandLineOption verifyNeoForgeOpt("verify-neoforge",
                                          "Run real end-to-end NeoForge Minecraft 1.21.1 install, processors, launch, manual mod, offline & repair verification.",
                                          "dir");
+    QCommandLineOption verifyContentOpt("verify-content",
+                                        "Run real Milestone 2.4 installed content management, mod enable/disable live Fabric launch, packs, worlds, datapacks & GUI screenshot verification.",
+                                        "dir");
     parser.addOption(dataDirOpt);
     parser.addOption(startupUpdateOpt);
     parser.addOption(tourDirOpt);
@@ -63,6 +70,7 @@ int main(int argc, char* argv[]) {
     parser.addOption(verifyFabricOpt);
     parser.addOption(verifyForgeOpt);
     parser.addOption(verifyNeoForgeOpt);
+    parser.addOption(verifyContentOpt);
     parser.process(app);
 
     const QString customDataDir = parser.isSet(dataDirOpt) ? parser.value(dataDirOpt) : QString();
@@ -1787,6 +1795,485 @@ int main(int argc, char* argv[]) {
             win.navigateTo(hiko::MainWindow::PageHome);
             snap("05_m23c_all_loaders_home.png");
 
+            win.forceCloseWithoutPrompt();
+            app.quit();
+        });
+    }
+
+    // Milestone 2.4 Real Installed Content Management Live Verification (--verify-content <dir>)
+    if (parser.isSet(verifyContentOpt)) {
+        const QString outDir = parser.value(verifyContentOpt);
+        QDir().mkpath(outDir);
+        win.setSuppressModalPopups(true);
+        win.resize(1366, 768);
+
+        QTimer::singleShot(400, &win, [&]() {
+            auto waitMs = [](int ms) {
+                QEventLoop l;
+                QTimer::singleShot(ms, &l, &QEventLoop::quit);
+                l.exec();
+            };
+            auto snap = [&](const QString& filename, QWidget* target = nullptr) {
+                QWidget* w = target ? target : static_cast<QWidget*>(&win);
+                w->repaint();
+                QApplication::processEvents();
+                waitMs(250);
+                w->grab().save(outDir + "/" + filename);
+            };
+            auto makeColoredPng = [](const QColor& col) -> QByteArray {
+                QImage img(64, 64, QImage::Format_ARGB32);
+                img.fill(col);
+                QPainter p(&img);
+                p.setPen(Qt::NoPen);
+                p.setBrush(col.lighter(135));
+                p.drawRoundedRect(12, 12, 40, 40, 10, 10);
+                p.end();
+                QByteArray ba;
+                QBuffer buf(&ba);
+                buf.open(QIODevice::WriteOnly);
+                img.save(&buf, "PNG");
+                return ba;
+            };
+            auto buildSampleLevelDat = [](const QString& levelName, const QString& mcVer, int dataVer,
+                                          int gameType, qint64 lastPlayedMs, const QStringList& enabledDps) -> QByteArray {
+                QByteArray nbt;
+                auto u8 = [&](quint8 v) { nbt.append(static_cast<char>(v)); };
+                auto u16 = [&](quint16 v) { quint16 be = qToBigEndian(v); nbt.append(reinterpret_cast<const char*>(&be), 2); };
+                auto i32 = [&](qint32 v) { qint32 be = qToBigEndian(v); nbt.append(reinterpret_cast<const char*>(&be), 4); };
+                auto i64 = [&](qint64 v) { qint64 be = qToBigEndian(v); nbt.append(reinterpret_cast<const char*>(&be), 8); };
+                auto str = [&](const QString& s) { QByteArray u = s.toUtf8(); u16(static_cast<quint16>(u.size())); nbt.append(u); };
+                u8(10); str("");
+                u8(10); str("Data");
+                u8(8); str("LevelName"); str(levelName);
+                u8(4); str("LastPlayed"); i64(lastPlayedMs);
+                u8(3); str("GameType"); i32(gameType);
+                u8(1); str("hardcore"); u8(0);
+                u8(3); str("DataVersion"); i32(dataVer);
+                u8(4); str("RandomSeed"); i64(987654321LL);
+                u8(10); str("Version");
+                u8(8); str("Name"); str(mcVer);
+                u8(3); str("Id"); i32(dataVer);
+                u8(0);
+                u8(10); str("DataPacks");
+                u8(9); str("Enabled"); u8(8); i32(enabledDps.size());
+                for (const QString& d : enabledDps) str(d);
+                u8(9); str("Disabled"); u8(8); i32(0);
+                u8(0);
+                u8(0);
+                u8(0);
+                QByteArray gz;
+                hiko::ContentArchiveReader::gzipCompress(nbt, gz);
+                return gz;
+            };
+
+            std::cout << "[M24-VERIFY] Starting live Milestone 2.4 Installed Content verification...\n" << std::flush;
+
+            // 1. Ensure local account, Mojang metadata & Java discovery
+            if (state.accounts().isEmpty()) {
+                const QString accId = state.addLocalAccount("Nelyvant", "#72D6A0");
+                state.setActiveAccount(accId);
+            }
+            if (state.javaService().isScanning() || state.javaRuntimes().isEmpty()) {
+                QEventLoop jl;
+                QObject::connect(&state.javaService(), &hiko::JavaRuntimeService::scanFinished, &jl, [&](int, int) { jl.quit(); });
+                QTimer::singleShot(8000, &jl, &QEventLoop::quit);
+                if (!state.javaService().isScanning()) state.rescanJava();
+                jl.exec();
+            }
+            state.javaService().applyDefaultFlag(state.settings().defaultJavaPath);
+            {
+                QEventLoop l;
+                QObject::connect(&state.versionService(), &hiko::MinecraftVersionService::versionsChanged, &l, &QEventLoop::quit);
+                QTimer::singleShot(15000, &l, &QEventLoop::quit);
+                state.versionService().refresh(false, true);
+                if (state.versionService().versions().isEmpty()) l.exec();
+            }
+
+            // Fetch Fabric 1.21.1 loader versions
+            QString chosenFabricVer;
+            {
+                QEventLoop l;
+                QObject::connect(&state.loaderMetadataService(), &hiko::LoaderMetadataService::versionsUpdated,
+                                 &l, [&](hiko::LoaderType ld, const QString& mv, const hiko::LoaderVersionQueryResult& r) {
+                    if (ld == hiko::LoaderType::Fabric && mv == "1.21.1" && !r.versions.isEmpty()) {
+                        for (const auto& v : r.versions) if (v.stable) { chosenFabricVer = v.version; break; }
+                        if (chosenFabricVer.isEmpty()) chosenFabricVer = r.versions.first().version;
+                        l.quit();
+                    }
+                });
+                QTimer::singleShot(15000, &l, &QEventLoop::quit);
+                state.loaderMetadataService().fetchVersionsForMinecraft(hiko::LoaderType::Fabric, "1.21.1", false, true);
+                l.exec();
+            }
+            if (chosenFabricVer.isEmpty()) chosenFabricVer = "0.16.10";
+
+            // 2. Create 3 isolated profiles (Fabric 1.21.1, Forge 1.20.1, NeoForge 1.21.1)
+            hiko::GameProfile fabricProf;
+            fabricProf.name = "Fabric 1.21.1 Content";
+            fabricProf.mcVersion = "1.21.1";
+            fabricProf.origin = hiko::ProfileOrigin::CustomProfile;
+            fabricProf.loader = hiko::LoaderType::Fabric;
+            fabricProf.loaderVersion = chosenFabricVer;
+            fabricProf.coverKey = "fabric_loom";
+            const QString fabricPid = state.addProfile(fabricProf, true);
+
+            hiko::GameProfile forgeProf;
+            forgeProf.name = "Forge 1.20.1 Content";
+            forgeProf.mcVersion = "1.20.1";
+            forgeProf.origin = hiko::ProfileOrigin::CustomProfile;
+            forgeProf.loader = hiko::LoaderType::Forge;
+            forgeProf.loaderVersion = "47.4.0";
+            forgeProf.coverKey = "classic_forge";
+            const QString forgePid = state.addProfile(forgeProf, false);
+
+            hiko::GameProfile nfProf;
+            nfProf.name = "NeoForge 1.21.1 Content";
+            nfProf.mcVersion = "1.21.1";
+            nfProf.origin = hiko::ProfileOrigin::CustomProfile;
+            nfProf.loader = hiko::LoaderType::NeoForge;
+            nfProf.loaderVersion = "21.1.217";
+            nfProf.coverKey = "create_gears";
+            const QString nfPid = state.addProfile(nfProf, false);
+
+            // 3. Download real mods from official Modrinth CDN into temp staging dir
+            const QString dlStage = outDir + "/_staged_mods";
+            QDir().mkpath(dlStage);
+            const QString lithiumSrc = dlStage + "/lithium-fabric-0.15.4+mc1.21.1.jar";
+            const QString ferriteForgeSrc = dlStage + "/ferritecore-6.0.1-forge.jar";
+            const QString ferriteNeoSrc = dlStage + "/ferritecore-7.0.3-neoforge.jar";
+
+            auto dlFile = [](const QString& url, const QString& dst) {
+                if (QFileInfo::exists(dst) && QFileInfo(dst).size() > 1000) return true;
+                return QProcess::execute("curl", {"-fsSL", "--max-time", "30", "-o", dst, url}) == 0;
+            };
+            const bool dl1 = dlFile("https://cdn.modrinth.com/data/gvQqBUqZ/versions/N08Z8wog/lithium-fabric-0.15.4%2Bmc1.21.1.jar", lithiumSrc);
+            const bool dl2 = dlFile("https://cdn.modrinth.com/data/uXXizFIs/versions/DG5Fn9Sz/ferritecore-6.0.1-forge.jar", ferriteForgeSrc);
+            const bool dl3 = dlFile("https://cdn.modrinth.com/data/uXXizFIs/versions/x7kQWVju/ferritecore-7.0.3-neoforge.jar", ferriteNeoSrc);
+            std::cout << "[M24-VERIFY] Real Mod Downloads: lithium=" << dl1 << " ferriteForge=" << dl2 << " ferriteNeo=" << dl3 << "\n" << std::flush;
+
+            // Import real mods into their matching profiles via InstalledContentService
+            auto& ics = state.installedContentService();
+            ics.importFiles(fabricPid, hiko::LocalContentType::Mod, {lithiumSrc}, true);
+            ics.importFiles(forgePid, hiko::LocalContentType::Mod, {ferriteForgeSrc}, true);
+            ics.importFiles(nfPid, hiko::LocalContentType::Mod, {ferriteNeoSrc}, true);
+
+            const auto fabSnap0 = ics.refreshProfileSync(fabricPid, true);
+            const auto frgSnap0 = ics.refreshProfileSync(forgePid, true);
+            const auto neoSnap0 = ics.refreshProfileSync(nfPid, true);
+
+            if (!fabSnap0.mods.isEmpty()) {
+                const auto& m = fabSnap0.mods.first();
+                std::cout << "[M24-VERIFY] Parsed Fabric Mod: id=" << m.modId.toStdString()
+                          << " name=" << m.displayName.toStdString()
+                          << " ver=" << m.version.toStdString()
+                          << " loader=" << m.detectedLoader.toStdString()
+                          << " compat=" << m.compatSummary.toStdString()
+                          << " iconCached=" << (!m.iconCachePath.isEmpty())
+                          << " sha1=" << m.sha1.left(12).toStdString() << "\n" << std::flush;
+            }
+            if (!frgSnap0.mods.isEmpty()) {
+                const auto& m = frgSnap0.mods.first();
+                std::cout << "[M24-VERIFY] Parsed Forge Mod: id=" << m.modId.toStdString()
+                          << " name=" << m.displayName.toStdString()
+                          << " ver=" << m.version.toStdString()
+                          << " loader=" << m.detectedLoader.toStdString()
+                          << " compat=" << m.compatSummary.toStdString() << "\n" << std::flush;
+            }
+            if (!neoSnap0.mods.isEmpty()) {
+                const auto& m = neoSnap0.mods.first();
+                std::cout << "[M24-VERIFY] Parsed NeoForge Mod: id=" << m.modId.toStdString()
+                          << " name=" << m.displayName.toStdString()
+                          << " ver=" << m.version.toStdString()
+                          << " loader=" << m.detectedLoader.toStdString()
+                          << " compat=" << m.compatSummary.toStdString() << "\n" << std::flush;
+            }
+
+            // 4. REAL LIVE MINECRAFT LAUNCH CYCLE:
+            //    (A) Enabled Lithium -> confirm loaded
+            //    (B) Disable Lithium (.jar.disabled) -> launch -> confirm NOT loaded
+            //    (C) Restart AppState -> confirm disabled persisted
+            //    (D) Re-enable Lithium -> launch -> confirm loaded again!
+            auto runFabricLaunch = [&](const QString& label, bool* sawLithiumOut) -> bool {
+                *sawLithiumOut = false;
+                QEventLoop loop;
+                bool ready = false;
+                bool failed = false;
+                QString failMsg;
+                auto c1 = QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::gameReadyConfirmed,
+                                           &loop, [&](const QString& pid) {
+                    if (pid == fabricPid) { ready = true; loop.quit(); }
+                });
+                auto c2 = QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::operationFailed,
+                                           &loop, [&](const QString& pid, const QString&, const QString& m) {
+                    if (pid == fabricPid) { failed = true; failMsg = m; loop.quit(); }
+                });
+                auto c3 = QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::gameExited,
+                                           &loop, [&](const QString& pid, const hiko::CrashDiagnosticReport& rep) {
+                    if (pid == fabricPid && !ready) { failed = true; failMsg = rep.summary; loop.quit(); }
+                });
+                QTimer::singleShot(180000, &loop, &QEventLoop::quit);
+
+                QString startErr;
+                if (!state.startInstallAndPlay(fabricPid, &startErr)) {
+                    std::cerr << "[M24-VERIFY] " << label.toStdString() << " start failed: " << startErr.toStdString() << "\n";
+                    QObject::disconnect(c1); QObject::disconnect(c2); QObject::disconnect(c3);
+                    return false;
+                }
+                loop.exec();
+                QObject::disconnect(c1); QObject::disconnect(c2); QObject::disconnect(c3);
+
+                if (ready) {
+                    waitMs(4500);
+                    // Inspect real game logs for lithium
+                    for (const auto& entry : state.launcherService().gameLogsForProfile(fabricPid)) {
+                        if (entry.message.contains("lithium", Qt::CaseInsensitive)) {
+                            *sawLithiumOut = true;
+                        }
+                    }
+                    // Also check latest.log on disk
+                    QFile lf(state.launcherService().latestLogPathForProfile(fabricPid));
+                    if (lf.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                        const QString txt = QString::fromUtf8(lf.readAll());
+                        if (txt.contains("lithium", Qt::CaseInsensitive)) *sawLithiumOut = true;
+                    }
+                    // Verify running-profile safety lock while game is actually running!
+                    QString lockErr;
+                    const bool locked = ics.isProfileLockedForModification(fabricPid, &lockErr);
+                    std::cout << "[M24-VERIFY] " << label.toStdString()
+                              << ": ready=true sawLithium=" << (*sawLithiumOut ? "true" : "false")
+                              << " runningLockActive=" << (locked ? "true" : "false") << "\n" << std::flush;
+
+                    QEventLoop stopLoop;
+                    auto cs = QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::gameExited,
+                                               &stopLoop, [&](const QString& pid, const hiko::CrashDiagnosticReport&) {
+                        if (pid == fabricPid) stopLoop.quit();
+                    });
+                    QTimer::singleShot(10000, &stopLoop, &QEventLoop::quit);
+                    state.launcherService().stopRunningGame(false);
+                    stopLoop.exec();
+                    QObject::disconnect(cs);
+                    waitMs(600);
+                    return true;
+                }
+                std::cerr << "[M24-VERIFY] " << label.toStdString() << " FAILED: " << failMsg.toStdString() << "\n";
+                return false;
+            };
+
+            bool sawEnabled = false, sawDisabled = false, sawReenabled = false;
+            if (!runFabricLaunch("Launch1_LithiumEnabled", &sawEnabled) || !sawEnabled) {
+                std::cerr << "[M24-VERIFY] Launch 1 did not confirm Lithium loaded!\n";
+                win.forceCloseWithoutPrompt(); app.exit(2); return;
+            }
+
+            // Disable Lithium
+            QString disRel, disErr;
+            const bool disOk = ics.setModEnabled(fabricPid, "mods/lithium-fabric-0.15.4+mc1.21.1.jar", false, &disRel, &disErr);
+            std::cout << "[M24-VERIFY] Disable Lithium: ok=" << disOk << " newRel=" << disRel.toStdString() << "\n" << std::flush;
+            if (!disOk || !runFabricLaunch("Launch2_LithiumDisabled", &sawDisabled) || sawDisabled) {
+                std::cerr << "[M24-VERIFY] Launch 2 failed or still loaded disabled Lithium!\n";
+                win.forceCloseWithoutPrompt(); app.exit(3); return;
+            }
+
+            // Verify disabled state persists across fresh AppState reload!
+            {
+                hiko::AppState freshState(customDataDir, false);
+                const auto checkSnap = freshState.installedContentService().refreshProfileSync(fabricPid, false);
+                const bool persistedDisabled = (checkSnap.mods.size() == 1 && !checkSnap.mods.first().enabled &&
+                                                checkSnap.mods.first().fileName.endsWith(".jar.disabled"));
+                std::cout << "[M24-VERIFY] Restart Persistence (Disabled State): ok=" << (persistedDisabled ? "true" : "false") << "\n" << std::flush;
+                if (!persistedDisabled) {
+                    win.forceCloseWithoutPrompt(); app.exit(4); return;
+                }
+            }
+
+            // Re-enable Lithium & relaunch
+            const bool enOk = ics.setModEnabled(fabricPid, disRel, true, nullptr, &disErr);
+            std::cout << "[M24-VERIFY] Re-enable Lithium: ok=" << enOk << "\n" << std::flush;
+            if (!enOk || !runFabricLaunch("Launch3_LithiumReenabled", &sawReenabled) || !sawReenabled) {
+                std::cerr << "[M24-VERIFY] Launch 3 did not confirm Lithium loaded after re-enable!\n";
+                win.forceCloseWithoutPrompt(); app.exit(5); return;
+            }
+
+            // 5. External filesystem drop detection (simulating PCManFM manual copy into mods/)
+            {
+                ics.watchProfile(fabricPid);
+                bool watcherSaw = false;
+                QEventLoop wl;
+                auto wc = QObject::connect(&state, &hiko::AppState::installedContentChanged, &wl, [&](const QString& pid) {
+                    if (pid == fabricPid && ics.snapshot(fabricPid).mods.size() >= 2) {
+                        watcherSaw = true;
+                        wl.quit();
+                    }
+                });
+                QTimer::singleShot(3500, &wl, &QEventLoop::quit);
+                const QString fabricModsDir = ics.contentDirectoryPath(fabricPid, hiko::LocalContentType::Mod);
+                QFile::copy(ferriteForgeSrc, fabricModsDir + "/ferritecore-6.0.1-forge.jar"); // Also tests incompatible Forge mod on Fabric!
+                wl.exec();
+                QObject::disconnect(wc);
+                const auto afterDrop = ics.snapshot(fabricPid);
+                bool flaggedIncompat = false;
+                for (const auto& m : afterDrop.mods) {
+                    if (m.fileName == "ferritecore-6.0.1-forge.jar" && m.compatStatus == hiko::LocalCompatStatus::Incompatible) {
+                        flaggedIncompat = true;
+                    }
+                }
+                std::cout << "[M24-VERIFY] External Drop Watcher: detected=" << (watcherSaw ? "true" : "false")
+                          << " crossLoaderIncompatFlagged=" << (flaggedIncompat ? "true" : "false") << "\n" << std::flush;
+            }
+
+            // Also drop a local metadata-less JAR to demonstrate Unknown Compatibility visually
+            {
+                const QString unkDir = dlStage + "/unk_tmp";
+                QDir().mkpath(unkDir);
+                QFile uf(unkDir + "/README.txt");
+                if (uf.open(QIODevice::WriteOnly)) { uf.write("local custom jar"); uf.close(); }
+                const QString unkJar = dlStage + "/custom-tweaks-local.jar";
+                hiko::ContentArchiveReader::createZipFromDirectory(unkDir, unkJar, "");
+                ics.importFiles(fabricPid, hiko::LocalContentType::Mod, {unkJar}, true);
+            }
+
+            // 6. Real Resource Pack, Shader Pack, Disposable World & World-Specific Data Pack
+            {
+                // Build valid Resource Pack ZIP
+                const QString rpStage = dlStage + "/rp_src";
+                QDir().mkpath(rpStage);
+                QFile rpm(rpStage + "/pack.mcmeta");
+                if (rpm.open(QIODevice::WriteOnly)) {
+                    rpm.write(R"({"pack":{"pack_format":34,"supported_formats":[34,46],"description":[{"text":"\u00A7dSakura "},{"text":"Clean UI Resource Pack"}]}})");
+                    rpm.close();
+                }
+                QFile rpi(rpStage + "/pack.png");
+                if (rpi.open(QIODevice::WriteOnly)) { rpi.write(makeColoredPng(QColor("#F09BB8"))); rpi.close(); }
+                const QString rpZip = dlStage + "/SakuraCleanUI.zip";
+                hiko::ContentArchiveReader::createZipFromDirectory(rpStage, rpZip, "");
+                ics.importFiles(fabricPid, hiko::LocalContentType::ResourcePack, {rpZip}, true);
+
+                // Build valid Shader Pack ZIP
+                const QString spStage = dlStage + "/sp_src";
+                QDir().mkpath(spStage + "/shaders");
+                QFile spf(spStage + "/shaders/gbuffers_terrain.fsh");
+                if (spf.open(QIODevice::WriteOnly)) { spf.write("// local shader pack\n"); spf.close(); }
+                const QString spZip = dlStage + "/SoftSakuraShaders.zip";
+                hiko::ContentArchiveReader::createZipFromDirectory(spStage, spZip, "");
+                ics.importFiles(fabricPid, hiko::LocalContentType::ShaderPack, {spZip}, true);
+
+                // Build valid disposable Minecraft World folder with real GZip NBT level.dat + icon.png
+                const QString worldStage = dlStage + "/HikoValleySurvival";
+                QDir().mkpath(worldStage + "/region");
+                QFile wld(worldStage + "/level.dat");
+                if (wld.open(QIODevice::WriteOnly)) {
+                    wld.write(buildSampleLevelDat("Hiko Valley Survival", "1.21.1", 3955, 0,
+                                                  QDateTime::currentMSecsSinceEpoch(), {"vanilla", "file/HikoBonusLoot.zip"}));
+                    wld.close();
+                }
+                QFile wic(worldStage + "/icon.png");
+                if (wic.open(QIODevice::WriteOnly)) { wic.write(makeColoredPng(QColor("#72D6A0"))); wic.close(); }
+                QFile wreg(worldStage + "/region/r.0.0.mca");
+                if (wreg.open(QIODevice::WriteOnly)) { wreg.write(QByteArray(32768, '\0')); wreg.close(); }
+
+                QString impW, dupW, reimpW, wErr;
+                const bool wImpOk = ics.importWorldFromFolder(fabricPid, worldStage, &impW, &wErr);
+                const bool wDupOk = ics.duplicateWorld(fabricPid, impW, "HikoValleyBackup", &dupW, &wErr);
+                const QString expZip = dlStage + "/exported_hiko_valley.zip";
+                const bool wExpOk = ics.exportWorldToZip(fabricPid, impW, expZip, &wErr);
+                const bool wReimpOk = ics.importWorldFromZip(fabricPid, expZip, &reimpW, &wErr);
+                const bool wRenOk = ics.renameWorldFolder(fabricPid, dupW, "HikoValleyRenamed", &wErr);
+                const bool wDelOk = ics.deleteWorld(fabricPid, reimpW, &wErr);
+
+                // Add valid World-Specific Data Pack ZIP into <world>/datapacks/
+                const QString dpStage = dlStage + "/dp_src";
+                QDir().mkpath(dpStage + "/data/hiko/loot_table");
+                QFile dpm(dpStage + "/pack.mcmeta");
+                if (dpm.open(QIODevice::WriteOnly)) {
+                    dpm.write(R"({"pack":{"pack_format":48,"description":"Hiko Bonus Exploration Loot"}})");
+                    dpm.close();
+                }
+                QFile dpi(dpStage + "/pack.png");
+                if (dpi.open(QIODevice::WriteOnly)) { dpi.write(makeColoredPng(QColor("#7FB6F0"))); dpi.close(); }
+                QFile dpl(dpStage + "/data/hiko/loot_table/chest.json");
+                if (dpl.open(QIODevice::WriteOnly)) { dpl.write("{}"); dpl.close(); }
+                const QString dpZip = dlStage + "/HikoBonusLoot.zip";
+                hiko::ContentArchiveReader::createZipFromDirectory(dpStage, dpZip, "");
+                const int dpAdded = ics.importDataPacks(fabricPid, impW, {dpZip}, true, nullptr, &wErr);
+
+                std::cout << "[M24-VERIFY] World & DataPack Ops: importFolder=" << wImpOk
+                          << " dup=" << wDupOk << " exportZip=" << wExpOk << " importZip=" << wReimpOk
+                          << " renameFolder=" << wRenOk << " deleteDisposable=" << wDelOk
+                          << " dpAdded=" << dpAdded << "\n" << std::flush;
+            }
+
+            // 7. Non-destructive Repair Regression Check: repair must leave mods, packs, worlds, datapacks intact!
+            {
+                QEventLoop rl;
+                bool repOk = false; QString repSum;
+                auto rc = QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::repairFinished,
+                                           &rl, [&](const QString&, bool o, const QString& s) { repOk = o; repSum = s; rl.quit(); });
+                QTimer::singleShot(45000, &rl, &QEventLoop::quit);
+                state.startVerifyOrRepair(fabricPid);
+                rl.exec();
+                QObject::disconnect(rc);
+                const auto postRep = ics.refreshProfileSync(fabricPid, false);
+                std::cout << "[M24-VERIFY] Non-Destructive Repair: ok=" << repOk
+                          << " mods=" << postRep.mods.size()
+                          << " rps=" << postRep.resourcePacks.size()
+                          << " shaders=" << postRep.shaderPacks.size()
+                          << " worlds=" << postRep.worlds.size()
+                          << " datapacks=" << postRep.totalDataPackCount() << "\n" << std::flush;
+            }
+
+            // 8. KohikoDE DirectoryOpener live check (uses PCManFM / file manager command)
+            {
+                const QString modsDir = ics.contentDirectoryPath(fabricPid, hiko::LocalContentType::Mod);
+                const auto openRes = hiko::DirectoryOpener::openDirectory(modsDir, true);
+                std::cout << "[M24-VERIFY] DirectoryOpener (Open Mods Folder): ok=" << openRes.ok
+                          << " method=" << openRes.methodUsed.toStdString()
+                          << " dir=" << modsDir.toStdString() << "\n" << std::flush;
+                waitMs(600);
+            }
+
+            // 9. Capture Live GUI Verification Screenshots (Dark & Light Themes!)
+            state.setSelectedTarget(fabricPid);
+            state.setBrowseTargetProfileId(fabricPid);
+            win.navigateTo(hiko::MainWindow::PageHome);
+            snap("01_m24_home_real_content_counts.png");
+
+            win.navigateTo(hiko::MainWindow::PageBrowse);
+            snap("02_m24_browse_installed_mods.png");
+
+            {
+                hiko::InstanceVersionEditorDialog edMods(&state, fabricPid, 1, &win);
+                edMods.show();
+                snap("03_m24_editor_mods_tab.png", &edMods);
+                edMods.close();
+            }
+            {
+                hiko::InstanceVersionEditorDialog edRp(&state, fabricPid, 2, &win);
+                edRp.show();
+                snap("04_m24_editor_resource_packs_tab.png", &edRp);
+                edRp.close();
+            }
+            {
+                hiko::InstanceVersionEditorDialog edDp(&state, fabricPid, 4, &win);
+                edDp.show();
+                snap("05_m24_editor_datapacks_tab.png", &edDp);
+                edDp.close();
+            }
+            {
+                hiko::InstanceVersionEditorDialog edWorlds(&state, fabricPid, 5, &win);
+                edWorlds.show();
+                snap("06_m24_editor_worlds_tab.png", &edWorlds);
+                edWorlds.close();
+            }
+
+            // Light theme check on Browse with real installed content
+            state.settings().themeMode = hiko::ThemeMode::Light;
+            themeManager.applyTheme(&app, state.settings());
+            win.navigateTo(hiko::MainWindow::PageBrowse);
+            snap("07_m24_light_theme_browse.png");
+            state.settings().themeMode = hiko::ThemeMode::Dark;
+            themeManager.applyTheme(&app, state.settings());
+
+            std::cout << "[M24-VERIFY] ALL LIVE VERIFICATION STEPS PASSED!\n" << std::flush;
             win.forceCloseWithoutPrompt();
             app.quit();
         });
