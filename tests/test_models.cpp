@@ -14,6 +14,7 @@
 #include "core/RemoteMediaCache.h"
 #include "core/ContentProvider.h"
 #include "core/ModrinthProvider.h"
+#include "core/CurseForgeProvider.h"
 #include "core/ContentInstallService.h"
 #include "core/JavaInstallerService.h"
 #include "core/JavaRuntimeService.h"
@@ -2479,6 +2480,156 @@ versionRange="[1.21.1,1.21.2)"
               "Modrinth offline search must serve cached results cleanly");
     }
 
-    std::cout << "hiko_models_test PASSED (all 48 Milestone 2.0–3.0B persistence, Java, metadata, Modrinth provider & safety suites verified)\n";
+    // ================= Milestone 3.0C: CurseForge Provider Deterministic Tests =================
+
+    // 49. CurseForge URL Building, Unconfigured Key State, Search/Details/Files Parsing, HTML Sanitization, Distribution Restrictions & Murmur2
+    {
+        hiko::ProviderSearchQuery q;
+        q.contentType = hiko::ContentType::Mod;
+        q.queryText = "jei";
+        q.mcVersion = "1.20.1";
+        q.loader = "Forge";
+        q.sortMode = hiko::SearchSortMode::Downloads;
+        q.offset = 0;
+        q.limit = 20;
+        q.requestId = 77;
+
+        const QUrl cfUrl = hiko::CurseForgeProvider::buildSearchUrl(q);
+        const QString cfUrlStr = QUrl::fromPercentEncoding(cfUrl.toEncoded());
+        CHECK(cfUrlStr.startsWith("https://api.curseforge.com/v1/mods/search?"), "CurseForge search endpoint");
+        CHECK(cfUrlStr.contains("gameId=432") && cfUrlStr.contains("classId=6")
+                  && cfUrlStr.contains("gameVersion=1.20.1") && cfUrlStr.contains("modLoaderType=1")
+                  && cfUrlStr.contains("searchFilter=jei"),
+              "CurseForge search URL includes gameId, classId, version, loader & query");
+
+        // Unconfigured provider must report RequiresConfiguration and refuse live search cleanly
+        QTemporaryDir cfDir;
+        hiko::AppState st(cfDir.path(), false);
+        hiko::ProviderCache cache(&st.database());
+        hiko::CurseForgeProvider cf(&cache);
+        CHECK(!cf.hasApiKey() && cf.descriptor().state == hiko::ProviderRuntimeState::RequiresConfiguration,
+              "CurseForge without API key must report RequiresConfiguration");
+        hiko::ProviderSearchPage unconfPage;
+        QObject::connect(&cf, &hiko::IContentProvider::searchFinished, [&](const hiko::ProviderSearchPage& p) { unconfPage = p; });
+        cf.search(q);
+        CHECK(!unconfPage.ok && unconfPage.errorMessage.contains("API key", Qt::CaseInsensitive),
+              "Unconfigured CurseForge search must return actionable configuration error");
+
+        // Parse deterministic CurseForge search fixture
+        const QByteArray cfSearchFixture = R"JSON({
+            "data": [{
+                "id": 238222, "slug": "jei", "name": "Just Enough Items (JEI)",
+                "summary": "View items and recipes.",
+                "classId": 6, "downloadCount": 310000000, "thumbsUpCount": 14000,
+                "dateModified": "2026-09-12T08:00:00Z", "allowModDistribution": true,
+                "authors": [{"name": "mezz"}],
+                "logo": {"url": "https://media.forgecdn.net/avatars/jei.png"},
+                "links": {"websiteUrl": "https://www.curseforge.com/minecraft/mc-mods/jei", "sourceUrl": "https://github.com/mezz/JustEnoughItems"},
+                "categories": [{"name": "Map and Information"}],
+                "latestFilesIndexes": [{"gameVersion": "1.20.1", "modLoader": 1}, {"gameVersion": "1.21.1", "modLoader": 6}]
+            }],
+            "pagination": {"index": 0, "pageSize": 20, "resultCount": 1, "totalCount": 1}
+        })JSON";
+        QString perr;
+        const auto cfPage = hiko::CurseForgeProvider::parseSearchResponse(cfSearchFixture, q, &perr);
+        CHECK(cfPage.ok && cfPage.totalHits == 1 && cfPage.items.size() == 1 && cfPage.requestId == 77,
+              "CurseForge search response parsed");
+        CHECK(cfPage.items.first().projectId == "238222" && cfPage.items.first().authors.contains("mezz")
+                  && cfPage.items.first().loaders.contains("Forge") && cfPage.items.first().loaders.contains("NeoForge"),
+              "CurseForge search hit metadata & loaders");
+
+        // HTML description sanitization must strip active script/style/iframe tags
+        const QString dirtyHtml = "<p>Hello <b>JEI</b></p><script>alert(1)</script><style>body{display:none}</style><iframe src=\"https://evil.example\"></iframe><a href=\"https://github.com/mezz/JustEnoughItems\">Repo</a>";
+        const QString cleanHtml = hiko::CurseForgeProvider::sanitizeHtmlDescription(dirtyHtml);
+        CHECK(!cleanHtml.contains("<script", Qt::CaseInsensitive)
+                  && !cleanHtml.contains("alert(1)")
+                  && !cleanHtml.contains("<iframe", Qt::CaseInsensitive)
+                  && !cleanHtml.contains("<style", Qt::CaseInsensitive)
+                  && cleanHtml.contains("Hello"),
+              "CurseForge HTML description sanitization strips scripts, styles & iframes safely");
+
+        // Project details fixture
+        const QByteArray cfModFixture = R"JSON({
+            "data": {
+                "id": 238222, "slug": "jei", "name": "Just Enough Items (JEI)",
+                "summary": "Recipe viewer.", "classId": 6, "allowModDistribution": true,
+                "authors": [{"name": "mezz"}],
+                "links": {"websiteUrl": "https://www.curseforge.com/minecraft/mc-mods/jei", "sourceUrl": "https://github.com/mezz/JustEnoughItems"},
+                "screenshots": [{"url": "https://media.forgecdn.net/s1.png", "title": "Recipes"}]
+            }
+        })JSON";
+        const QByteArray cfDescFixture = R"({"data":"<p>Safe description</p><script>bad()</script>"})";
+        const auto cfDet = hiko::CurseForgeProvider::parseProjectDetailsResponse(cfModFixture, cfDescFixture, &perr);
+        CHECK(cfDet.loaded && cfDet.bodyFormat == "plain" && cfDet.fullDescription.contains("Safe description")
+                  && !cfDet.fullDescription.contains("bad()") && cfDet.gallery.size() == 1,
+              "CurseForge project details & sanitized HTML parsed");
+
+        // Files parsing: normal file AND restricted allowModDistribution=false / null downloadUrl file
+        const QByteArray cfFilesFixture = R"({
+            "data": [
+                {
+                    "id": 555001, "modId": 238222, "displayName": "jei-1.20.1-forge-15.20.0.105.jar",
+                    "fileName": "jei-1.20.1-forge-15.20.0.105.jar", "releaseType": 1,
+                    "fileLength": 1234567, "fileDate": "2026-08-01T00:00:00Z",
+                    "downloadUrl": "https://edge.forgecdn.net/files/555/001/jei.jar",
+                    "gameVersions": ["1.20.1", "Forge"],
+                    "hashes": [{"value": "0123456789abcdef0123456789abcdef01234567", "algo": 1}],
+                    "dependencies": [{"modId": 306612, "relationType": 3}]
+                },
+                {
+                    "id": 555002, "modId": 238222, "displayName": "jei-restricted.jar",
+                    "fileName": "jei-restricted.jar", "releaseType": 2,
+                    "fileLength": 999999, "fileDate": "2026-08-02T00:00:00Z",
+                    "downloadUrl": null,
+                    "gameVersions": ["1.20.1", "Forge"],
+                    "hashes": [], "dependencies": []
+                }
+            ]
+        })";
+        const auto cfFiles = hiko::CurseForgeProvider::parseFilesResponse(
+            cfFilesFixture, "https://www.curseforge.com/minecraft/mc-mods/jei", true, &perr);
+        CHECK(cfFiles.size() == 2, "Both CurseForge files parsed");
+        CHECK(cfFiles[0].allowsDirectDownload && cfFiles[0].primaryFile() != nullptr
+                  && cfFiles[0].primaryFile()->sha1 == "0123456789abcdef0123456789abcdef01234567"
+                  && cfFiles[0].dependencies.size() == 1
+                  && cfFiles[0].dependencies.first().type == hiko::RemoteDependencyType::Required,
+              "Allowed CurseForge file parsed with SHA-1 and required dependency");
+        CHECK(!cfFiles[1].allowsDirectDownload
+                  && cfFiles[1].officialPageUrl.contains("curseforge.com"),
+              "Restricted CurseForge file strictly disables direct download and provides official page URL");
+
+        // Also when project-level allowModDistribution is false, even a file with a downloadUrl is blocked
+        const auto cfBlocked = hiko::CurseForgeProvider::parseFilesResponse(
+            cfFilesFixture, "https://www.curseforge.com/minecraft/mc-mods/jei", false, &perr);
+        CHECK(cfBlocked.size() == 2 && !cfBlocked[0].allowsDirectDownload,
+              "Project-level allowModDistribution=false must block direct download");
+
+        // MurmurHash2 whitespace-stripped fingerprinting & fingerprint response matching
+        const quint32 fp1 = hiko::CurseForgeProvider::computeMurmur2Fingerprint("hello world\r\n\t!");
+        const quint32 fp2 = hiko::CurseForgeProvider::computeMurmur2Fingerprint("helloworld!");
+        CHECK(fp1 != 0 && fp1 == fp2, "CurseForge MurmurHash2 must strip whitespace bytes (0x09,0x0A,0x0D,0x20)");
+
+        hiko::InstalledContentItem cfLocal;
+        cfLocal.relativePath = "mods/jei-1.20.1.jar";
+        QHash<quint32, hiko::InstalledContentItem> fpMap;
+        fpMap.insert(fp1, cfLocal);
+        const QByteArray fpResp = QString(R"({"data":{"exactMatches":[{"id":238222,"file":{"id":555001,"fileFingerprint":%1,"displayName":"jei-1.20.1.jar"}}]}})")
+                                      .arg(fp1).toUtf8();
+        const auto fpMatches = hiko::CurseForgeProvider::parseFingerprintsResponse(fpResp, fpMap);
+        CHECK(fpMatches.size() == 1 && fpMatches.first().projectId == "238222" && fpMatches.first().versionId == "555001",
+              "CurseForge fingerprint match identifies local mod accurately");
+
+        // Configured provider in offline mode serves cached CurseForge results cleanly
+        cf.setApiKey("test-placeholder-key-not-real");
+        cf.setOfflineMode(true);
+        cache.put("curseforge:search:" + cfUrl.toString(), hiko::ProviderId::CurseForge, "search", cfSearchFixture, 60000);
+        hiko::ProviderSearchPage cachedCfPage;
+        QObject::connect(&cf, &hiko::IContentProvider::searchFinished, [&](const hiko::ProviderSearchPage& p) { cachedCfPage = p; });
+        cf.search(q);
+        CHECK(cachedCfPage.ok && cachedCfPage.fromCache && cachedCfPage.items.size() == 1 && cachedCfPage.items.first().projectId == "238222",
+              "Configured CurseForge offline search serves cached results cleanly");
+    }
+
+    std::cout << "hiko_models_test PASSED (all 49 Milestone 2.0–3.0C persistence, Java, metadata, Modrinth & CurseForge suites verified)\n";
     return 0;
 }
