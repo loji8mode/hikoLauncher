@@ -9,6 +9,11 @@
 #include "core/DownloadManager.h"
 #include "core/ForgeInstallerProcessor.h"
 #include "core/InstalledContentService.h"
+#include "core/ContentProviderModels.h"
+#include "core/ProviderCache.h"
+#include "core/RemoteMediaCache.h"
+#include "core/ContentProvider.h"
+#include "core/ContentInstallService.h"
 #include "core/JavaInstallerService.h"
 #include "core/JavaRuntimeService.h"
 #include "core/LaunchConfig.h"
@@ -1659,8 +1664,9 @@ int main(int argc, char* argv[]) {
         }
 
         hiko::AppState st(m24MigDir.path(), false);
-        CHECK(st.isDatabaseHealthy(), "v2 -> v3 migration must succeed");
-        CHECK(st.database().schemaVersion() == 3, "Database must now be schema v3");
+        CHECK(st.isDatabaseHealthy(), "v2 -> v4 migration must succeed");
+        CHECK(st.database().schemaVersion() == hiko::Database::kCurrentSchemaVersion,
+              "Database must migrate cleanly to current schema version");
         CHECK(st.findTarget("v2-prof-001") != nullptr, "v2 profile must be preserved");
         CHECK(st.accounts().size() == 1 && st.accounts().first().username == "Nelyvant", "v2 account must be preserved");
         QSqlQuery checkTbl(st.database().connection());
@@ -2231,6 +2237,140 @@ versionRange="[1.21.1,1.21.2)"
                   << coldMs << " ms, warm(cached)=" << warmMs << " ms\n";
     }
 
-    std::cout << "hiko_models_test PASSED (all 44 Milestone 2.0–2.4 persistence, Java, metadata, Fabric/Forge/NeoForge, installed content, NBT worlds, security & benchmark suites verified)\n";
+    // ================= Milestone 3.0A: Unified Provider Infrastructure Tests =================
+
+    // 45. SQLite Schema v3 -> v4 Migration, ProviderCache TTL/Bounds, Provider Registry & Secret Redaction
+    {
+        QTemporaryDir p30Dir;
+        CHECK(p30Dir.isValid(), "3.0A temp dir");
+        hiko::AppState st(p30Dir.path(), false);
+        CHECK(st.isDatabaseHealthy() && st.database().schemaVersion() == 4, "Fresh DB must initialize at schema v4");
+
+        // Verify v4 tables exist
+        QSqlQuery q(st.database().connection());
+        CHECK(q.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='provider_api_cache'") && q.next(),
+              "provider_api_cache table must exist");
+        CHECK(q.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='provider_configs'") && q.next(),
+              "provider_configs table must exist");
+        CHECK(q.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='project_identity_links'") && q.next(),
+              "project_identity_links table must exist");
+
+        // ProviderCache put/get, expiration, clearForProvider
+        hiko::ProviderCache cache(&st.database(), 512 * 1024);
+        CHECK(cache.put("mr:search:test", hiko::ProviderId::Modrinth, "search", R"({"hits":[]})", 60000), "Cache put");
+        const auto hit = cache.get("mr:search:test");
+        CHECK(hit.found && !hit.expired && hit.payload == R"({"hits":[]})", "Cache hit fresh");
+        CHECK(cache.clearForProvider(hiko::ProviderId::Modrinth), "Clear provider cache");
+        CHECK(!cache.get("mr:search:test").found, "Cleared cache must not return entry");
+
+        // ContentProviderRegistry enable/priority persistence + 0600 secret storage & redaction
+        hiko::ContentProviderRegistry reg(&st.dataPaths(), &cache);
+        CHECK(reg.allProviderDescriptors().size() >= 10, "Registry must expose full provider roadmap");
+        CHECK(reg.descriptorFor(hiko::ProviderId::PlanetMinecraft).state == hiko::ProviderRuntimeState::NotImplemented,
+              "No-API providers must remain honestly Not Implemented");
+        CHECK(reg.setProviderEnabled(hiko::ProviderId::GitLab, false), "Disable GitLab provider");
+        CHECK(!reg.descriptorFor(hiko::ProviderId::GitLab).userEnabled, "GitLab disabled state reflected");
+        const QString fakeSecret = "cf_live_super_secret_test_key_99887766";
+        CHECK(reg.setCurseForgeApiKey(fakeSecret), "Save CurseForge API key");
+        CHECK(reg.hasCurseForgeApiKey(), "CurseForge key detected");
+        CHECK(!reg.maskedCurseForgeApiKey().contains("super_secret"), "Masked API key must never expose secret body");
+        const QString redacted = reg.redactSecrets("Error with key " + fakeSecret + " in header");
+        CHECK(!redacted.contains(fakeSecret) && redacted.contains("[REDACTED_API_KEY]"), "Secret redaction must scrub API key");
+
+        // Verify 0600 permissions on provider_secrets.ini
+        const QFileDevice::Permissions perms = QFileInfo(st.dataPaths().providerSecretsFilePath()).permissions();
+        CHECK(!(perms & QFileDevice::ReadGroup) && !(perms & QFileDevice::ReadOther),
+              "Secrets file must not be group/world readable");
+
+        // Reload registry to confirm SQLite provider_configs + secret persistence
+        hiko::ContentProviderRegistry regReload(&st.dataPaths(), &cache);
+        CHECK(!regReload.descriptorFor(hiko::ProviderId::GitLab).userEnabled, "Persisted provider enable state reloaded");
+        CHECK(regReload.hasCurseForgeApiKey(), "Persisted CurseForge key reloaded");
+    }
+
+    // 46. Conservative Canonical Identity Matching (verified repo link merges; identical name NEVER merges!)
+    {
+        QTemporaryDir idDir;
+        CHECK(idDir.isValid(), "Identity test dir");
+        hiko::AppState st(idDir.path(), false);
+        hiko::ProviderCache cache(&st.database());
+
+        CHECK(hiko::CanonicalIdentityMatcher::normalizeRepositoryUrl("https://github.com/CaffeineMC/lithium.git/") == "github.com/caffeinemc/lithium",
+              "Normalize GitHub URL");
+
+        // Same name, NO shared repo -> must NEVER merge!
+        hiko::RemoteProjectSummary a;
+        a.providerId = hiko::ProviderId::Modrinth; a.projectId = "mr_1"; a.name = "Magic Mod"; a.contentType = hiko::ContentType::Mod;
+        hiko::RemoteProjectSummary b;
+        b.providerId = hiko::ProviderId::CurseForge; b.projectId = "cf_1"; b.name = "Magic Mod"; b.contentType = hiko::ContentType::Mod;
+        const auto unmerged = hiko::CanonicalIdentityMatcher::mergeVerifiedMultiSource({a, b}, &cache);
+        CHECK(unmerged.size() == 2, "Identical names without verified evidence must NEVER merge");
+
+        // Same verified GitHub repo across Modrinth & CurseForge -> merges cleanly with alternateSources!
+        hiko::RemoteProjectSummary mrLit;
+        mrLit.providerId = hiko::ProviderId::Modrinth; mrLit.projectId = "gvQqBUqZ"; mrLit.name = "Lithium";
+        mrLit.sourceRepoUrl = "https://github.com/CaffeineMC/lithium";
+        hiko::RemoteProjectSummary cfLit;
+        cfLit.providerId = hiko::ProviderId::CurseForge; cfLit.projectId = "360438"; cfLit.name = "Lithium (Fabric)";
+        cfLit.sourceRepoUrl = "https://github.com/CaffeineMC/lithium.git";
+        const auto merged = hiko::CanonicalIdentityMatcher::mergeVerifiedMultiSource({mrLit, cfLit}, &cache);
+        CHECK(merged.size() == 1 && merged.first().alternateSources.size() == 1 &&
+              merged.first().alternateSources.first().providerId == hiko::ProviderId::CurseForge &&
+              merged.first().alternateSources.first().evidenceType == "source_repo_url",
+              "Verified shared upstream repository must merge cleanly across providers");
+    }
+
+    // 47. ContentInstallService Preview, Dependency Inspection, Running-Profile Lock, Modpack Guard & SHA-512 Verification
+    {
+        QTemporaryDir instDir;
+        CHECK(instDir.isValid(), "Install service test dir");
+        hiko::AppState st(instDir.path(), false);
+        hiko::GameProfile gp;
+        gp.name = "Fabric 1.21.1 InstallTest"; gp.mcVersion = "1.21.1"; gp.loader = hiko::LoaderType::Fabric; gp.loaderVersion = "0.20.1";
+        const QString pid = st.addProfile(gp, true);
+
+        hiko::ContentInstallService installSvc(&st.database(), &st.dataPaths(), &st.profileRepository(), &st.installedContentService());
+
+        // Test SHA-512 computation & validation
+        const QString testFile = instDir.path() + "/sha_test.bin";
+        QFile tf(testFile);
+        CHECK(tf.open(QIODevice::WriteOnly), "Write sha test file");
+        tf.write("hello hikoLauncher 3.0");
+        tf.close();
+        const QString sha1 = hiko::DownloadManager::computeFileSha1(testFile);
+        const QString sha512 = hiko::DownloadManager::computeFileSha512(testFile);
+        CHECK(sha1.size() == 40 && sha512.size() == 128, "SHA-1 (40) and SHA-512 (128) hex lengths");
+        CHECK(hiko::DownloadManager::isFileValidOnDisk(testFile, sha1, 22, sha512), "SHA-512 + SHA-1 valid check passes");
+        CHECK(!hiko::DownloadManager::isFileValidOnDisk(testFile, sha1, 22, QString(128, '0')), "Wrong SHA-512 must fail validation");
+
+        // Build preview with missing required dependency & verify honest reporting
+        hiko::RemoteProjectSummary proj;
+        proj.providerId = hiko::ProviderId::Modrinth; proj.projectId = "iris_id"; proj.name = "Iris Shaders"; proj.contentType = hiko::ContentType::Mod;
+        hiko::RemoteVersionInfo ver;
+        ver.providerId = hiko::ProviderId::Modrinth; ver.projectId = "iris_id"; ver.versionId = "v1";
+        ver.mcVersions = {"1.21.1"}; ver.loaders = {"Fabric"};
+        ver.dependencies.push_back({hiko::ProviderId::Modrinth, "AANobbMI", "", "", "Sodium", hiko::RemoteDependencyType::Required});
+        ver.files.push_back({"iris-1.8.jar", "https://cdn.modrinth.com/data/x/iris-1.8.jar", 1024, true, "", "", "", 0});
+
+        const auto prev = installSvc.buildInstallPreview(pid, proj, ver);
+        CHECK(prev.matchesProfileMcVersion && prev.matchesProfileLoader, "Matching Fabric 1.21.1 preview");
+        CHECK(prev.hasMissingRequiredDependencies(), "Missing required Sodium dependency must be flagged");
+
+        // Running-profile lock must block installation
+        st.installedContentService().setTestLockedProfileId(pid);
+        QString err;
+        CHECK(!installSvc.startInstall(prev, false, false, {}, &err) && err.contains("running", Qt::CaseInsensitive),
+              "Running-profile lock must refuse online install");
+        st.installedContentService().setTestLockedProfileId({});
+
+        // Modpack install guard (deferred to Milestone 3.2)
+        hiko::RemoteProjectSummary mpProj = proj;
+        mpProj.contentType = hiko::ContentType::Modpack;
+        const auto mpPrev = installSvc.buildInstallPreview(pid, mpProj, ver);
+        CHECK(!installSvc.startInstall(mpPrev, false, false, {}, &err) && err.contains("Milestone 3.2"),
+              "Modpack install must be honestly refused as deferred to Milestone 3.2");
+    }
+
+    std::cout << "hiko_models_test PASSED (all 47 Milestone 2.0–3.0A persistence, Java, metadata, Fabric/Forge/NeoForge, installed content, provider infrastructure & safety suites verified)\n";
     return 0;
 }

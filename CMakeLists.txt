@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(hikoLauncher VERSION 0.2.4 LANGUAGES CXX)
+project(hikoLauncher VERSION 0.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -43,6 +43,15 @@ set(HIKO_CORE_SOURCES
     src/core/ContentMetadataParser.cpp
     src/core/InstalledContentService.h
     src/core/InstalledContentService.cpp
+    src/core/ContentProviderModels.h
+    src/core/ProviderCache.h
+    src/core/ProviderCache.cpp
+    src/core/RemoteMediaCache.h
+    src/core/RemoteMediaCache.cpp
+    src/core/ContentProvider.h
+    src/core/ContentProvider.cpp
+    src/core/ContentInstallService.h
+    src/core/ContentInstallService.cpp
     src/core/MinecraftLaunchBuilder.h
     src/core/MinecraftLaunchBuilder.cpp
     src/core/MinecraftLauncherService.h

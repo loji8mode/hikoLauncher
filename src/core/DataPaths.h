@@ -45,6 +45,9 @@ public:
     QString coversDir() const;
     QString cacheDir() const;
     QString contentIconsCacheDir() const;
+    QString remoteMediaCacheDir() const;
+    QString contentStagingDir() const;
+    QString providerSecretsFilePath() const;
     QString manifestCacheFilePath() const;
     QString logsDir() const;
     QString serversDir() const;

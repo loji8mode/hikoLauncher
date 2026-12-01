@@ -34,18 +34,39 @@ QString DownloadManager::computeFileSha1(const QString& filePath, QString* error
     return QString::fromLatin1(hash.result().toHex()).toLower();
 }
 
+QString DownloadManager::computeFileSha512(const QString& filePath, QString* errorOut) {
+    QFile f(filePath);
+    if (!f.open(QIODevice::ReadOnly)) {
+        if (errorOut) *errorOut = "Unable to open file for SHA-512 verification: " + filePath;
+        return {};
+    }
+    QCryptographicHash hash(QCryptographicHash::Sha512);
+    if (!hash.addData(&f)) {
+        if (errorOut) *errorOut = "Failed reading file while computing SHA-512: " + filePath;
+        return {};
+    }
+    return QString::fromLatin1(hash.result().toHex()).toLower();
+}
+
 bool DownloadManager::isFileValidOnDisk(const QString& filePath,
                                         const QString& expectedSha1,
-                                        qint64 expectedSize) {
+                                        qint64 expectedSize,
+                                        const QString& expectedSha512) {
     const QFileInfo fi(filePath);
     if (!fi.exists() || !fi.isFile()) return false;
     if (expectedSize >= 0 && fi.size() != expectedSize) return false;
+    if (!expectedSha512.trimmed().isEmpty()) {
+        const QString actual512 = computeFileSha512(filePath);
+        if (actual512.isEmpty() || actual512.compare(expectedSha512.trimmed(), Qt::CaseInsensitive) != 0) {
+            return false;
+        }
+    }
     if (!expectedSha1.trimmed().isEmpty()) {
         const QString actual = computeFileSha1(filePath);
         if (actual.isEmpty() || actual.compare(expectedSha1.trimmed(), Qt::CaseInsensitive) != 0) {
             return false;
         }
-    } else if (expectedSize < 0) {
+    } else if (expectedSha512.trimmed().isEmpty() && expectedSize < 0) {
         if (fi.size() <= 0) return false;
         if (filePath.endsWith(".jar", Qt::CaseInsensitive) || filePath.endsWith(".zip", Qt::CaseInsensitive)) {
             QFile f(filePath);
@@ -85,7 +106,7 @@ void DownloadManager::startBatch(const QVector<DownloadRequest>& requests, bool 
         seenDest.insert(cleanDest);
         m_progress.totalFiles++;
 
-        if (isFileValidOnDisk(cleanDest, req.expectedSha1, req.expectedSize)) {
+        if (isFileValidOnDisk(cleanDest, req.expectedSha1, req.expectedSize, req.expectedSha512)) {
             m_progress.skippedValidFiles++;
             m_progress.completedFiles++;
             continue;
@@ -158,7 +179,10 @@ void DownloadManager::startTransfer(const DownloadRequest& req, int attempt) {
     QNetworkRequest netReq((QUrl(req.url)));
     netReq.setTransferTimeout(30000);
     netReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    netReq.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.2.4");
+    netReq.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.3.0 (Linux; Qt6)");
+    for (const auto& hdr : req.customHeaders) {
+        if (!hdr.first.isEmpty()) netReq.setRawHeader(hdr.first, hdr.second);
+    }
 
     transfer->reply = m_nam.get(netReq);
     m_active.push_back(transfer);
@@ -224,6 +248,17 @@ void DownloadManager::handleTransferFinished(ActiveTransfer* transfer) {
             ok = false;
             failReason = QString("Size mismatch (expected %1 bytes, got %2 bytes)")
                              .arg(transfer->req.expectedSize).arg(actualSize);
+        }
+    }
+    if (ok && !transfer->req.expectedSha512.trimmed().isEmpty()) {
+        QString shaErr;
+        const QString actualSha512 = computeFileSha512(transfer->tempPath, &shaErr);
+        if (actualSha512.isEmpty() || actualSha512.compare(transfer->req.expectedSha512.trimmed(), Qt::CaseInsensitive) != 0) {
+            ok = false;
+            failReason = actualSha512.isEmpty()
+                             ? shaErr
+                             : QString("SHA-512 mismatch (expected %1, got %2)")
+                                   .arg(transfer->req.expectedSha512.left(12), actualSha512.left(12));
         }
     }
     if (ok && !transfer->req.expectedSha1.trimmed().isEmpty()) {

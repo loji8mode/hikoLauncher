@@ -19,9 +19,11 @@ struct DownloadRequest {
     QString url;
     QString destPath;
     QString expectedSha1;       // Optional 40-hex lowercase SHA-1
+    QString expectedSha512;     // Optional 128-hex lowercase SHA-512
     qint64 expectedSize = -1;   // Optional expected byte size (-1 if unknown)
     QString label;
     int maxRetries = 2;
+    QList<QPair<QByteArray, QByteArray>> customHeaders; // Never logged
 };
 
 struct DownloadBatchProgress {
@@ -56,9 +58,11 @@ public:
     ~DownloadManager() override;
 
     static QString computeFileSha1(const QString& filePath, QString* errorOut = nullptr);
+    static QString computeFileSha512(const QString& filePath, QString* errorOut = nullptr);
     static bool isFileValidOnDisk(const QString& filePath,
                                   const QString& expectedSha1,
-                                  qint64 expectedSize = -1);
+                                  qint64 expectedSize = -1,
+                                  const QString& expectedSha512 = QString());
 
     void setMaxConcurrent(int maxConcurrent);
     int maxConcurrent() const { return m_maxConcurrent; }

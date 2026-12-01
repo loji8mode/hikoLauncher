@@ -223,6 +223,34 @@ bool Database::runMigrations(QString* errorOut) {
         currentVer = 3;
     }
 
+    if (currentVer < 4) {
+        if (!db.transaction()) {
+            m_lastError = "Failed to start schema v4 migration transaction: " + db.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            return false;
+        }
+        if (!applyMigrationV4(db, errorOut)) {
+            db.rollback();
+            return false;
+        }
+        QSqlQuery mark(db);
+        mark.prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)");
+        mark.addBindValue(4);
+        mark.addBindValue(QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+        if (!mark.exec()) {
+            m_lastError = "Failed to record schema v4 migration: " + mark.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            db.rollback();
+            return false;
+        }
+        if (!db.commit()) {
+            m_lastError = "Failed to commit schema v4 migration: " + db.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            return false;
+        }
+        currentVer = 4;
+    }
+
     m_schemaVersion = currentVer;
     return true;
 }
@@ -423,6 +451,57 @@ bool Database::applyMigrationV3(QSqlDatabase& db, QString* errorOut) {
     for (const QString& sql : ddl) {
         if (!q.exec(sql)) {
             m_lastError = "Schema migration v3 failed: " + q.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            return false;
+        }
+    }
+    return true;
+}
+
+bool Database::applyMigrationV4(QSqlDatabase& db, QString* errorOut) {
+    // Additive migration v3 -> v4: persistent online content provider API cache,
+    // provider enable/priority config, and conservative verified cross-provider identity links.
+    // Never stores authentication secrets in provider_api_cache.
+    const QStringList ddl = {
+        R"(
+        CREATE TABLE IF NOT EXISTS provider_api_cache (
+            cache_key TEXT PRIMARY KEY,
+            provider_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            fetched_at_ms INTEGER NOT NULL,
+            expires_at_ms INTEGER NOT NULL,
+            size_bytes INTEGER NOT NULL DEFAULT 0
+        )
+        )",
+        "CREATE INDEX IF NOT EXISTS idx_provider_cache_provider ON provider_api_cache(provider_id, kind)",
+        "CREATE INDEX IF NOT EXISTS idx_provider_cache_fetched ON provider_api_cache(fetched_at_ms ASC)",
+        R"(
+        CREATE TABLE IF NOT EXISTS provider_configs (
+            provider_id TEXT PRIMARY KEY,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            priority INTEGER NOT NULL DEFAULT 1,
+            updated_at TEXT NOT NULL
+        )
+        )",
+        R"(
+        CREATE TABLE IF NOT EXISTS project_identity_links (
+            canonical_key TEXT NOT NULL,
+            provider_id TEXT NOT NULL,
+            project_id TEXT NOT NULL,
+            evidence_type TEXT NOT NULL,
+            evidence_value TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (provider_id, project_id)
+        )
+        )",
+        "CREATE INDEX IF NOT EXISTS idx_identity_canonical ON project_identity_links(canonical_key)"
+    };
+
+    QSqlQuery q(db);
+    for (const QString& sql : ddl) {
+        if (!q.exec(sql)) {
+            m_lastError = "Schema migration v4 failed: " + q.lastError().text();
             if (errorOut) *errorOut = m_lastError;
             return false;
         }
