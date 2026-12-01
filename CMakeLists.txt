@@ -54,6 +54,8 @@ set(HIKO_CORE_SOURCES
     src/core/ModrinthProvider.cpp
     src/core/CurseForgeProvider.h
     src/core/CurseForgeProvider.cpp
+    src/core/RepoDirectProvider.h
+    src/core/RepoDirectProvider.cpp
     src/core/ContentInstallService.h
     src/core/ContentInstallService.cpp
     src/core/MinecraftLaunchBuilder.h

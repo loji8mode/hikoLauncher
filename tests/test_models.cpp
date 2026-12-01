@@ -15,6 +15,7 @@
 #include "core/ContentProvider.h"
 #include "core/ModrinthProvider.h"
 #include "core/CurseForgeProvider.h"
+#include "core/RepoDirectProvider.h"
 #include "core/ContentInstallService.h"
 #include "core/JavaInstallerService.h"
 #include "core/JavaRuntimeService.h"
@@ -2630,6 +2631,106 @@ versionRange="[1.21.1,1.21.2)"
               "Configured CurseForge offline search serves cached results cleanly");
     }
 
-    std::cout << "hiko_models_test PASSED (all 49 Milestone 2.0–3.0C persistence, Java, metadata, Modrinth & CurseForge suites verified)\n";
+    // ================= Milestone 3.0D: GitHub, GitLab & Direct HTTPS URL Tests =================
+
+    // 50. GitHub/GitLab Repo Parsing, Release Asset Filtering & Strict Direct HTTPS URL Validation
+    {
+        QString owner, repo, err;
+        CHECK(hiko::GitHubProvider::parseRepoIdentifier("https://github.com/CaffeineMC/lithium.git", &owner, &repo, &err)
+                  && owner == "CaffeineMC" && repo == "lithium",
+              "GitHub HTTPS URL parsed");
+        CHECK(hiko::GitHubProvider::parseRepoIdentifier("malte0811/FerriteCore", &owner, &repo, &err)
+                  && owner == "malte0811" && repo == "FerriteCore",
+              "GitHub owner/repo shorthand parsed");
+        CHECK(!hiko::GitHubProvider::parseRepoIdentifier("http://github.com/a/b", &owner, &repo, &err),
+              "GitHub http:// URL must be rejected");
+        CHECK(!hiko::GitHubProvider::parseRepoIdentifier("https://example.com/a/b", &owner, &repo, &err),
+              "Non-GitHub host rejected by GitHubProvider");
+
+        const QByteArray ghRepoFixture = R"JSON({
+            "full_name": "CaffeineMC/lithium", "name": "lithium",
+            "description": "No-compromises game logic optimization mod.",
+            "html_url": "https://github.com/CaffeineMC/lithium",
+            "stargazers_count": 4800,
+            "owner": {"login": "CaffeineMC", "avatar_url": "https://avatars.githubusercontent.com/u/1"},
+            "license": {"spdx_id": "LGPL-3.0"},
+            "topics": ["minecraft", "fabric"]
+        })JSON";
+        const auto ghDet = hiko::GitHubProvider::parseRepoDetailsResponse(ghRepoFixture, hiko::ContentType::Mod, &err);
+        CHECK(ghDet.loaded && ghDet.summary.projectId == "CaffeineMC/lithium"
+                  && ghDet.summary.sourceRepoUrl == "https://github.com/CaffeineMC/lithium"
+                  && ghDet.licenseId == "LGPL-3.0",
+              "GitHub repository details parsed");
+
+        const QByteArray ghRelFixture = R"JSON([
+            {
+                "id": 1001, "tag_name": "mc1.21.1-0.15.4", "name": "Lithium 0.15.4",
+                "draft": false, "prerelease": false, "published_at": "2025-04-01T00:00:00Z",
+                "html_url": "https://github.com/CaffeineMC/lithium/releases/tag/mc1.21.1-0.15.4",
+                "body": "Release notes.",
+                "assets": [
+                    {"name": "lithium-0.15.4-sources.jar", "size": 200000, "browser_download_url": "https://github.com/CaffeineMC/lithium/releases/download/mc1.21.1-0.15.4/lithium-0.15.4-sources.jar"},
+                    {"name": "lithium-fabric-0.15.4+mc1.21.1.jar", "size": 797500, "browser_download_url": "https://github.com/CaffeineMC/lithium/releases/download/mc1.21.1-0.15.4/lithium-fabric-0.15.4+mc1.21.1.jar"},
+                    {"name": "checksums.sha256", "size": 120, "browser_download_url": "https://github.com/CaffeineMC/lithium/releases/download/mc1.21.1-0.15.4/checksums.sha256"}
+                ]
+            },
+            {
+                "id": 1002, "tag_name": "draft-1", "name": "Draft", "draft": true,
+                "assets": [{"name": "draft.jar", "size": 100, "browser_download_url": "https://github.com/a/b/draft.jar"}]
+            }
+        ])JSON";
+        const auto ghVers = hiko::GitHubProvider::parseReleasesResponse(ghRelFixture, "CaffeineMC/lithium", &err);
+        CHECK(ghVers.size() == 1 && ghVers.first().files.size() == 1
+                  && ghVers.first().primaryFile()->fileName == "lithium-fabric-0.15.4+mc1.21.1.jar"
+                  && ghVers.first().mcVersions.isEmpty() && ghVers.first().loaders.isEmpty(),
+              "GitHub release skips drafts/sources/checksums and keeps unknown compatibility honest");
+
+        // GitLab subgroup parsing + URL encoding
+        QString glPath;
+        CHECK(hiko::GitLabProvider::parseProjectPath("https://gitlab.com/team/sub/coolmod/-/releases", &glPath, &err)
+                  && glPath == "team/sub/coolmod",
+              "GitLab subgroup project path parsed");
+        CHECK(hiko::GitLabProvider::buildProjectUrl(glPath).toString().contains("team%2Fsub%2Fcoolmod"),
+              "GitLab API path URL-encodes slashes");
+        const QByteArray glRelFixture = R"JSON([{
+            "tag_name": "v1.2.0", "name": "Release 1.2.0", "released_at": "2026-01-10T00:00:00Z",
+            "_links": {"self": "https://gitlab.com/team/sub/coolmod/-/releases/v1.2.0"},
+            "assets": {"links": [
+                {"name": "coolmod-1.2.0.jar", "direct_asset_url": "https://gitlab.com/team/sub/coolmod/-/releases/v1.2.0/downloads/coolmod-1.2.0.jar"}
+            ]}
+        }])JSON";
+        const auto glVers = hiko::GitLabProvider::parseReleasesResponse(glRelFixture, glPath, &err);
+        CHECK(glVers.size() == 1 && glVers.first().primaryFile() != nullptr
+                  && glVers.first().primaryFile()->fileName == "coolmod-1.2.0.jar",
+              "GitLab release asset links parsed");
+
+        // Direct HTTPS URL strict validation
+        QString normUrl, safeFile;
+        CHECK(hiko::DirectUrlProvider::validateDirectUrl("https://cdn.example.org/files/sample-mod-1.0.jar",
+                                                         hiko::ContentType::Mod, &normUrl, &safeFile, &err)
+                  && safeFile == "sample-mod-1.0.jar",
+              "Valid direct HTTPS mod JAR accepted");
+        CHECK(!hiko::DirectUrlProvider::validateDirectUrl("http://cdn.example.org/files/sample.jar",
+                                                          hiko::ContentType::Mod, nullptr, nullptr, &err),
+              "Direct HTTP (non-TLS) URL must be rejected");
+        CHECK(!hiko::DirectUrlProvider::validateDirectUrl("file:///etc/passwd",
+                                                          hiko::ContentType::Mod, nullptr, nullptr, &err),
+              "file:// URL must be rejected");
+        CHECK(!hiko::DirectUrlProvider::validateDirectUrl("https://user:pass@cdn.example.org/a.jar",
+                                                          hiko::ContentType::Mod, nullptr, nullptr, &err),
+              "Embedded URL credentials must be rejected");
+        CHECK(!hiko::DirectUrlProvider::validateDirectUrl("https://cdn.example.org/files/payload.exe",
+                                                          hiko::ContentType::Mod, nullptr, nullptr, &err),
+              "Non-archive extension (.exe) must be rejected");
+
+        hiko::RemoteProjectSummary dSum;
+        hiko::RemoteVersionInfo dVer;
+        CHECK(hiko::DirectUrlProvider::buildDirectInstallArtifacts("https://cdn.example.org/packs/pack.zip",
+                                                                   hiko::ContentType::ResourcePack, &dSum, &dVer, &err)
+                  && dSum.providerId == hiko::ProviderId::DirectUrl && dVer.mcVersions.isEmpty(),
+              "Direct HTTPS artifact builder produces UnknownCompatibility record");
+    }
+
+    std::cout << "hiko_models_test PASSED (all 50 Milestone 2.0–3.0D persistence, Java, metadata, Modrinth, CurseForge & Repo/URL suites verified)\n";
     return 0;
 }
