@@ -13,6 +13,7 @@
 #include "core/ProviderCache.h"
 #include "core/RemoteMediaCache.h"
 #include "core/ContentProvider.h"
+#include "core/ModrinthProvider.h"
 #include "core/ContentInstallService.h"
 #include "core/JavaInstallerService.h"
 #include "core/JavaRuntimeService.h"
@@ -2371,6 +2372,113 @@ versionRange="[1.21.1,1.21.2)"
               "Modpack install must be honestly refused as deferred to Milestone 3.2");
     }
 
-    std::cout << "hiko_models_test PASSED (all 47 Milestone 2.0–3.0A persistence, Java, metadata, Fabric/Forge/NeoForge, installed content, provider infrastructure & safety suites verified)\n";
+    // ================= Milestone 3.0B: Modrinth Provider Deterministic Tests =================
+
+    // 48. Modrinth Request Construction, Facets, Response Parsing (Search, Details, Versions, Hash Lookup) & Offline Cache
+    {
+        hiko::ProviderSearchQuery q;
+        q.contentType = hiko::ContentType::Mod;
+        q.queryText = "lithium";
+        q.mcVersion = "1.21.1";
+        q.loader = "Fabric";
+        q.category = "Optimization";
+        q.sortMode = hiko::SearchSortMode::Downloads;
+        q.offset = 20;
+        q.limit = 15;
+        q.requestId = 42;
+
+        const QUrl searchUrl = hiko::ModrinthProvider::buildSearchUrl(q);
+        const QString urlStr = QUrl::fromPercentEncoding(searchUrl.toEncoded());
+        CHECK(urlStr.startsWith("https://api.modrinth.com/v2/search?"), "Modrinth search endpoint");
+        CHECK(urlStr.contains("query=lithium") && urlStr.contains("index=downloads") && urlStr.contains("offset=20") && urlStr.contains("limit=15"),
+              "Modrinth query params & pagination");
+        CHECK(urlStr.contains("project_type:mod") && urlStr.contains("versions:1.21.1") && urlStr.contains("categories:fabric"),
+              "Modrinth facets include type, MC version & loader");
+
+        // Parse deterministic search fixture
+        const QByteArray searchFixture = R"({
+            "hits": [{
+                "project_id": "gvQqBUqZ", "slug": "lithium", "title": "Lithium",
+                "description": "No-compromises game logic optimization mod.",
+                "author": "jellysquid3", "project_type": "mod",
+                "categories": ["fabric", "neoforge", "optimization"],
+                "versions": ["1.21", "1.21.1", "1.21.4"],
+                "downloads": 51200000, "follows": 82000,
+                "date_modified": "2026-10-01T12:00:00Z",
+                "client_side": "optional", "server_side": "optional",
+                "icon_url": "https://cdn.modrinth.com/data/gvQqBUqZ/icon.png"
+            }],
+            "offset": 20, "limit": 15, "total_hits": 125
+        })";
+        QString perr;
+        const auto page = hiko::ModrinthProvider::parseSearchResponse(searchFixture, q, &perr);
+        CHECK(page.ok && page.totalHits == 125 && page.items.size() == 1 && page.requestId == 42, "Modrinth search parse");
+        const auto& hit0 = page.items.first();
+        CHECK(hit0.projectId == "gvQqBUqZ" && hit0.name == "Lithium" && hit0.authors.contains("jellysquid3"), "Modrinth hit metadata");
+        CHECK(hit0.loaders.contains("Fabric") && hit0.loaders.contains("NeoForge") && hit0.mcVersions.contains("1.21.1"), "Modrinth loaders & MC versions");
+        CHECK(hit0.side == hiko::ModSide::Both, "Modrinth client/server side");
+
+        // Parse deterministic project details + members fixture
+        const QByteArray detailsFixture = R"({
+            "id": "gvQqBUqZ", "slug": "lithium", "title": "Lithium",
+            "description": "Short summary", "body": "# Lithium\nFast server ticks.",
+            "project_type": "mod", "source_url": "https://github.com/CaffeineMC/lithium",
+            "issues_url": "https://github.com/CaffeineMC/lithium/issues",
+            "license": {"id": "LGPL-3.0-only"},
+            "game_versions": ["1.21.1"], "loaders": ["fabric"],
+            "gallery": [{"url": "https://cdn.modrinth.com/g1.png", "title": "Bench", "featured": true}]
+        })";
+        const QByteArray membersFixture = R"([{"user":{"username":"jellysquid3"}},{"user":{"username":"2No2Name"}}])";
+        const auto det = hiko::ModrinthProvider::parseProjectDetailsResponse(detailsFixture, membersFixture, &perr);
+        CHECK(det.loaded && det.summary.authors.size() == 2 && det.gallery.size() == 1 && det.licenseId == "LGPL-3.0-only",
+              "Modrinth details, gallery & team authors parsed");
+
+        // Parse deterministic versions + dependencies + SHA-512 fixture
+        const QByteArray versFixture = R"([{
+            "id": "N08Z8wog", "project_id": "gvQqBUqZ", "name": "Lithium 0.15.4",
+            "version_number": "mc1.21.1-0.15.4-fabric", "version_type": "release",
+            "date_published": "2025-04-01T10:00:00Z", "changelog": "Fixed ticks.",
+            "game_versions": ["1.21.1"], "loaders": ["fabric"],
+            "dependencies": [{"project_id": "P7dR8mSH", "dependency_type": "optional"}],
+            "files": [{
+                "url": "https://cdn.modrinth.com/data/gvQqBUqZ/versions/N08Z8wog/lithium.jar",
+                "filename": "lithium-fabric-0.15.4+mc1.21.1.jar",
+                "primary": true, "size": 797500,
+                "hashes": {"sha1": "7d82a004403b0000000000000000000000000000", "sha512": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+            }]
+        }])";
+        const auto vers = hiko::ModrinthProvider::parseVersionsResponse(versFixture, "gvQqBUqZ", &perr);
+        CHECK(vers.size() == 1 && vers.first().versionId == "N08Z8wog" && vers.first().channel == hiko::RemoteReleaseChannel::Release,
+              "Modrinth version parsed");
+        CHECK(vers.first().dependencies.size() == 1 && vers.first().dependencies.first().type == hiko::RemoteDependencyType::Optional,
+              "Modrinth dependency parsed");
+        CHECK(vers.first().primaryFile() != nullptr && vers.first().primaryFile()->sha512.size() == 128, "Modrinth primary file & SHA-512");
+
+        // Hash identification fixture
+        hiko::InstalledContentItem localMod;
+        localMod.relativePath = "mods/lithium-fabric-0.15.4+mc1.21.1.jar";
+        localMod.sha512 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        QHash<QString, hiko::InstalledContentItem> hmap;
+        hmap.insert(localMod.sha512, localMod);
+        const QByteArray vfResp = QString(R"({"%1":{"id":"N08Z8wog","project_id":"gvQqBUqZ","version_number":"mc1.21.1-0.15.4-fabric"}})").arg(localMod.sha512).toUtf8();
+        const auto idMatches = hiko::ModrinthProvider::parseVersionFilesHashResponse(vfResp, hmap);
+        CHECK(idMatches.size() == 1 && idMatches.first().projectId == "gvQqBUqZ" && idMatches.first().versionId == "N08Z8wog",
+              "Modrinth SHA-512 hash lookup identifies local mod accurately");
+
+        // Offline cached search serving
+        QTemporaryDir mrDir;
+        hiko::AppState st(mrDir.path(), false);
+        hiko::ProviderCache cache(&st.database());
+        cache.put("modrinth:search:" + searchUrl.toString(), hiko::ProviderId::Modrinth, "search", searchFixture, 60000);
+        hiko::ModrinthProvider mr(&cache);
+        mr.setOfflineMode(true);
+        hiko::ProviderSearchPage received;
+        QObject::connect(&mr, &hiko::IContentProvider::searchFinished, [&](const hiko::ProviderSearchPage& p) { received = p; });
+        mr.search(q);
+        CHECK(received.ok && received.fromCache && received.items.size() == 1 && received.items.first().projectId == "gvQqBUqZ",
+              "Modrinth offline search must serve cached results cleanly");
+    }
+
+    std::cout << "hiko_models_test PASSED (all 48 Milestone 2.0–3.0B persistence, Java, metadata, Modrinth provider & safety suites verified)\n";
     return 0;
 }

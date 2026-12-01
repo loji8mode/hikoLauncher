@@ -50,6 +50,8 @@ set(HIKO_CORE_SOURCES
     src/core/RemoteMediaCache.cpp
     src/core/ContentProvider.h
     src/core/ContentProvider.cpp
+    src/core/ModrinthProvider.h
+    src/core/ModrinthProvider.cpp
     src/core/ContentInstallService.h
     src/core/ContentInstallService.cpp
     src/core/MinecraftLaunchBuilder.h
