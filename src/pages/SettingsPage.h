@@ -8,15 +8,34 @@
 
 namespace hiko {
 
-// §20, §26, §27, §32, §33, §39 Complete 14-Category Global Settings Page
+// Milestone 1.1 Two-Pane Global Settings Page (§19): 15 categories including inline Accounts
 class SettingsPage : public QWidget {
     Q_OBJECT
 public:
+    enum Category {
+        CatGeneral = 0,
+        CatAppearance,
+        CatLanguage,
+        CatAccounts,
+        CatMinecraft,
+        CatJavaPerf,
+        CatContentSources,
+        CatDownloads,
+        CatLocalServers,
+        CatNetwork,
+        CatStorage,
+        CatBackups,
+        CatUpdates,
+        CatAdvanced,
+        CatAbout
+    };
+
     explicit SettingsPage(AppState* state, QWidget* parent = nullptr);
     void selectCategory(int index);
 
 signals:
-    void openAccountsRequested();
+    void openDownloadsRequested();
+    void openBackupsRequested();
     void openDiagnosticsRequested();
     void openUpdateDialogRequested();
 
@@ -24,25 +43,28 @@ private:
     QWidget* wrapScroll(QWidget* inner);
     QWidget* buildGeneralPage();
     QWidget* buildAppearancePage();
+    QWidget* buildLanguagePage();
+    QWidget* buildAccountsPage();
     QWidget* buildMinecraftPage();
     QWidget* buildJavaPerfPage();
-    QWidget* buildAccountsPage();
     QWidget* buildContentSourcesPage();
     QWidget* buildDownloadsPage();
     QWidget* buildLocalServersPage();
     QWidget* buildNetworkPage();
+    QWidget* buildStoragePage();
     QWidget* buildBackupsPage();
     QWidget* buildUpdatesPage();
-    QWidget* buildStoragePage();
     QWidget* buildAdvancedPage();
     QWidget* buildAboutPage();
 
+    void rebuildAccountsList();
     void rebuildJavaTable();
     void rebuildProvidersTable();
 
     AppState* m_state = nullptr;
     QListWidget* m_catList = nullptr;
     QStackedWidget* m_stack = nullptr;
+    QListWidget* m_accountsList = nullptr;
     QTableWidget* m_javaTable = nullptr;
     QTableWidget* m_providersTable = nullptr;
 };

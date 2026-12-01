@@ -16,6 +16,7 @@ public:
     explicit DependencyDialog(const ContentProject& project,
                               const LaunchTarget* target,
                               QWidget* parent = nullptr);
+    QString selectedVersion() const;
 
 private:
     QComboBox* m_versionCombo = nullptr;

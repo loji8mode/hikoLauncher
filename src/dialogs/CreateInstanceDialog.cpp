@@ -3,7 +3,7 @@
 
 #include <QFileDialog>
 #include <QFormLayout>
-#include <QGroupBox>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
@@ -16,47 +16,83 @@ CreateInstanceDialog::CreateInstanceDialog(AppState* state,
                                            const QString& presetTemplateId,
                                            QWidget* parent)
     : QDialog(parent), m_state(state) {
-    setWindowTitle("Create New Instance — hikoLauncher");
-    resize(740, 590);
+    setWindowTitle("Create Minecraft Profile — hikoLauncher");
+    resize(780, 620);
 
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(16, 16, 16, 16);
     root->setSpacing(12);
 
-    // Top Identity Row
+    // Top Identity + Cover Preview Card
     auto* topCard = new QFrame(this);
     topCard->setObjectName("Card");
     auto* topLay = new QHBoxLayout(topCard);
+    topLay->setContentsMargins(12, 10, 12, 10);
     topLay->setSpacing(12);
 
     auto* iconPreview = new QLabel(topCard);
     iconPreview->setPixmap(IconFactory::instanceEmblem("sakura", 48));
-    topLay->addWidget(iconPreview);
+    topLay->addWidget(iconPreview, 0, Qt::AlignTop);
 
     auto* form = new QFormLayout();
-    form->setSpacing(8);
-    m_nameEdit = new QLineEdit(this);
-    m_nameEdit->setPlaceholderText("e.g., Sakura Modded 1.21.4");
+    form->setSpacing(7);
 
-    auto* metaRow = new QHBoxLayout();
-    m_iconCombo = new QComboBox(this);
+    m_modeCombo = new QComboBox(topCard);
+    m_modeCombo->addItems({
+        "Custom Profile",
+        "Install Standard Minecraft Version",
+        "Duplicate Existing Profile",
+        "Import Profile / Modpack (.mrpack / .zip)",
+        "Create from Saved Preset"
+    });
+    if (!presetTemplateId.isEmpty()) m_modeCombo->setCurrentIndex(4);
+
+    m_nameEdit = new QLineEdit(topCard);
+    m_nameEdit->setPlaceholderText("e.g., Cozy Fabric 1.21.4 (leave blank to auto-name)");
+
+    auto* appearRow = new QHBoxLayout();
+    m_iconCombo = new QComboBox(topCard);
     m_iconCombo->addItems({"sakura", "emerald", "cube", "fabric", "forge", "neoforge", "vanilla"});
-    m_groupCombo = new QComboBox(this);
-    m_groupCombo->setEditable(true);
-    m_groupCombo->addItems({"Survival", "Modpacks", "Testing", "Creative", "General"});
-    metaRow->addWidget(new QLabel("Icon:", this));
-    metaRow->addWidget(m_iconCombo);
-    metaRow->addSpacing(8);
-    metaRow->addWidget(new QLabel("Group:", this));
-    metaRow->addWidget(m_groupCombo, 1);
 
-    form->addRow("Instance Name:", m_nameEdit);
-    form->addRow("Appearance:", metaRow);
+    m_coverCombo = new QComboBox(topCard);
+    for (const QString& k : IconFactory::availableCoverKeys()) {
+        m_coverCombo->addItem(IconFactory::coverDisplayName(k), k);
+    }
+    auto* browseCoverBtn = new QPushButton("Image...", topCard);
+    m_customCoverEdit = new QLineEdit(topCard);
+    m_customCoverEdit->setPlaceholderText("Optional custom cover image");
+    m_customCoverEdit->setVisible(false);
+
+    appearRow->addWidget(new QLabel("Icon:", topCard));
+    appearRow->addWidget(m_iconCombo);
+    appearRow->addSpacing(6);
+    appearRow->addWidget(new QLabel("Cover:", topCard));
+    appearRow->addWidget(m_coverCombo, 1);
+    appearRow->addWidget(browseCoverBtn);
+
+    form->addRow("Creation Mode:", m_modeCombo);
+    form->addRow("Profile Name:", m_nameEdit);
+    form->addRow("Visuals:", appearRow);
     topLay->addLayout(form, 1);
+
+    m_coverPreview = new QLabel(topCard);
+    m_coverPreview->setFixedSize(168, 96);
+    topLay->addWidget(m_coverPreview, 0, Qt::AlignVCenter);
     root->addWidget(topCard);
 
     connect(m_iconCombo, &QComboBox::currentTextChanged, this, [iconPreview](const QString& key) {
         iconPreview->setPixmap(IconFactory::instanceEmblem(key, 48));
+    });
+    connect(m_coverCombo, &QComboBox::currentIndexChanged, this, [this]() {
+        m_customCoverEdit->clear();
+        refreshCoverPreview();
+    });
+    connect(browseCoverBtn, &QPushButton::clicked, this, [this]() {
+        const QString img = QFileDialog::getOpenFileName(this, "Choose Profile Cover Image", "", "Images (*.png *.jpg *.jpeg *.webp)");
+        if (!img.isEmpty()) {
+            m_customCoverEdit->setText(img);
+            refreshCoverPreview();
+        }
     });
 
     // Main Tabs
@@ -65,7 +101,7 @@ CreateInstanceDialog::CreateInstanceDialog(AppState* state,
     // Tab 1: Version & Mod Loader
     auto* verTab = new QWidget(tabs);
     auto* vl = new QVBoxLayout(verTab);
-    vl->setSpacing(10);
+    vl->setSpacing(9);
 
     auto* filterRow = new QHBoxLayout();
     m_versionSearch = new QLineEdit(verTab);
@@ -91,7 +127,7 @@ CreateInstanceDialog::CreateInstanceDialog(AppState* state,
     m_loaderCombo->setCurrentIndex(1);
 
     m_loaderVersionCombo = new QComboBox(verTab);
-    loaderRow->addWidget(new QLabel("Mod Loader:", verTab));
+    loaderRow->addWidget(new QLabel("Loader:", verTab));
     loaderRow->addWidget(m_loaderCombo);
     loaderRow->addSpacing(12);
     loaderRow->addWidget(new QLabel("Loader Version:", verTab));
@@ -100,39 +136,54 @@ CreateInstanceDialog::CreateInstanceDialog(AppState* state,
 
     tabs->addTab(verTab, "Version && Loader");
 
-    // Tab 2: Template or Import
-    auto* tplTab = new QWidget(tabs);
-    auto* tl = new QFormLayout(tplTab);
-    tl->setSpacing(12);
+    // Tab 2: Preset, Duplicate, or Import
+    auto* srcTab = new QWidget(tabs);
+    auto* sl = new QFormLayout(srcTab);
+    sl->setSpacing(11);
 
-    m_templateCombo = new QComboBox(tplTab);
+    m_templateCombo = new QComboBox(srcTab);
     m_templateCombo->addItem("None (Start Clean)", "");
     for (const auto& t : m_state->templates()) {
-        m_templateCombo->addItem(QString("%1 (%2 %3)").arg(t.name, t.targetMcVersion, loaderName(t.loader)), t.id);
+        m_templateCombo->addItem(QString("%1 (%2 %3 • %4 mods)")
+                                     .arg(t.name, t.targetMcVersion, loaderName(t.loader))
+                                     .arg(t.includedMods.size()),
+                                 t.id);
     }
     if (!presetTemplateId.isEmpty()) {
         const int idx = m_templateCombo->findData(presetTemplateId);
         if (idx >= 0) m_templateCombo->setCurrentIndex(idx);
     }
 
+    m_duplicateCombo = new QComboBox(srcTab);
+    for (const auto& t : m_state->targets()) {
+        m_duplicateCombo->addItem(QIcon(IconFactory::targetIcon(t, 18)),
+                                  QString("%1  [%2 • %3]").arg(t.name, t.mcVersion, loaderName(t.loader)),
+                                  t.id);
+    }
+
     auto* impRow = new QHBoxLayout();
-    m_importPathEdit = new QLineEdit(tplTab);
-    m_importPathEdit->setPlaceholderText("Optional: .mrpack, .zip, or Prism/MultiMC export archive...");
-    auto* browseBtn = new QPushButton("Browse...", tplTab);
+    m_importPathEdit = new QLineEdit(srcTab);
+    m_importPathEdit->setPlaceholderText("Select .mrpack, CurseForge .zip, or Prism/MultiMC export archive...");
+    auto* browseBtn = new QPushButton("Browse...", srcTab);
     impRow->addWidget(m_importPathEdit, 1);
     impRow->addWidget(browseBtn);
     connect(browseBtn, &QPushButton::clicked, this, [this]() {
-        const QString p = QFileDialog::getOpenFileName(this, "Import Instance Archive (Mock)", "", "Modpacks & Archives (*.mrpack *.zip)");
+        const QString p = QFileDialog::getOpenFileName(this, "Import Profile / Modpack Archive (Mock)", "", "Modpacks & Archives (*.mrpack *.zip)");
         if (!p.isEmpty()) m_importPathEdit->setText(p);
     });
 
-    tl->addRow("Optional Template:", m_templateCombo);
-    tl->addRow("Optional Import Source:", impRow);
-    auto* note = new QLabel("In this GUI milestone, creating an instance registers a realistic mock instance immediately without downloading Minecraft files.", tplTab);
+    sl->addRow("Apply Saved Preset:", m_templateCombo);
+    sl->addRow("Duplicate Profile:", m_duplicateCombo);
+    sl->addRow("Import Archive:", impRow);
+
+    auto* note = new QLabel(
+        "Standard versions, custom profiles, and imported modpacks share the same unified profile system. "
+        "Immutable version/asset files are shared safely while mods, saves, shaders, and configs stay isolated per profile.",
+        srcTab);
     note->setObjectName("MutedText");
     note->setWordWrap(true);
-    tl->addRow(note);
-    tabs->addTab(tplTab, "Template / Import");
+    sl->addRow(note);
+    tabs->addTab(srcTab, "Preset / Duplicate / Import");
 
     // Tab 3: Java & Memory
     auto* jmTab = new QWidget(tabs);
@@ -166,12 +217,17 @@ CreateInstanceDialog::CreateInstanceDialog(AppState* state,
 
     root->addWidget(tabs, 1);
 
+    connect(m_modeCombo, &QComboBox::currentIndexChanged, this, [tabs](int mode) {
+        if (mode >= 2) tabs->setCurrentIndex(1);
+        else tabs->setCurrentIndex(0);
+    });
+
     // Footer
     auto* footer = new QHBoxLayout();
-    auto* mockLbl = new QLabel("Creates an interactive mock instance (no game download in GUI milestone).", this);
+    auto* mockLbl = new QLabel("Creates an interactive mock profile (no real game files downloaded yet).", this);
     mockLbl->setObjectName("MutedText");
     auto* cancelBtn = new QPushButton("Cancel", this);
-    auto* createBtn = new QPushButton("Create Instance (Mock)", this);
+    auto* createBtn = new QPushButton("Create Profile", this);
     createBtn->setObjectName("PrimaryBtn");
     footer->addWidget(mockLbl);
     footer->addStretch();
@@ -187,49 +243,114 @@ CreateInstanceDialog::CreateInstanceDialog(AppState* state,
     connect(cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
 
     connect(createBtn, &QPushButton::clicked, this, [this]() {
-        LaunchTarget inst;
+        const int mode = m_modeCombo->currentIndex();
+
+        // Duplicate existing profile mode
+        if (mode == 2) {
+            const QString srcId = m_duplicateCombo->currentData().toString();
+            if (const auto* orig = m_state->findTarget(srcId)) {
+                LaunchTarget copy = *orig;
+                copy.id.clear();
+                copy.isInstance = true;
+                copy.origin = (orig->origin == ProfileOrigin::Modpack) ? ProfileOrigin::Modpack : ProfileOrigin::CustomProfile;
+                copy.name = m_nameEdit->text().trimmed().isEmpty() ? (orig->name + " (Copy)") : m_nameEdit->text().trimmed();
+                copy.iconKey = m_iconCombo->currentText();
+                copy.coverKey = m_coverCombo->currentData().toString();
+                copy.coverImagePath = m_customCoverEdit->text().trimmed();
+                copy.running = false;
+                copy.lastPlayed = "Never";
+                copy.sourceMetadata = "Duplicated from " + orig->name;
+                m_createdId = m_state->addProfile(copy);
+                accept();
+                return;
+            }
+        }
+
+        LaunchTarget prof;
         const QString selVer = m_versionList->currentItem() ? m_versionList->currentItem()->data(Qt::UserRole).toString() : "1.21.4";
         const auto loader = static_cast<LoaderType>(m_loaderCombo->currentData().toInt());
-        inst.isInstance = true;
-        inst.mcVersion = selVer;
-        inst.loader = loader;
-        inst.loaderVersion = (loader == LoaderType::Vanilla) ? "" : m_loaderVersionCombo->currentText();
-        inst.name = m_nameEdit->text().trimmed().isEmpty()
-                        ? QString("%1 %2").arg(loaderName(loader), selVer)
-                        : m_nameEdit->text().trimmed();
-        inst.iconKey = m_iconCombo->currentText();
-        inst.groupName = m_groupCombo->currentText();
-        inst.category = (loader == LoaderType::Vanilla) ? VersionCategory::Release : VersionCategory::Modded;
-        inst.installed = true;
-        inst.sizeText = "340 MB (Mock)";
-        inst.lastPlayed = "Never";
-        inst.installPath = "~/.local/share/hikoLauncher-dev/instances/" + inst.name.toLower().replace(' ', '-');
-        inst.useGlobalJava = m_globalJavaCheck->isChecked();
-        inst.javaPath = m_javaCombo->currentData().toString();
-        inst.useGlobalMemory = m_globalMemCheck->isChecked();
-        inst.minRamMb = m_minRamSpin->value();
-        inst.maxRamMb = m_maxRamSpin->value();
+
+        prof.mcVersion = selVer;
+        prof.loader = loader;
+        prof.loaderVersion = (loader == LoaderType::Vanilla) ? "" : m_loaderVersionCombo->currentText().section(' ', 0, 0);
+        prof.iconKey = m_iconCombo->currentText();
+        prof.coverKey = m_coverCombo->currentData().toString();
+        prof.coverImagePath = m_customCoverEdit->text().trimmed();
+        prof.category = (loader == LoaderType::Vanilla) ? VersionCategory::Release : VersionCategory::Modded;
+        prof.installed = true;
+        prof.sizeText = "340 MB (Mock)";
+        prof.lastPlayed = "Never";
+        prof.useGlobalJava = m_globalJavaCheck->isChecked();
+        prof.javaPath = m_javaCombo->currentData().toString();
+        prof.useGlobalMemory = m_globalMemCheck->isChecked();
+        prof.minRamMb = m_minRamSpin->value();
+        prof.maxRamMb = m_maxRamSpin->value();
+
+        if (mode == 1) {
+            prof.isInstance = false;
+            prof.origin = ProfileOrigin::StandardVersion;
+            prof.sourceMetadata = "Standard Minecraft Installation";
+            prof.name = m_nameEdit->text().trimmed().isEmpty()
+                            ? (loader == LoaderType::Vanilla ? ("Minecraft " + selVer) : (loaderName(loader) + " " + selVer))
+                            : m_nameEdit->text().trimmed();
+        } else if (mode == 3) {
+            prof.isInstance = true;
+            prof.origin = ProfileOrigin::Modpack;
+            const QString fname = m_importPathEdit->text().section('/', -1);
+            prof.sourceMetadata = fname.isEmpty() ? "Imported Modpack" : ("Imported: " + fname);
+            prof.name = m_nameEdit->text().trimmed().isEmpty()
+                            ? (fname.isEmpty() ? QString("Imported Pack %1").arg(selVer) : fname.section('.', 0, 0))
+                            : m_nameEdit->text().trimmed();
+        } else {
+            prof.isInstance = true;
+            prof.origin = ProfileOrigin::CustomProfile;
+            prof.sourceMetadata = (mode == 4) ? "Created from Preset" : "Custom Profile";
+            prof.name = m_nameEdit->text().trimmed().isEmpty()
+                            ? QString("%1 %2").arg(loaderName(loader), selVer)
+                            : m_nameEdit->text().trimmed();
+        }
+        prof.installPath = "~/.local/share/hikoLauncher-dev/instances/" + prof.name.toLower().replace(' ', '-');
 
         const QString tplId = m_templateCombo->currentData().toString();
         if (!tplId.isEmpty()) {
             for (const auto& t : m_state->templates()) {
                 if (t.id == tplId) {
+                    if (mode == 4) {
+                        prof.mcVersion = t.targetMcVersion;
+                        prof.loader = t.loader;
+                    }
                     for (const auto& m : t.includedMods) {
-                        inst.mods.push_back({"tpl-m-" + m, m, m + ".jar", "Template", "Template", "Template",
-                                             "Added from template " + t.name, "Template", true, ModSide::Both,
-                                             CompatState::Compatible, {}, "", "1.1 MB", "#72D6A0"});
+                        prof.mods.push_back({"pre-m-" + m, m, m.toLower().replace(' ', '-') + ".jar",
+                                             "Preset", "Preset", "Preset", "Added from preset " + t.name,
+                                             "Preset", true, ModSide::Both, CompatState::Compatible, {}, "", "1.1 MB", "#72D6A0"});
+                    }
+                    for (const auto& rp : t.resourcePacks) {
+                        prof.resourcePacks.push_back({"pre-rp-" + rp, rp, "Preset", "Preset", "Preset",
+                                                      "ResourcePack", "Preset", true, CompatState::Compatible, "1.5 MB", prof.mcVersion});
+                    }
+                    for (const auto& sp : t.shaderPacks) {
+                        prof.shaderPacks.push_back({"pre-sp-" + sp, sp, "Preset", "Preset", "Preset",
+                                                    "ShaderPack", "Preset", true, CompatState::Compatible, "600 KB", "Iris"});
                     }
                     break;
                 }
             }
         }
 
-        m_createdId = m_state->addInstance(inst);
+        m_createdId = m_state->addProfile(prof);
         accept();
     });
 
     rebuildVersions();
     updateLoaderVersions();
+    refreshCoverPreview();
+}
+
+void CreateInstanceDialog::refreshCoverPreview() {
+    LaunchTarget tmp;
+    tmp.coverKey = m_coverCombo->currentData().toString();
+    tmp.coverImagePath = m_customCoverEdit->text().trimmed();
+    m_coverPreview->setPixmap(IconFactory::profileCoverPixmap(tmp, m_coverPreview->size()));
 }
 
 void CreateInstanceDialog::rebuildVersions() {

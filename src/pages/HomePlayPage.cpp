@@ -1,518 +1,470 @@
 #include "HomePlayPage.h"
 #include "../dialogs/CreateInstanceDialog.h"
+#include "../dialogs/CreateServerWizard.h"
 #include "../dialogs/InstanceVersionEditorDialog.h"
+#include "../dialogs/SystemDialogs.h"
 #include "../widgets/Badge.h"
 #include "../widgets/IconFactory.h"
-#include "../widgets/VersionSelectorWidget.h"
 
-#include <QApplication>
-#include <QClipboard>
+#include <QFileDialog>
+#include <QFrame>
+#include <QGridLayout>
 #include <QHBoxLayout>
+#include <QInputDialog>
+#include <QMenu>
 #include <QMessageBox>
-#include <QScrollArea>
+#include <QPainter>
+#include <QSplitter>
+#include <QVBoxLayout>
 
 namespace hiko {
 
-static void clearLayout(QLayout* lay) {
-    if (!lay) return;
-    while (QLayoutItem* item = lay->takeAt(0)) {
-        if (QWidget* w = item->widget()) w->deleteLater();
-        if (QLayout* child = item->layout()) clearLayout(child);
-        delete item;
+class ResponsiveProfileList : public QListWidget {
+public:
+    explicit ResponsiveProfileList(QWidget* parent = nullptr) : QListWidget(parent) {}
+protected:
+    void resizeEvent(QResizeEvent* e) override {
+        QListWidget::resizeEvent(e);
+        const int vw = viewport()->width();
+        for (int i = 0; i < count(); ++i) {
+            auto* it = item(i);
+            it->setSizeHint(QSize(vw, 54));
+            if (auto* w = itemWidget(it)) w->setFixedWidth(vw);
+        }
     }
-}
+};
+
+// Responsive cover banner widget that smoothly repaints the selected profile cover on resize.
+class ProfileCoverBanner : public QWidget {
+public:
+    explicit ProfileCoverBanner(QWidget* parent = nullptr) : QWidget(parent) {
+        setMinimumHeight(210);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    }
+
+    void setProfile(const LaunchTarget& target) {
+        m_target = target;
+        m_hasTarget = true;
+        m_cachedSize = QSize();
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        if (!m_hasTarget) return;
+        if (m_cachedSize != size()) {
+            m_cachedPixmap = IconFactory::profileCoverPixmap(m_target, size());
+            m_cachedSize = size();
+        }
+        p.drawPixmap(0, 0, m_cachedPixmap);
+    }
+
+private:
+    LaunchTarget m_target;
+    bool m_hasTarget = false;
+    QSize m_cachedSize;
+    QPixmap m_cachedPixmap;
+};
 
 HomePlayPage::HomePlayPage(AppState* state, QWidget* parent)
     : QWidget(parent), m_state(state) {
-    auto* outer = new QVBoxLayout(this);
-    outer->setContentsMargins(0, 0, 0, 0);
-    outer->setSpacing(0);
+    auto* root = new QVBoxLayout(this);
+    root->setContentsMargins(16, 14, 16, 12);
+    root->setSpacing(0);
 
-    // Scrollable main content (NO news, NO ads, NO promotional banners)
-    auto* scroll = new QScrollArea(this);
-    scroll->setWidgetResizable(true);
-    auto* content = new QWidget(scroll);
-    auto* lay = new QVBoxLayout(content);
-    lay->setContentsMargins(20, 18, 20, 16);
-    lay->setSpacing(14);
+    auto* splitter = new QSplitter(Qt::Horizontal, this);
+    splitter->setChildrenCollapsible(false);
+    splitter->setHandleWidth(10);
 
-    // ---- 1. Selected Launch Target Hero Card ----
-    auto* hero = new QFrame(content);
-    hero->setObjectName("SelectedCard");
-    auto* heroLay = new QVBoxLayout(hero);
-    heroLay->setContentsMargins(18, 16, 18, 16);
-    heroLay->setSpacing(12);
+    // ================= Left Region: Unified Profile Library =================
+    auto* leftPanel = new QFrame(splitter);
+    leftPanel->setObjectName("Card");
+    leftPanel->setMinimumWidth(310);
+    auto* leftLay = new QVBoxLayout(leftPanel);
+    leftLay->setContentsMargins(12, 12, 12, 10);
+    leftLay->setSpacing(8);
 
-    auto* heroTop = new QHBoxLayout();
-    heroTop->setSpacing(14);
+    // Top row: Search + Compact Create Profile action
+    auto* searchRow = new QHBoxLayout();
+    searchRow->setSpacing(6);
+    m_searchEdit = new QLineEdit(leftPanel);
+    m_searchEdit->setPlaceholderText("Search profiles, versions, loaders...");
+    m_searchEdit->setClearButtonEnabled(true);
 
-    m_heroIcon = new QLabel(hero);
-    m_heroIcon->setFixedSize(56, 56);
-    heroTop->addWidget(m_heroIcon);
+    auto* addBtn = new QPushButton("+ New", leftPanel);
+    addBtn->setObjectName("PrimaryBtn");
+    addBtn->setToolTip("Create custom profile, install Minecraft version, duplicate, or import modpack");
+    searchRow->addWidget(m_searchEdit, 1);
+    searchRow->addWidget(addBtn);
+    leftLay->addLayout(searchRow);
 
-    auto* heroInfo = new QVBoxLayout();
-    heroInfo->setSpacing(4);
+    // Filter chips: All | Versions | Custom | Modpacks
+    auto* filterRow = new QHBoxLayout();
+    filterRow->setSpacing(5);
+    m_filterGroup = new QButtonGroup(this);
+    m_filterGroup->setExclusive(true);
+
+    const QStringList filterNames = {"All", "Versions", "Custom", "Modpacks"};
+    for (int i = 0; i < filterNames.size(); ++i) {
+        auto* chip = new QPushButton(filterNames[i], leftPanel);
+        chip->setObjectName("FilterChip");
+        chip->setCheckable(true);
+        chip->setChecked(i == 0);
+        chip->setCursor(Qt::PointingHandCursor);
+        m_filterGroup->addButton(chip, i);
+        filterRow->addWidget(chip);
+    }
+    filterRow->addStretch();
+    m_countLbl = new QLabel(leftPanel);
+    m_countLbl->setObjectName("MutedText");
+    filterRow->addWidget(m_countLbl);
+    leftLay->addLayout(filterRow);
+
+    // Unified Profile List
+    m_profileList = new ResponsiveProfileList(leftPanel);
+    m_profileList->setObjectName("ProfileList");
+    m_profileList->setResizeMode(QListView::Adjust);
+    m_profileList->setSpacing(2);
+    m_profileList->setContextMenuPolicy(Qt::CustomContextMenu);
+    m_profileList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    leftLay->addWidget(m_profileList, 1);
+
+    splitter->addWidget(leftPanel);
+
+    // ================= Right Region: Selected Profile Cover Preview =================
+    auto* rightPanel = new QFrame(splitter);
+    rightPanel->setObjectName("Card");
+    rightPanel->setMinimumWidth(420);
+    auto* rightLay = new QVBoxLayout(rightPanel);
+    rightLay->setContentsMargins(16, 16, 16, 16);
+    rightLay->setSpacing(14);
+
+    // Large Cover Image Banner
+    m_coverBanner = new ProfileCoverBanner(rightPanel);
+    rightLay->addWidget(m_coverBanner, 3);
+
+    // Profile Identity + Edit Action Row
     auto* titleRow = new QHBoxLayout();
     titleRow->setSpacing(8);
-    m_heroTitle = new QLabel(hero);
-    m_heroTitle->setObjectName("HeroTitle");
-    m_heroTypeBadge = new Badge("Instance", BadgeTone::Pink, hero);
-    m_heroStatusBadge = new Badge("Installed", BadgeTone::Green, hero);
-    titleRow->addWidget(m_heroTitle);
-    titleRow->addWidget(m_heroTypeBadge);
-    titleRow->addWidget(m_heroStatusBadge);
-    titleRow->addStretch();
-    heroInfo->addLayout(titleRow);
 
-    m_heroMeta = new QLabel(hero);
-    m_heroMeta->setObjectName("SecondaryText");
-    m_heroSpecs = new QLabel(hero);
-    m_heroSpecs->setObjectName("MutedText");
-    heroInfo->addWidget(m_heroMeta);
-    heroInfo->addWidget(m_heroSpecs);
-    heroTop->addLayout(heroInfo, 1);
+    auto* nameBlock = new QVBoxLayout();
+    nameBlock->setSpacing(4);
+    auto* nameLine = new QHBoxLayout();
+    nameLine->setSpacing(8);
+    m_nameLbl = new QLabel(rightPanel);
+    m_nameLbl->setObjectName("HeroTitle");
+    m_originBadge = new Badge("Custom", BadgeTone::Pink, rightPanel);
+    m_statusBadge = new Badge("Installed", BadgeTone::Green, rightPanel);
+    nameLine->addWidget(m_nameLbl);
+    nameLine->addWidget(m_originBadge);
+    nameLine->addWidget(m_statusBadge);
+    nameLine->addStretch();
 
-    // Quick Hero Actions
-    auto* heroBtns = new QHBoxLayout();
-    heroBtns->setSpacing(6);
-    auto* switchBtn = new QPushButton("Switch Version / Instance", hero);
-    auto* editHeroBtn = new QPushButton("Edit", hero);
-    editHeroBtn->setObjectName("PinkBtn");
-    auto* modsQuickBtn = new QPushButton("Mods", hero);
-    auto* worldsQuickBtn = new QPushButton("Worlds", hero);
-    auto* folderQuickBtn = new QPushButton("Folder", hero);
-    auto* logsQuickBtn = new QPushButton("Logs", hero);
-    auto* errPreviewBtn = new QPushButton("Test Error State", hero);
-    errPreviewBtn->setToolTip("Preview how hikoLauncher presents launch errors without interrupting normal workflow.");
+    m_subMetaLbl = new QLabel(rightPanel);
+    m_subMetaLbl->setObjectName("SecondaryText");
+    m_subMetaLbl->setWordWrap(true);
+    nameBlock->addLayout(nameLine);
+    nameBlock->addWidget(m_subMetaLbl);
+    titleRow->addLayout(nameBlock, 1);
 
-    heroBtns->addWidget(switchBtn);
-    heroBtns->addWidget(editHeroBtn);
-    heroBtns->addWidget(modsQuickBtn);
-    heroBtns->addWidget(worldsQuickBtn);
-    heroBtns->addWidget(folderQuickBtn);
-    heroBtns->addWidget(logsQuickBtn);
-    heroBtns->addStretch();
-    heroBtns->addWidget(errPreviewBtn);
+    m_editBtn = new QPushButton("Edit", rightPanel);
+    m_editBtn->setObjectName("PinkBtn");
+    m_editBtn->setMinimumWidth(86);
+    m_editBtn->setCursor(Qt::PointingHandCursor);
 
-    heroLay->addLayout(heroTop);
-    heroLay->addLayout(heroBtns);
-    lay->addWidget(hero);
+    m_moreBtn = new QPushButton("⋯", rightPanel);
+    m_moreBtn->setObjectName("MiniBtn");
+    m_moreBtn->setFixedSize(36, 32);
+    m_moreBtn->setToolTip("More profile actions (Rename, Cover, Duplicate, Export, Backup, Local Server, Delete)");
+    m_moreBtn->setCursor(Qt::PointingHandCursor);
 
-    // ---- 2. Launch Progress / Running / Error Strip ----
-    m_launchStrip = new QFrame(content);
-    m_launchStrip->setObjectName("BannerInfo");
-    auto* lsLay = new QHBoxLayout(m_launchStrip);
-    lsLay->setContentsMargins(12, 8, 12, 8);
-    lsLay->setSpacing(10);
+    titleRow->addWidget(m_editBtn, 0, Qt::AlignTop);
+    titleRow->addWidget(m_moreBtn, 0, Qt::AlignTop);
+    rightLay->addLayout(titleRow);
 
-    m_launchMsg = new QLabel(m_launchStrip);
-    m_launchMsg->setWordWrap(true);
-    m_launchBar = new QProgressBar(m_launchStrip);
-    m_launchBar->setRange(0, 100);
-    m_launchBar->setFixedWidth(180);
-    m_cancelLaunchBtn = new QPushButton("Cancel", m_launchStrip);
-    m_stopGameBtn = new QPushButton("Stop Mock Game", m_launchStrip);
-    m_stopGameBtn->setObjectName("DangerBtn");
-    m_viewLogsInlineBtn = new QPushButton("View Logs", m_launchStrip);
+    // Compact 4-column Metadata Grid (MC Version, Loader, Mods, Installation Status)
+    auto* specGrid = new QGridLayout();
+    specGrid->setHorizontalSpacing(10);
+    specGrid->setVerticalSpacing(6);
 
-    lsLay->addWidget(m_launchMsg, 1);
-    lsLay->addWidget(m_launchBar);
-    lsLay->addWidget(m_cancelLaunchBtn);
-    lsLay->addWidget(m_stopGameBtn);
-    lsLay->addWidget(m_viewLogsInlineBtn);
-    m_launchStrip->hide();
-    lay->addWidget(m_launchStrip);
+    auto makeSpecBox = [&](const QString& title, QLabel** valOut) {
+        auto* box = new QFrame(rightPanel);
+        box->setObjectName("SubPanel");
+        auto* bl = new QVBoxLayout(box);
+        bl->setContentsMargins(11, 8, 11, 8);
+        bl->setSpacing(2);
+        auto* k = new QLabel(title, box);
+        k->setObjectName("MutedText");
+        auto* v = new QLabel("—", box);
+        v->setStyleSheet("font-weight: 600;");
+        bl->addWidget(k);
+        bl->addWidget(v);
+        *valOut = v;
+        return box;
+    };
 
-    // ---- 3. Two-Column Useful Launcher Workspace ----
-    auto* cols = new QHBoxLayout();
-    cols->setSpacing(14);
+    specGrid->addWidget(makeSpecBox("Minecraft Version", &m_verValLbl), 0, 0);
+    specGrid->addWidget(makeSpecBox("Mod Loader", &m_loaderValLbl), 0, 1);
+    specGrid->addWidget(makeSpecBox("Installed Mods", &m_modsValLbl), 0, 2);
+    specGrid->addWidget(makeSpecBox("Status", &m_installValLbl), 0, 3);
+    rightLay->addLayout(specGrid);
 
-    // Left Column: Quick Launch Targets (Recent Instances & Installed Versions)
-    auto* leftCard = new QFrame(content);
-    leftCard->setObjectName("Card");
-    auto* leftRoot = new QVBoxLayout(leftCard);
-    leftRoot->setContentsMargins(14, 12, 14, 12);
-    leftRoot->setSpacing(10);
+    splitter->addWidget(rightPanel);
+    splitter->setStretchFactor(0, 4);
+    splitter->setStretchFactor(1, 6);
+    splitter->setSizes({380, 620});
 
-    auto* lHdr = new QHBoxLayout();
-    auto* lTitle = new QLabel("Quick Launch Targets", leftCard);
-    lTitle->setObjectName("SectionTitle");
-    auto* newInstBtn = new QPushButton("+ New Instance", leftCard);
-    newInstBtn->setObjectName("PrimaryBtn");
-    auto* allInstBtn = new QPushButton("All Instances →", leftCard);
-    allInstBtn->setObjectName("GhostBtn");
-    lHdr->addWidget(lTitle);
-    lHdr->addStretch();
-    lHdr->addWidget(allInstBtn);
-    lHdr->addWidget(newInstBtn);
-    leftRoot->addLayout(lHdr);
-
-    auto* worldNote = new QLabel("Saved launch target = your selected Minecraft version or instance. Worlds are selected normally inside Minecraft.", leftCard);
-    worldNote->setObjectName("MutedText");
-    worldNote->setWordWrap(true);
-    leftRoot->addWidget(worldNote);
-
-    m_quickTargetsLay = new QVBoxLayout();
-    m_quickTargetsLay->setSpacing(6);
-    leftRoot->addLayout(m_quickTargetsLay);
-    leftRoot->addStretch();
-    cols->addWidget(leftCard, 3);
-
-    // Right Column: Local Servers & System Snapshot
-    auto* rightCol = new QVBoxLayout();
-    rightCol->setSpacing(14);
-
-    auto* srvCard = new QFrame(content);
-    srvCard->setObjectName("Card");
-    auto* srvRoot = new QVBoxLayout(srvCard);
-    srvRoot->setContentsMargins(14, 12, 14, 12);
-    srvRoot->setSpacing(10);
-
-    auto* sHdr = new QHBoxLayout();
-    auto* sTitle = new QLabel("Local Servers", srvCard);
-    sTitle->setObjectName("SectionTitle");
-    auto* openSrvPageBtn = new QPushButton("Manage Servers →", srvCard);
-    openSrvPageBtn->setObjectName("GhostBtn");
-    sHdr->addWidget(sTitle);
-    sHdr->addStretch();
-    sHdr->addWidget(openSrvPageBtn);
-    srvRoot->addLayout(sHdr);
-
-    m_serversSnapLay = new QVBoxLayout();
-    m_serversSnapLay->setSpacing(8);
-    srvRoot->addLayout(m_serversSnapLay);
-    rightCol->addWidget(srvCard);
-
-    auto* sysCard = new QFrame(content);
-    sysCard->setObjectName("Card");
-    auto* sysRoot = new QVBoxLayout(sysCard);
-    sysRoot->setContentsMargins(14, 12, 14, 12);
-    sysRoot->setSpacing(8);
-
-    auto* sysTitle = new QLabel("System & Launcher Readiness", sysCard);
-    sysTitle->setObjectName("SectionTitle");
-    m_sysSnapLbl = new QLabel(sysCard);
-    m_sysSnapLbl->setObjectName("SecondaryText");
-    m_sysSnapLbl->setWordWrap(true);
-    m_ramSnapBar = new QProgressBar(sysCard);
-    m_ramSnapBar->setRange(0, 100);
-    m_ramSnapBar->setTextVisible(false);
-    m_ramSnapBar->setFixedHeight(9);
-    auto* tasksLink = new QPushButton("View Downloads && Tasks →", sysCard);
-    tasksLink->setObjectName("GhostBtn");
-
-    sysRoot->addWidget(sysTitle);
-    sysRoot->addWidget(m_sysSnapLbl);
-    sysRoot->addWidget(m_ramSnapBar);
-    sysRoot->addWidget(tasksLink, 0, Qt::AlignRight);
-    rightCol->addWidget(sysCard);
-    rightCol->addStretch();
-
-    cols->addLayout(rightCol, 2);
-    lay->addLayout(cols, 1);
-
-    scroll->setWidget(content);
-    outer->addWidget(scroll, 1);
-
-    // ---- 4. Bottom TLauncher-Inspired Launch Dock (§10, §11) ----
-    auto* dock = new QFrame(this);
-    dock->setObjectName("LaunchDock");
-    auto* dLay = new QHBoxLayout(dock);
-    dLay->setContentsMargins(18, 12, 18, 12);
-    dLay->setSpacing(10);
-
-    // Account Selector
-    auto* accCol = new QVBoxLayout();
-    accCol->setSpacing(3);
-    auto* accLbl = new QLabel("Account", dock);
-    accLbl->setObjectName("MutedText");
-    auto* accRow = new QHBoxLayout();
-    accRow->setSpacing(4);
-    m_accountCombo = new QComboBox(dock);
-    m_accountCombo->setMinimumWidth(165);
-    auto* manageAccBtn = new QPushButton("Manage", dock);
-    manageAccBtn->setToolTip("Open Account Manager");
-    accRow->addWidget(m_accountCombo);
-    accRow->addWidget(manageAccBtn);
-    accCol->addWidget(accLbl);
-    accCol->addLayout(accRow);
-    dLay->addLayout(accCol);
-
-    // Version / Instance Selector
-    auto* verCol = new QVBoxLayout();
-    verCol->setSpacing(3);
-    auto* verLbl = new QLabel("Selected Minecraft Version / Instance", dock);
-    verLbl->setObjectName("MutedText");
-    auto* verRow = new QHBoxLayout();
-    verRow->setSpacing(6);
-    m_selectorBtn = new QPushButton(dock);
-    m_selectorBtn->setMinimumWidth(290);
-    m_selectorBtn->setStyleSheet("text-align: left; padding: 7px 12px;");
-    m_editDockBtn = new QPushButton("Edit", dock);
-    m_editDockBtn->setToolTip("Edit selected version or instance (Mods, Worlds, Java, Settings)");
-    verRow->addWidget(m_selectorBtn, 1);
-    verRow->addWidget(m_editDockBtn);
-    verCol->addWidget(verLbl);
-    verCol->addLayout(verRow);
-    dLay->addLayout(verCol, 1);
-
-    // Prominent Play / Install Button
-    m_playBtn = new QPushButton("Play (Mock)", dock);
-    m_playBtn->setObjectName("PlayBtn");
-    m_playBtn->setMinimumSize(168, 46);
-    dLay->addWidget(m_playBtn, 0, Qt::AlignBottom);
-
-    outer->addWidget(dock);
+    root->addWidget(splitter, 1);
 
     // Connections
-    auto openSelector = [this]() {
-        VersionSelectorPopup pop(m_state, this);
-        pop.exec();
-    };
-    auto openEditor = [this](int section) {
-        if (auto* t = m_state->selectedTarget()) {
-            InstanceVersionEditorDialog dlg(m_state, t->id, section, this);
-            dlg.exec();
-        }
-    };
-
-    connect(switchBtn, &QPushButton::clicked, this, openSelector);
-    connect(m_selectorBtn, &QPushButton::clicked, this, openSelector);
-    connect(editHeroBtn, &QPushButton::clicked, this, [openEditor]() { openEditor(0); });
-    connect(m_editDockBtn, &QPushButton::clicked, this, [openEditor]() { openEditor(0); });
-    connect(modsQuickBtn, &QPushButton::clicked, this, [openEditor]() { openEditor(1); });
-    connect(worldsQuickBtn, &QPushButton::clicked, this, [openEditor]() { openEditor(2); });
-    connect(folderQuickBtn, &QPushButton::clicked, this, [this]() {
-        if (auto* t = m_state->selectedTarget()) {
-            QMessageBox::information(this, "Open Folder (Mock)", "Game folder:\n" + t->installPath);
-        }
-    });
-    connect(logsQuickBtn, &QPushButton::clicked, this, [openEditor]() { openEditor(11); });
-    connect(errPreviewBtn, &QPushButton::clicked, this, [this]() { m_state->triggerMockLaunchError(); });
-
-    connect(m_cancelLaunchBtn, &QPushButton::clicked, m_state, &AppState::cancelMockLaunch);
-    connect(m_stopGameBtn, &QPushButton::clicked, m_state, &AppState::stopMockRunningGame);
-    connect(m_viewLogsInlineBtn, &QPushButton::clicked, this, &HomePlayPage::openDiagnosticsRequested);
-
-    connect(newInstBtn, &QPushButton::clicked, this, [this]() {
+    connect(addBtn, &QPushButton::clicked, this, [this]() {
         CreateInstanceDialog dlg(m_state, "", this);
         dlg.exec();
     });
-    connect(allInstBtn, &QPushButton::clicked, this, [this]() { emit navigateRequested(2); });
-    connect(openSrvPageBtn, &QPushButton::clicked, this, [this]() { emit navigateRequested(5); });
-    connect(tasksLink, &QPushButton::clicked, this, [this]() { emit navigateRequested(6); });
-    connect(manageAccBtn, &QPushButton::clicked, this, &HomePlayPage::openAccountsRequested);
+    connect(m_searchEdit, &QLineEdit::textChanged, this, &HomePlayPage::rebuildLibrary);
+    connect(m_filterGroup, &QButtonGroup::idClicked, this, [this](int) { rebuildLibrary(); });
 
-    connect(m_accountCombo, &QComboBox::currentIndexChanged, this, [this](int idx) {
-        if (idx >= 0) m_state->setActiveAccount(m_accountCombo->itemData(idx).toString());
+    connect(m_profileList, &QListWidget::currentItemChanged, this, [this](QListWidgetItem* cur, QListWidgetItem*) {
+        if (!cur) return;
+        const QString id = cur->data(Qt::UserRole).toString();
+        if (!id.isEmpty() && id != m_state->selectedTargetId()) {
+            m_state->setSelectedTarget(id);
+        }
     });
-    connect(m_playBtn, &QPushButton::clicked, this, [this]() {
-        if (m_state->launchPhase() == LaunchPhase::Running) {
-            m_state->stopMockRunningGame();
-        } else {
-            m_state->startMockLaunch();
+    connect(m_profileList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* item) {
+        if (item) openEditDialog(item->data(Qt::UserRole).toString(), 0);
+    });
+    connect(m_profileList, &QListWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+        if (auto* item = m_profileList->itemAt(pos)) {
+            const QString id = item->data(Qt::UserRole).toString();
+            m_state->setSelectedTarget(id);
+            showProfileContextMenu(id, m_profileList->viewport()->mapToGlobal(pos));
         }
     });
 
-    connect(m_state, &AppState::targetsChanged, this, &HomePlayPage::refreshAll);
-    connect(m_state, &AppState::selectionChanged, this, &HomePlayPage::refreshAll);
-    connect(m_state, &AppState::accountsChanged, this, &HomePlayPage::refreshAll);
-    connect(m_state, &AppState::serversChanged, this, &HomePlayPage::refreshAll);
-    connect(m_state, &AppState::launchStateChanged, this, &HomePlayPage::refreshAll);
-    connect(m_state, &AppState::tasksChanged, this, &HomePlayPage::refreshAll);
+    connect(m_editBtn, &QPushButton::clicked, this, [this]() {
+        if (const auto* t = m_state->selectedTarget()) openEditDialog(t->id, 0);
+    });
+    connect(m_moreBtn, &QPushButton::clicked, this, [this]() {
+        if (const auto* t = m_state->selectedTarget()) {
+            showProfileContextMenu(t->id, m_moreBtn->mapToGlobal(QPoint(0, m_moreBtn->height() + 2)));
+        }
+    });
 
-    refreshAll();
+    connect(m_state, &AppState::targetsChanged, this, &HomePlayPage::rebuildLibrary);
+    connect(m_state, &AppState::selectionChanged, this, &HomePlayPage::refreshPreview);
+    connect(m_state, &AppState::launchStateChanged, this, &HomePlayPage::refreshPreview);
+
+    rebuildLibrary();
+    refreshPreview();
 }
 
-void HomePlayPage::refreshAll() {
-    // 1. Selected Launch Target Hero + Dock
-    if (const auto* t = m_state->selectedTarget()) {
-        m_heroIcon->setPixmap(IconFactory::targetIcon(*t, 52));
-        m_heroTitle->setText(t->name);
-        static_cast<Badge*>(m_heroTypeBadge)->setBadge(
-            t->isInstance ? "Custom Instance" : versionCategoryName(t->category),
-            t->isInstance ? BadgeTone::Pink : BadgeTone::Info);
+void HomePlayPage::rebuildLibrary() {
+    m_profileList->blockSignals(true);
+    m_profileList->clear();
 
-        if (t->running) {
-            static_cast<Badge*>(m_heroStatusBadge)->setBadge("Running (Mock)", BadgeTone::Pink);
-        } else if (t->installed) {
-            static_cast<Badge*>(m_heroStatusBadge)->setBadge("Installed", BadgeTone::Green);
-        } else {
-            static_cast<Badge*>(m_heroStatusBadge)->setBadge("Not Installed", BadgeTone::Warning);
-        }
+    const QString query = m_searchEdit->text().trimmed();
+    const int filterId = m_filterGroup->checkedId(); // 0=All, 1=Versions, 2=Custom, 3=Modpacks
+    const QString selectedId = m_state->selectedTargetId();
 
-        m_heroMeta->setText(
-            QString("Minecraft %1  •  %2%3  •  Last played: %4")
-                .arg(t->mcVersion, loaderName(t->loader),
-                     t->loaderVersion.isEmpty() ? "" : (" " + t->loaderVersion),
-                     t->lastPlayed));
+    int count = 0;
+    QListWidgetItem* selectedRow = nullptr;
 
-        const int ram = t->useGlobalMemory ? m_state->settings().globalMaxRamMb : t->maxRamMb;
-        m_heroSpecs->setText(
-            QString("Mods: %1  •  Worlds: %2  •  RAM: %3 MB (%4)  •  Size: %5")
-                .arg(t->mods.size()).arg(t->worlds.size()).arg(ram)
-                .arg(t->useGlobalMemory ? "Global" : "Custom", t->sizeText));
-
-        m_selectorBtn->setIcon(QIcon(IconFactory::targetIcon(*t, 22)));
-        m_selectorBtn->setText(QString("%1  [%2 • %3]  ▾")
-                                   .arg(t->name, t->mcVersion, loaderName(t->loader)));
-
-        if (m_state->launchPhase() == LaunchPhase::Preparing) {
-            m_playBtn->setText("Preparing...");
-            m_playBtn->setEnabled(false);
-        } else if (m_state->launchPhase() == LaunchPhase::Running) {
-            m_playBtn->setText("Running (Stop Mock)");
-            m_playBtn->setEnabled(true);
-        } else if (!t->installed) {
-            m_playBtn->setText("Install (Mock)");
-            m_playBtn->setEnabled(true);
-        } else {
-            m_playBtn->setText("Play (Mock)");
-            m_playBtn->setEnabled(true);
-        }
-    }
-
-    // 2. Launch Feedback Strip
-    const auto phase = m_state->launchPhase();
-    if (phase == LaunchPhase::Idle) {
-        m_launchStrip->hide();
-    } else {
-        m_launchStrip->show();
-        if (phase == LaunchPhase::Preparing) {
-            m_launchStrip->setObjectName("BannerInfo");
-            m_launchMsg->setText(m_state->launchStatusText());
-            m_launchBar->setValue(m_state->launchProgress());
-            m_launchBar->show();
-            m_cancelLaunchBtn->show();
-            m_stopGameBtn->hide();
-        } else if (phase == LaunchPhase::Running) {
-            m_launchStrip->setObjectName("BannerSuccess");
-            m_launchMsg->setText(m_state->launchStatusText());
-            m_launchBar->hide();
-            m_cancelLaunchBtn->hide();
-            m_stopGameBtn->show();
-        } else if (phase == LaunchPhase::Error) {
-            m_launchStrip->setObjectName("BannerError");
-            m_launchMsg->setText(m_state->launchErrorText());
-            m_launchBar->hide();
-            m_cancelLaunchBtn->hide();
-            m_stopGameBtn->hide();
-        }
-        m_launchStrip->style()->unpolish(m_launchStrip);
-        m_launchStrip->style()->polish(m_launchStrip);
-    }
-
-    // 3. Accounts Combo
-    m_accountCombo->blockSignals(true);
-    m_accountCombo->clear();
-    int activeIdx = 0;
-    for (int i = 0; i < m_state->accounts().size(); ++i) {
-        const auto& a = m_state->accounts()[i];
-        m_accountCombo->addItem(
-            QIcon(IconFactory::avatarPixmap(a.username, a.avatarColor, a.type == AccountType::Microsoft, 18)),
-            QString("%1 (%2)").arg(a.username, a.type == AccountType::Local ? "Local" : "MS Mock"),
-            a.id);
-        if (a.id == m_state->activeAccountId()) activeIdx = i;
-    }
-    m_accountCombo->setCurrentIndex(activeIdx);
-    m_accountCombo->blockSignals(false);
-
-    // 4. Quick Launch Targets List
-    clearLayout(m_quickTargetsLay);
-    int shown = 0;
     for (const auto& t : m_state->targets()) {
-        if (!t.isInstance && !t.installed) continue;
-        if (shown >= 5) break;
+        if (filterId == 1 && t.origin != ProfileOrigin::StandardVersion) continue;
+        if (filterId == 2 && t.origin != ProfileOrigin::CustomProfile) continue;
+        if (filterId == 3 && t.origin != ProfileOrigin::Modpack) continue;
 
-        auto* rowFrame = new QFrame(this);
-        rowFrame->setObjectName(t.id == m_state->selectedTargetId() ? "SelectedCard" : "SubPanel");
-        auto* rl = new QHBoxLayout(rowFrame);
-        rl->setContentsMargins(10, 7, 10, 7);
-        rl->setSpacing(10);
+        if (!query.isEmpty()) {
+            const QString hay = t.name + " " + t.mcVersion + " " + loaderName(t.loader) + " " + profileOriginName(t.origin);
+            if (!hay.contains(query, Qt::CaseInsensitive)) continue;
+        }
 
-        auto* ic = new QLabel(rowFrame);
-        ic->setPixmap(IconFactory::targetIcon(t, 30));
-        rl->addWidget(ic);
+        auto* item = new QListWidgetItem(m_profileList);
+        item->setData(Qt::UserRole, t.id);
+
+        auto* row = new QWidget(m_profileList);
+        auto* rl = new QHBoxLayout(row);
+        rl->setContentsMargins(8, 5, 14, 5);
+        rl->setSpacing(9);
+
+        auto* iconLbl = new QLabel(row);
+        iconLbl->setPixmap(IconFactory::targetIcon(t, 32));
+        iconLbl->setFixedSize(32, 32);
+        rl->addWidget(iconLbl);
 
         auto* mid = new QVBoxLayout();
-        mid->setSpacing(1);
-        auto* n = new QLabel(t.name, rowFrame);
-        n->setStyleSheet("font-weight: 600;");
-        auto* sub = new QLabel(QString("MC %1 • %2 • %3").arg(t.mcVersion, loaderName(t.loader), t.lastPlayed), rowFrame);
-        sub->setObjectName("MutedText");
-        mid->addWidget(n);
-        mid->addWidget(sub);
+        mid->setSpacing(2);
+        auto* nameLbl = new QLabel(t.name, row);
+        nameLbl->setStyleSheet("font-weight: 600;");
+
+        QString metaStr = QString("%1 • %2").arg(t.mcVersion, loaderName(t.loader));
+        if (!t.mods.isEmpty()) {
+            metaStr += QString(" • %1 mod%2").arg(t.mods.size()).arg(t.mods.size() == 1 ? "" : "s");
+        }
+        auto* subLbl = new QLabel(metaStr, row);
+        subLbl->setObjectName("MutedText");
+        mid->addWidget(nameLbl);
+        mid->addWidget(subLbl);
         rl->addLayout(mid, 1);
 
-        const QString tid = t.id;
-        auto* selBtn = new QPushButton(t.id == m_state->selectedTargetId() ? "Selected" : "Select", rowFrame);
-        selBtn->setEnabled(t.id != m_state->selectedTargetId());
-        connect(selBtn, &QPushButton::clicked, this, [this, tid]() { m_state->setSelectedTarget(tid); });
+        if (t.running) {
+            rl->addWidget(new Badge("Running", BadgeTone::Pink, row));
+        } else if (!t.installed) {
+            rl->addWidget(new Badge("Install", BadgeTone::Warning, row));
+        } else if (t.origin == ProfileOrigin::Modpack) {
+            rl->addWidget(new Badge("Modpack", BadgeTone::Pink, row));
+        } else if (t.origin == ProfileOrigin::CustomProfile) {
+            rl->addWidget(new Badge("Custom", BadgeTone::Green, row));
+        }
 
-        auto* edBtn = new QPushButton("Edit", rowFrame);
-        connect(edBtn, &QPushButton::clicked, this, [this, tid]() {
-            InstanceVersionEditorDialog dlg(m_state, tid, 0, this);
-            dlg.exec();
-        });
-
-        rl->addWidget(selBtn);
-        rl->addWidget(edBtn);
-        m_quickTargetsLay->addWidget(rowFrame);
-        ++shown;
+        const int vw = qMax(240, m_profileList->viewport()->width());
+        row->setFixedWidth(vw);
+        item->setSizeHint(QSize(vw, 54));
+        m_profileList->addItem(item);
+        m_profileList->setItemWidget(item, row);
+        if (t.id == selectedId) selectedRow = item;
+        ++count;
     }
 
-    // 5. Local Servers Snapshot
-    clearLayout(m_serversSnapLay);
-    for (int i = 0; i < qMin(2, m_state->servers().size()); ++i) {
-        const auto& s = m_state->servers()[i];
-        auto* sc = new QFrame(this);
-        sc->setObjectName("SubPanel");
-        auto* sl = new QVBoxLayout(sc);
-        sl->setContentsMargins(10, 8, 10, 8);
-        sl->setSpacing(5);
+    if (selectedRow) {
+        m_profileList->setCurrentItem(selectedRow);
+    }
+    m_countLbl->setText(QString("%1").arg(count));
+    m_profileList->blockSignals(false);
+    refreshPreview();
+}
 
-        auto* top = new QHBoxLayout();
-        auto* sn = new QLabel(s.name, sc);
-        sn->setStyleSheet("font-weight: 600;");
-        top->addWidget(sn);
-        top->addStretch();
-        top->addWidget(new Badge(serverStatusName(s.status),
-                                 s.status == ServerStatus::Running ? BadgeTone::Green : BadgeTone::Neutral, sc));
-        sl->addLayout(top);
+void HomePlayPage::refreshPreview() {
+    const auto* t = m_state->selectedTarget();
+    if (!t) return;
 
-        auto* meta = new QLabel(
-            QString("%1 %2  •  %3:%4 (%5)  •  Players: %6/%7")
-                .arg(s.mcVersion, loaderName(s.loader), s.address).arg(s.port)
-                .arg(networkModeName(s.networkMode)).arg(s.onlinePlayers).arg(s.maxPlayers), sc);
-        meta->setObjectName("MutedText");
-        sl->addWidget(meta);
+    m_coverBanner->setProfile(*t);
+    m_nameLbl->setText(t->name);
 
-        auto* btns = new QHBoxLayout();
-        const QString sid = s.id;
-        auto* conBtn = new QPushButton("Console", sc);
-        auto* copyBtn = new QPushButton("Copy IP", sc);
-        connect(conBtn, &QPushButton::clicked, this, [this, sid]() { emit openServerManagerRequested(sid, 1); });
-        connect(copyBtn, &QPushButton::clicked, this, [s]() {
-            QApplication::clipboard()->setText(QString("%1:%2").arg(s.address).arg(s.port));
-        });
-        btns->addWidget(conBtn);
-        btns->addWidget(copyBtn);
-        btns->addStretch();
-        sl->addLayout(btns);
-        m_serversSnapLay->addWidget(sc);
+    const BadgeTone originTone = (t->origin == ProfileOrigin::Modpack)
+                                     ? BadgeTone::Pink
+                                     : (t->origin == ProfileOrigin::CustomProfile ? BadgeTone::Info : BadgeTone::Neutral);
+    static_cast<Badge*>(m_originBadge)->setBadge(profileOriginName(t->origin), originTone);
+
+    if (t->running) {
+        static_cast<Badge*>(m_statusBadge)->setBadge("Running (Mock)", BadgeTone::Pink);
+    } else if (t->installed) {
+        static_cast<Badge*>(m_statusBadge)->setBadge("Installed", BadgeTone::Green);
+    } else {
+        static_cast<Badge*>(m_statusBadge)->setBadge("Not Installed", BadgeTone::Warning);
     }
 
-    // 6. System Readiness Snapshot
-    const auto& sys = m_state->systemInfo();
-    const int usedRam = qMax(0, sys.totalRamMb - sys.availableRamMb);
-    const int ramPct = sys.totalRamMb > 0 ? qBound(0, usedRam * 100 / sys.totalRamMb, 100) : 0;
-    m_sysSnapLbl->setText(
-        QString("CPU: %1 (%2 threads)\nRAM: %3 / %4 MB used (%5%)  •  Java Runtimes: %6  •  Active Tasks: %7")
-            .arg(sys.cpuModel).arg(sys.cpuCores)
-            .arg(usedRam).arg(sys.totalRamMb).arg(ramPct)
-            .arg(m_state->javaRuntimes().size())
-            .arg(m_state->activeTaskCount()));
-    m_ramSnapBar->setValue(ramPct);
+    m_verValLbl->setText(t->mcVersion);
+    const QString loaderStr = t->loaderVersion.isEmpty()
+                                  ? loaderName(t->loader)
+                                  : QString("%1 %2").arg(loaderName(t->loader), t->loaderVersion);
+    m_loaderValLbl->setText(loaderStr);
+    m_modsValLbl->setText(t->mods.isEmpty() ? "None" : QString("%1 mod%2").arg(t->mods.size()).arg(t->mods.size() == 1 ? "" : "s"));
+    m_installValLbl->setText(t->installed ? QString("Installed (%1)").arg(t->sizeText) : "Ready to Install");
+
+    QStringList subParts;
+    if (!t->sourceMetadata.isEmpty()) subParts << t->sourceMetadata;
+    if (!t->lastPlayed.isEmpty()) subParts << ("Last played: " + t->lastPlayed);
+    if (!t->shaderPacks.isEmpty()) subParts << QString("%1 shader%2").arg(t->shaderPacks.size()).arg(t->shaderPacks.size() == 1 ? "" : "s");
+    if (!t->worlds.isEmpty()) subParts << QString("%1 world%2").arg(t->worlds.size()).arg(t->worlds.size() == 1 ? "" : "s");
+    m_subMetaLbl->setText(subParts.join("  •  "));
+
+    // Keep list highlight synced if selected target changed from outside (e.g., new modpack from Browse)
+    m_profileList->blockSignals(true);
+    for (int i = 0; i < m_profileList->count(); ++i) {
+        if (m_profileList->item(i)->data(Qt::UserRole).toString() == t->id) {
+            m_profileList->setCurrentRow(i);
+            break;
+        }
+    }
+    m_profileList->blockSignals(false);
+}
+
+void HomePlayPage::showProfileContextMenu(const QString& profileId, const QPoint& globalPos) {
+    const auto* t = m_state->findTarget(profileId);
+    if (!t) return;
+    const LaunchTarget copy = *t;
+
+    QMenu menu(this);
+    menu.addAction("Edit...", [this, profileId]() { openEditDialog(profileId, 0); });
+    menu.addAction("Rename...", [this, profileId]() { openRenameDialog(profileId); });
+    menu.addAction("Change Icon...", [this, profileId]() { openIconPickerDialog(profileId); });
+
+    auto* coverMenu = menu.addMenu("Change Cover Image");
+    coverMenu->addAction("Choose Local Image File...", [this, profileId]() { chooseCustomCoverImage(profileId); });
+    coverMenu->addSeparator();
+    for (const QString& key : IconFactory::availableCoverKeys()) {
+        coverMenu->addAction(IconFactory::coverDisplayName(key), [this, profileId, key]() {
+            m_state->setTargetCover(profileId, key, "");
+        });
+    }
+
+    menu.addSeparator();
+    menu.addAction("Duplicate", [this, profileId]() { m_state->duplicateInstance(profileId); });
+    menu.addAction("Export...", [this, copy]() {
+        QMessageBox::information(this, "Export Profile (Mock)",
+                                 QString("Would export '%1' as a portable .mrpack / .zip archive.").arg(copy.name));
+    });
+    menu.addAction("Backup...", [this, copy]() {
+        CreateBackupDialog dlg(m_state, copy.name, this);
+        if (dlg.exec() == QDialog::Accepted) m_state->addBackup(dlg.createdBackup());
+    });
+    menu.addAction("Open Folder", [this, copy]() {
+        QMessageBox::information(this, "Profile Folder (Mock)", "Isolated profile path:\n" + copy.installPath);
+    });
+    menu.addAction("Create Local Server...", [this, copy]() {
+        CreateServerWizard wiz(m_state, 2, copy.name, this);
+        wiz.exec();
+    });
+
+    menu.addSeparator();
+    const QString delLabel = (copy.origin == ProfileOrigin::StandardVersion) ? "Uninstall Version" : "Delete Profile";
+    menu.addAction(delLabel, [this, profileId, copy, delLabel]() {
+        if (QMessageBox::warning(this, delLabel + " (Mock)",
+                                 QString("Proceed to %1 '%2'?").arg(delLabel.toLower(), copy.name),
+                                 QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes) {
+            m_state->removeTarget(profileId);
+        }
+    });
+
+    menu.exec(globalPos);
+}
+
+void HomePlayPage::openEditDialog(const QString& profileId, int section) {
+    InstanceVersionEditorDialog dlg(m_state, profileId, section, this);
+    dlg.exec();
+}
+
+void HomePlayPage::openRenameDialog(const QString& profileId) {
+    const auto* t = m_state->findTarget(profileId);
+    if (!t) return;
+    bool ok = false;
+    const QString name = QInputDialog::getText(this, "Rename Profile", "Profile name:", QLineEdit::Normal, t->name, &ok);
+    if (ok && !name.trimmed().isEmpty()) {
+        m_state->renameTarget(profileId, name);
+    }
+}
+
+void HomePlayPage::openIconPickerDialog(const QString& profileId) {
+    const auto* t = m_state->findTarget(profileId);
+    if (!t) return;
+    const QStringList icons = {"sakura", "emerald", "cube", "fabric", "forge", "neoforge", "vanilla"};
+    bool ok = false;
+    const QString chosen = QInputDialog::getItem(this, "Change Profile Icon", "Select icon:",
+                                                 icons, qMax(0, icons.indexOf(t->iconKey)), false, &ok);
+    if (ok && !chosen.isEmpty()) {
+        m_state->setTargetIcon(profileId, chosen);
+    }
+}
+
+void HomePlayPage::chooseCustomCoverImage(const QString& profileId) {
+    const QString path = QFileDialog::getOpenFileName(this, "Choose Cover Image", "", "Images (*.png *.jpg *.jpeg *.webp)");
+    if (!path.isEmpty()) {
+        m_state->setTargetCover(profileId, "", path);
+    }
 }
 
 } // namespace hiko

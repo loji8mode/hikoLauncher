@@ -1,34 +1,30 @@
 #include "MainWindow.h"
 
-#include "../dialogs/AccountManagerDialog.h"
+#include "../dialogs/SecondaryManagerDialogs.h"
 #include "../dialogs/SystemDialogs.h"
-#include "../pages/BackupsPage.h"
 #include "../pages/ContentBrowserPage.h"
-#include "../pages/DownloadsTasksPage.h"
 #include "../pages/HomePlayPage.h"
-#include "../pages/InstancesPage.h"
 #include "../pages/LocalServersPage.h"
 #include "../pages/SettingsPage.h"
-#include "../pages/TemplatesPage.h"
-#include "../pages/VersionsPage.h"
-#include "../widgets/Badge.h"
 #include "../widgets/IconFactory.h"
 
 #include <QApplication>
 #include <QCloseEvent>
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QStyle>
 #include <QVBoxLayout>
 
 namespace hiko {
 
 MainWindow::MainWindow(AppState* state, ThemeManager* themeManager, QWidget* parent)
     : QMainWindow(parent), m_state(state), m_theme(themeManager) {
-    setWindowTitle("hikoLauncher — Minecraft Launcher");
+    setWindowTitle("hikoLauncher");
     setWindowIcon(IconFactory::appLogoIcon(48));
     setMinimumSize(1024, 640);
     resize(1320, 780);
 
+    // Desktop Tray Background Mode
     m_tray = new TrayManager(m_state, this);
     if (m_tray->isAvailable()) m_tray->show();
     connect(m_tray, &TrayManager::openLauncherRequested, this, [this]() {
@@ -40,13 +36,13 @@ MainWindow::MainWindow(AppState* state, ThemeManager* themeManager, QWidget* par
         showNormal();
         raise();
         activateWindow();
-        navigateTo(5);
+        navigateTo(PageLocalServers);
     });
     connect(m_tray, &TrayManager::openServerManagerRequested, this, [this](const QString& sid) {
         showNormal();
         raise();
         activateWindow();
-        navigateTo(5);
+        navigateTo(PageLocalServers);
         m_serversPage->openServerManager(sid, 0);
     });
     connect(m_tray, &TrayManager::exitRequested, this, [this]() {
@@ -58,54 +54,44 @@ MainWindow::MainWindow(AppState* state, ThemeManager* themeManager, QWidget* par
     });
 
     auto* central = new QWidget(this);
-    auto* root = new QHBoxLayout(central);
-    root->setContentsMargins(0, 0, 0, 0);
-    root->setSpacing(0);
+    auto* rootV = new QVBoxLayout(central);
+    rootV->setContentsMargins(0, 0, 0, 0);
+    rootV->setSpacing(0);
 
-    // ================= Left Navigation Sidebar =================
+    // ================= Upper Body: Left Sidebar + Main Content Area =================
+    auto* bodyH = new QHBoxLayout();
+    bodyH->setContentsMargins(0, 0, 0, 0);
+    bodyH->setSpacing(0);
+
+    // 1. Permanent Left Sidebar — ONLY FOUR main navigation tabs (§2, §4)
     auto* sidebar = new QFrame(central);
     sidebar->setObjectName("Sidebar");
-    sidebar->setFixedWidth(214);
+    sidebar->setFixedWidth(196);
     auto* sbLay = new QVBoxLayout(sidebar);
-    sbLay->setContentsMargins(12, 14, 12, 12);
+    sbLay->setContentsMargins(12, 16, 12, 14);
     sbLay->setSpacing(6);
 
-    // Brand Identity
     auto* brandRow = new QHBoxLayout();
     brandRow->setSpacing(9);
     auto* logoLbl = new QLabel(sidebar);
-    logoLbl->setPixmap(IconFactory::appLogoPixmap(34));
-    auto* brandCol = new QVBoxLayout();
-    brandCol->setSpacing(0);
+    logoLbl->setPixmap(IconFactory::appLogoPixmap(32));
     auto* brandTitle = new QLabel("hikoLauncher", sidebar);
     brandTitle->setStyleSheet("font-size: 15px; font-weight: 800;");
-    auto* brandSub = new QLabel("GUI Foundation v0.1", sidebar);
-    brandSub->setObjectName("MutedText");
-    brandCol->addWidget(brandTitle);
-    brandCol->addWidget(brandSub);
     brandRow->addWidget(logoLbl);
-    brandRow->addLayout(brandCol, 1);
+    brandRow->addWidget(brandTitle, 1);
     sbLay->addLayout(brandRow);
-    sbLay->addSpacing(10);
+    sbLay->addSpacing(14);
 
-    struct NavDef { QString key; QString label; QString title; QString sub; };
+    struct NavDef { QString key; QString label; };
     const QVector<NavDef> navs = {
-        {"home",      "Home / Play",       "Home & Launch",          "Select your Minecraft version or instance and launch"},
-        {"versions",  "Minecraft Versions","Minecraft Versions",     "Manage installed and available vanilla & loader versions"},
-        {"instances", "Instances",         "Instances",              "Independent Minecraft configurations with isolated content"},
-        {"content",   "Content Browser",   "Unified Content Browser","Browse mods, packs, shaders, worlds, and plugins across sources"},
-        {"templates", "Templates",         "Templates",              "Reusable content and configuration bundles"},
-        {"servers",   "Local Servers",      "Local Server Manager",   "Host and manage local dedicated Minecraft servers"},
-        {"downloads", "Downloads && Tasks", "Downloads & Tasks",      "Unified queue for downloads, installs, verifications, and backups"},
-        {"backups",   "Backups",            "Backups & Recovery",     "Snapshots for instances, worlds, local servers, and config"},
-        {"settings",  "Settings",           "Global Settings",        "Appearance, Java, memory, providers, servers, storage, and about"}
+        {"home",     "Home / Play"},
+        {"browse",   "Browse"},
+        {"servers",  "Local Servers"},
+        {"settings", "Settings"}
     };
 
     for (int i = 0; i < navs.size(); ++i) {
         m_navKeys << navs[i].key;
-        m_pageTitles << navs[i].title;
-        m_pageSubtitles << navs[i].sub;
-
         auto* btn = new QPushButton(navs[i].label, sidebar);
         btn->setObjectName("NavBtn");
         btn->setIconSize(QSize(18, 18));
@@ -114,141 +100,134 @@ MainWindow::MainWindow(AppState* state, ThemeManager* themeManager, QWidget* par
         m_navButtons.push_back(btn);
         sbLay->addWidget(btn);
     }
-
     sbLay->addStretch();
+    bodyH->addWidget(sidebar);
 
-    // Bottom Sidebar Utilities: Diagnostics + Account Quick Switcher
-    auto* diagBtn = new QPushButton("Logs && Diagnostics", sidebar);
-    diagBtn->setObjectName("GhostBtn");
-    diagBtn->setStyleSheet("text-align: left; padding: 6px 10px;");
-    connect(diagBtn, &QPushButton::clicked, this, &MainWindow::openDiagnostics);
-    sbLay->addWidget(diagBtn);
-
-    m_sidebarAccountBtn = new QPushButton(sidebar);
-    m_sidebarAccountBtn->setStyleSheet("text-align: left; padding: 8px 10px;");
-    m_sidebarAccountBtn->setToolTip("Open Account Management (Local & Microsoft Mock)");
-    connect(m_sidebarAccountBtn, &QPushButton::clicked, this, &MainWindow::openAccountManager);
-    sbLay->addWidget(m_sidebarAccountBtn);
-
-    root->addWidget(sidebar);
-
-    // ================= Right Workspace (TopBar + Pages) =================
-    auto* rightCol = new QVBoxLayout();
-    rightCol->setContentsMargins(0, 0, 0, 0);
-    rightCol->setSpacing(0);
-
-    auto* topBar = new QFrame(central);
-    topBar->setObjectName("TopBar");
-    topBar->setFixedHeight(52);
-    auto* tbLay = new QHBoxLayout(topBar);
-    tbLay->setContentsMargins(20, 6, 18, 6);
-    tbLay->setSpacing(10);
-
-    auto* titleBox = new QVBoxLayout();
-    titleBox->setSpacing(0);
-    m_pageTitleLbl = new QLabel(topBar);
-    m_pageTitleLbl->setObjectName("PageTitle");
-    m_pageSubtitleLbl = new QLabel(topBar);
-    m_pageSubtitleLbl->setObjectName("MutedText");
-    titleBox->addWidget(m_pageTitleLbl);
-    titleBox->addWidget(m_pageSubtitleLbl);
-    tbLay->addLayout(titleBox, 1);
-
-    m_offlineBtn = new QPushButton("● Online (Mock)", topBar);
-    m_offlineBtn->setToolTip("Toggle simulated Offline Mode to test offline-first behavior (§40)");
-    connect(m_offlineBtn, &QPushButton::clicked, this, [this]() {
-        m_state->setOfflineMode(!m_state->isOfflineMode());
-    });
-
-    m_serversPillBtn = new QPushButton("Servers", topBar);
-    connect(m_serversPillBtn, &QPushButton::clicked, this, [this]() { navigateTo(5); });
-
-    m_tasksPillBtn = new QPushButton("Tasks", topBar);
-    connect(m_tasksPillBtn, &QPushButton::clicked, this, [this]() { navigateTo(6); });
-
-    auto* updateBtn = new QPushButton("Update", topBar);
-    updateBtn->setToolTip("Preview startup/manual update flow (§37)");
-    connect(updateBtn, &QPushButton::clicked, this, [this]() { openUpdatePreview(false); });
-
-    m_themeToggleBtn = new QPushButton("Light", topBar);
-    m_themeToggleBtn->setToolTip("Quick toggle Dark / Light theme");
-    connect(m_themeToggleBtn, &QPushButton::clicked, this, [this]() {
-        auto& mode = m_state->settings().themeMode;
-        mode = (mode == ThemeMode::Light) ? ThemeMode::Dark : ThemeMode::Light;
-        m_state->notifySettingsChanged();
-    });
-
-    tbLay->addWidget(m_offlineBtn);
-    tbLay->addWidget(m_serversPillBtn);
-    tbLay->addWidget(m_tasksPillBtn);
-    tbLay->addWidget(updateBtn);
-    tbLay->addWidget(m_themeToggleBtn);
-    rightCol->addWidget(topBar);
-
-    // Central Stacked Pages
+    // 2. Main Content Area (ONLY 4 pages)
     m_stack = new QStackedWidget(central);
     m_homePage = new HomePlayPage(m_state, m_stack);
-    m_versionsPage = new VersionsPage(m_state, m_stack);
-    m_instancesPage = new InstancesPage(m_state, m_stack);
-    m_contentPage = new ContentBrowserPage(m_state, m_stack);
-    m_templatesPage = new TemplatesPage(m_state, m_stack);
+    m_browsePage = new ContentBrowserPage(m_state, m_stack);
     m_serversPage = new LocalServersPage(m_state, m_stack);
-    m_downloadsPage = new DownloadsTasksPage(m_state, m_stack);
-    m_backupsPage = new BackupsPage(m_state, m_stack);
     m_settingsPage = new SettingsPage(m_state, m_stack);
 
     m_stack->addWidget(m_homePage);
-    m_stack->addWidget(m_versionsPage);
-    m_stack->addWidget(m_instancesPage);
-    m_stack->addWidget(m_contentPage);
-    m_stack->addWidget(m_templatesPage);
+    m_stack->addWidget(m_browsePage);
     m_stack->addWidget(m_serversPage);
-    m_stack->addWidget(m_downloadsPage);
-    m_stack->addWidget(m_backupsPage);
     m_stack->addWidget(m_settingsPage);
 
-    rightCol->addWidget(m_stack, 1);
-    root->addLayout(rightCol, 1);
+    bodyH->addWidget(m_stack, 1);
+    rootV->addLayout(bodyH, 1);
+
+    // ================= 3. Persistent Bottom Launch Panel (§4, §6, §20) =================
+    auto* launchBar = new QFrame(central);
+    launchBar->setObjectName("LaunchDock");
+    launchBar->setFixedHeight(64);
+    auto* lbLay = new QHBoxLayout(launchBar);
+    lbLay->setContentsMargins(12, 8, 16, 8);
+    lbLay->setSpacing(12);
+
+    // Active Account Button -> navigates directly to Settings -> Accounts
+    m_accountBtn = new QPushButton(launchBar);
+    m_accountBtn->setObjectName("AccountDockBtn");
+    m_accountBtn->setFixedWidth(184);
+    m_accountBtn->setFixedHeight(46);
+    m_accountBtn->setIconSize(QSize(28, 28));
+    m_accountBtn->setCursor(Qt::PointingHandCursor);
+    m_accountBtn->setToolTip("Open Account Settings (Settings → Accounts)");
+    connect(m_accountBtn, &QPushButton::clicked, this, [this]() {
+        navigateToSettingsCategory(SettingsPage::CatAccounts);
+    });
+    lbLay->addWidget(m_accountBtn);
+
+    auto* vSep = new QFrame(launchBar);
+    vSep->setFrameShape(QFrame::VLine);
+    vSep->setFixedHeight(32);
+    lbLay->addWidget(vSep);
+
+    // Selected Profile Info + Compact Launch Status
+    m_profileIconLbl = new QLabel(launchBar);
+    m_profileIconLbl->setFixedSize(34, 34);
+    lbLay->addWidget(m_profileIconLbl);
+
+    auto* profCol = new QVBoxLayout();
+    profCol->setSpacing(1);
+    m_profileNameLbl = new QLabel(launchBar);
+    m_profileNameLbl->setStyleSheet("font-weight: 700; font-size: 13px;");
+    m_profileMetaLbl = new QLabel(launchBar);
+    m_profileMetaLbl->setObjectName("SecondaryText");
+    profCol->addWidget(m_profileNameLbl);
+    profCol->addWidget(m_profileMetaLbl);
+    lbLay->addLayout(profCol, 1);
+
+    m_launchBar = new QProgressBar(launchBar);
+    m_launchBar->setRange(0, 100);
+    m_launchBar->setFixedWidth(140);
+    m_launchBar->setFixedHeight(10);
+    m_launchBar->setTextVisible(false);
+    m_launchBar->hide();
+
+    m_cancelLaunchBtn = new QPushButton("Cancel", launchBar);
+    m_cancelLaunchBtn->hide();
+    connect(m_cancelLaunchBtn, &QPushButton::clicked, m_state, &AppState::cancelMockLaunch);
+
+    lbLay->addWidget(m_launchBar);
+    lbLay->addWidget(m_cancelLaunchBtn);
+
+    // Compact Downloads Indicator Button (§20)
+    m_downloadsBtn = new QPushButton("Downloads", launchBar);
+    m_downloadsBtn->setIconSize(QSize(15, 15));
+    m_downloadsBtn->setToolTip("Open Downloads & Tasks Manager");
+    m_downloadsBtn->setCursor(Qt::PointingHandCursor);
+    connect(m_downloadsBtn, &QPushButton::clicked, this, &MainWindow::openDownloadsManager);
+    lbLay->addWidget(m_downloadsBtn);
+
+    // Main Play Button (§4, §6)
+    m_playBtn = new QPushButton("Play", launchBar);
+    m_playBtn->setObjectName("PlayBtn");
+    m_playBtn->setMinimumSize(148, 42);
+    m_playBtn->setCursor(Qt::PointingHandCursor);
+    connect(m_playBtn, &QPushButton::clicked, this, [this]() {
+        if (m_state->launchPhase() == LaunchPhase::Running) {
+            m_state->stopMockRunningGame();
+        } else {
+            m_state->startMockLaunch();
+        }
+    });
+    lbLay->addWidget(m_playBtn);
+
+    rootV->addWidget(launchBar);
     setCentralWidget(central);
 
-    // Cross-page navigation signals
-    connect(m_homePage, &HomePlayPage::navigateRequested, this, &MainWindow::navigateTo);
-    connect(m_homePage, &HomePlayPage::openServerManagerRequested, this, [this](const QString& sid, int tab) {
-        navigateTo(5);
-        m_serversPage->openServerManager(sid, tab);
-    });
-    connect(m_homePage, &HomePlayPage::openDiagnosticsRequested, this, &MainWindow::openDiagnostics);
-    connect(m_homePage, &HomePlayPage::openAccountsRequested, this, &MainWindow::openAccountManager);
-
+    // Cross-page & dialog signals
     connect(m_serversPage, &LocalServersPage::openServerPolicySettingsRequested, this, [this]() {
-        navigateTo(8);
-        m_settingsPage->selectCategory(7); // Local Servers category
+        navigateToSettingsCategory(SettingsPage::CatLocalServers);
     });
-    connect(m_settingsPage, &SettingsPage::openAccountsRequested, this, &MainWindow::openAccountManager);
+    connect(m_settingsPage, &SettingsPage::openDownloadsRequested, this, &MainWindow::openDownloadsManager);
+    connect(m_settingsPage, &SettingsPage::openBackupsRequested, this, &MainWindow::openBackupManager);
     connect(m_settingsPage, &SettingsPage::openDiagnosticsRequested, this, &MainWindow::openDiagnostics);
     connect(m_settingsPage, &SettingsPage::openUpdateDialogRequested, this, [this]() { openUpdatePreview(false); });
 
-    // State reactivity
+    // Reactive state updates
     connect(m_state, &AppState::settingsChanged, this, [this]() {
         m_theme->applyTheme(qApp, m_state->settings());
-        refreshTopAndSidebar();
+        refreshChrome();
         refreshNavIcons();
     });
-    connect(m_state, &AppState::accountsChanged, this, &MainWindow::refreshTopAndSidebar);
-    connect(m_state, &AppState::serversChanged, this, &MainWindow::refreshTopAndSidebar);
-    connect(m_state, &AppState::tasksChanged, this, &MainWindow::refreshTopAndSidebar);
-    connect(m_state, &AppState::offlineModeChanged, this, &MainWindow::refreshTopAndSidebar);
+    connect(m_state, &AppState::accountsChanged, this, &MainWindow::refreshChrome);
+    connect(m_state, &AppState::targetsChanged, this, &MainWindow::refreshChrome);
+    connect(m_state, &AppState::selectionChanged, this, &MainWindow::refreshChrome);
+    connect(m_state, &AppState::launchStateChanged, this, &MainWindow::refreshChrome);
+    connect(m_state, &AppState::serversChanged, this, &MainWindow::refreshChrome);
+    connect(m_state, &AppState::tasksChanged, this, &MainWindow::refreshChrome);
 
-    navigateTo(0);
-    refreshTopAndSidebar();
+    navigateTo(PageHome);
+    refreshChrome();
     refreshNavIcons();
 }
 
 void MainWindow::navigateTo(int index) {
     if (index < 0 || index >= m_stack->count()) return;
     m_stack->setCurrentIndex(index);
-    m_pageTitleLbl->setText(m_pageTitles[index]);
-    m_pageSubtitleLbl->setText(m_pageSubtitles[index]);
 
     for (int i = 0; i < m_navButtons.size(); ++i) {
         m_navButtons[i]->setProperty("active", i == index);
@@ -258,8 +237,18 @@ void MainWindow::navigateTo(int index) {
     refreshNavIcons();
 }
 
-void MainWindow::openAccountManager() {
-    AccountManagerDialog dlg(m_state, this);
+void MainWindow::navigateToSettingsCategory(int categoryIndex) {
+    navigateTo(PageSettings);
+    if (m_settingsPage) m_settingsPage->selectCategory(categoryIndex);
+}
+
+void MainWindow::openDownloadsManager() {
+    DownloadsManagerDialog dlg(m_state, this);
+    dlg.exec();
+}
+
+void MainWindow::openBackupManager() {
+    BackupManagerDialog dlg(m_state, this);
     dlg.exec();
 }
 
@@ -331,47 +320,71 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     event->ignore();
 }
 
-void MainWindow::refreshTopAndSidebar() {
-    // Offline indicator
-    if (m_state->isOfflineMode()) {
-        m_offlineBtn->setText("○ Offline Mode");
-        m_offlineBtn->setStyleSheet("border-color: #E6B86A; color: #E6B86A;");
-    } else {
-        m_offlineBtn->setText("● Online (Mock)");
-        m_offlineBtn->setStyleSheet("border-color: #72D6A0; color: #72D6A0;");
-    }
-
-    const int srvCnt = m_state->runningServerCount();
-    m_serversPillBtn->setText(srvCnt > 0 ? QString("Servers: %1 Running").arg(srvCnt) : "Servers: 0");
-    if (m_navButtons.size() > 5) {
-        m_navButtons[5]->setText(srvCnt > 0 ? QString("Local Servers (%1)").arg(srvCnt) : "Local Servers");
-    }
-
-    const int taskCnt = m_state->activeTaskCount();
-    m_tasksPillBtn->setText(taskCnt > 0 ? QString("Tasks: %1").arg(taskCnt) : "Tasks");
-    if (m_navButtons.size() > 6) {
-        m_navButtons[6]->setText(taskCnt > 0 ? QString("Downloads && Tasks (%1)").arg(taskCnt) : "Downloads && Tasks");
-    }
-
-    m_themeToggleBtn->setText(m_theme->currentPalette().isDark ? "Light Theme" : "Dark Theme");
-
+void MainWindow::refreshChrome() {
+    // 1. Active Account in Bottom Launch Panel
     if (const auto* a = m_state->activeAccount()) {
-        m_sidebarAccountBtn->setIcon(QIcon(IconFactory::avatarPixmap(a->username, a->avatarColor, a->type == AccountType::Microsoft, 24)));
-        m_sidebarAccountBtn->setIconSize(QSize(24, 24));
-        m_sidebarAccountBtn->setText(QString(" %1\n %2")
-                                         .arg(a->username, a->type == AccountType::Local ? "Local Profile" : "Microsoft (Mock)"));
+        m_accountBtn->setIcon(QIcon(IconFactory::avatarPixmap(a->username, a->avatarColor, a->type == AccountType::Microsoft, 28)));
+        m_accountBtn->setText(QString(" %1\n %2")
+                                  .arg(a->username, a->type == AccountType::Local ? "Local Account" : "Microsoft (Mock)"));
     } else {
-        m_sidebarAccountBtn->setText("No Account — Sign In");
+        m_accountBtn->setIcon(QIcon());
+        m_accountBtn->setText(" No Account\n Click to configure");
     }
+
+    // 2. Selected Profile + Launch State in Bottom Launch Panel
+    const auto phase = m_state->launchPhase();
+    if (const auto* t = m_state->selectedTarget()) {
+        m_profileIconLbl->setPixmap(IconFactory::targetIcon(*t, 34));
+        m_profileNameLbl->setText(t->name);
+
+        if (phase == LaunchPhase::Preparing || phase == LaunchPhase::Launching) {
+            m_profileMetaLbl->setText(m_state->launchStatusText());
+            m_launchBar->setValue(m_state->launchProgress());
+            m_launchBar->show();
+            m_cancelLaunchBtn->show();
+            m_playBtn->setText(phase == LaunchPhase::Launching ? "Launching..." : "Preparing...");
+            m_playBtn->setEnabled(false);
+        } else if (phase == LaunchPhase::Running) {
+            m_profileMetaLbl->setText(m_state->launchStatusText());
+            m_launchBar->hide();
+            m_cancelLaunchBtn->hide();
+            m_playBtn->setText("Running (Stop)");
+            m_playBtn->setEnabled(true);
+        } else {
+            m_launchBar->hide();
+            m_cancelLaunchBtn->hide();
+            const QString loaderStr = t->loaderVersion.isEmpty()
+                                          ? loaderName(t->loader)
+                                          : QString("%1 %2").arg(loaderName(t->loader), t->loaderVersion);
+            QString meta = QString("MC %1  •  %2").arg(t->mcVersion, loaderStr);
+            if (!t->mods.isEmpty()) meta += QString("  •  %1 mods").arg(t->mods.size());
+            if (phase == LaunchPhase::Error) meta = "Launch Error — " + m_state->launchErrorText().left(72);
+            m_profileMetaLbl->setText(meta);
+
+            m_playBtn->setText(t->installed ? "Play" : "Install");
+            m_playBtn->setEnabled(true);
+        }
+    }
+
+    // 3. Running Server count badge on sidebar item
+    const int srvCnt = m_state->runningServerCount();
+    if (m_navButtons.size() > PageLocalServers) {
+        m_navButtons[PageLocalServers]->setText(srvCnt > 0 ? QString("Local Servers (%1)").arg(srvCnt) : "Local Servers");
+    }
+
+    // 4. Compact Downloads indicator
+    const int taskCnt = m_state->activeTaskCount();
+    m_downloadsBtn->setText(taskCnt > 0 ? QString("Downloads (%1)").arg(taskCnt) : "Downloads");
 }
 
 void MainWindow::refreshNavIcons() {
     const auto& p = m_theme->currentPalette();
     const int cur = m_stack->currentIndex();
     for (int i = 0; i < m_navButtons.size(); ++i) {
-        const QColor c = (i == cur) ? QColor(p.accentPink) : QColor(p.textSecondary);
+        const QColor c = (i == cur) ? QColor(p.accentGreen) : QColor(p.textSecondary);
         m_navButtons[i]->setIcon(QIcon(IconFactory::navIcon(m_navKeys[i], c, 18)));
     }
+    m_downloadsBtn->setIcon(QIcon(IconFactory::navIcon("downloads", QColor(p.textSecondary), 15)));
 }
 
 } // namespace hiko

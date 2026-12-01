@@ -12,11 +12,13 @@ class ContentDetailDialog : public QDialog {
 public:
     explicit ContentDetailDialog(const ContentProject& project,
                                  AppState* state,
+                                 const QString& targetProfileId = QString(),
                                  QWidget* parent = nullptr);
 
 private:
     ContentProject m_project;
     AppState* m_state = nullptr;
+    QString m_targetProfileId;
     QComboBox* m_sourceCombo = nullptr;
 };
 

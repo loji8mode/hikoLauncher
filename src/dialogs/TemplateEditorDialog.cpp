@@ -21,7 +21,7 @@ static QStringList splitLines(const QString& text) {
 
 TemplateEditorDialog::TemplateEditorDialog(const TemplateItem* existing, QWidget* parent)
     : QDialog(parent) {
-    setWindowTitle(existing ? "Edit Template — " + existing->name : "Create New Template");
+    setWindowTitle(existing ? "Edit Preset — " + existing->name : "Create New Preset");
     resize(620, 540);
     if (existing) m_result = *existing;
 
@@ -41,7 +41,7 @@ TemplateEditorDialog::TemplateEditorDialog(const TemplateItem* existing, QWidget
     m_loaderCombo->addItems({"Vanilla", "Fabric", "Forge", "NeoForge"});
     if (existing) m_loaderCombo->setCurrentIndex(static_cast<int>(existing->loader));
 
-    form->addRow("Template Name:", m_nameEdit);
+    form->addRow("Preset Name:", m_nameEdit);
     form->addRow("Icon:", m_iconCombo);
     form->addRow("Description:", m_descEdit);
     form->addRow("Target MC Version:", m_mcVerEdit);
@@ -56,16 +56,16 @@ TemplateEditorDialog::TemplateEditorDialog(const TemplateItem* existing, QWidget
     m_dpEdit = new QPlainTextEdit(existing ? existing->dataPacks.join("\n") : "", tabs);
     m_cfgEdit = new QPlainTextEdit(existing ? existing->configFiles.join("\n") : "", tabs);
 
-    tabs->addTab(m_modsEdit, "Included Mods");
+    tabs->addTab(m_modsEdit, "Mods");
     tabs->addTab(m_rpEdit, "Resource Packs");
     tabs->addTab(m_spEdit, "Shader Packs");
     tabs->addTab(m_dpEdit, "Data Packs");
-    tabs->addTab(m_cfgEdit, "Optional Config Files");
+    tabs->addTab(m_cfgEdit, "Optional Configs");
     root->addWidget(tabs, 1);
 
     auto* btns = new QHBoxLayout();
     auto* cancelBtn = new QPushButton("Cancel", this);
-    auto* saveBtn = new QPushButton("Save Template (Mock)", this);
+    auto* saveBtn = new QPushButton("Save Preset", this);
     saveBtn->setObjectName("PrimaryBtn");
     btns->addStretch();
     btns->addWidget(cancelBtn);
@@ -74,7 +74,7 @@ TemplateEditorDialog::TemplateEditorDialog(const TemplateItem* existing, QWidget
 
     connect(cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
     connect(saveBtn, &QPushButton::clicked, this, [this]() {
-        m_result.name = m_nameEdit->text().trimmed().isEmpty() ? "Untitled Template" : m_nameEdit->text().trimmed();
+        m_result.name = m_nameEdit->text().trimmed().isEmpty() ? "Untitled Preset" : m_nameEdit->text().trimmed();
         m_result.iconKey = m_iconCombo->currentText();
         m_result.description = m_descEdit->text().trimmed();
         m_result.targetMcVersion = m_mcVerEdit->text().trimmed();
@@ -84,22 +84,25 @@ TemplateEditorDialog::TemplateEditorDialog(const TemplateItem* existing, QWidget
         m_result.shaderPacks = splitLines(m_spEdit->toPlainText());
         m_result.dataPacks = splitLines(m_dpEdit->toPlainText());
         m_result.configFiles = splitLines(m_cfgEdit->toPlainText());
-        m_result.compatibilitySummary = QString("Targets %1 %2").arg(loaderName(m_result.loader), m_result.targetMcVersion);
+        m_result.compatibilitySummary = QString("Compatible with %1 %2").arg(loaderName(m_result.loader), m_result.targetMcVersion);
         accept();
     });
 }
 
-ApplyTemplatePreviewDialog::ApplyTemplatePreviewDialog(const TemplateItem& tpl, AppState* state, QWidget* parent)
+ApplyTemplatePreviewDialog::ApplyTemplatePreviewDialog(const TemplateItem& tpl,
+                                                       AppState* state,
+                                                       const QString& defaultProfileId,
+                                                       QWidget* parent)
     : QDialog(parent) {
-    setWindowTitle("Apply Template — Preview of Changes");
-    resize(560, 440);
+    setWindowTitle("Apply Preset — Preview & Compatibility");
+    resize(580, 460);
 
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(16, 16, 16, 16);
     root->setSpacing(12);
 
     auto* hdr = new QHBoxLayout();
-    auto* t = new QLabel("Apply Template: " + tpl.name, this);
+    auto* t = new QLabel("Apply Preset: " + tpl.name, this);
     t->setObjectName("SectionTitle");
     hdr->addWidget(t);
     hdr->addStretch();
@@ -107,21 +110,44 @@ ApplyTemplatePreviewDialog::ApplyTemplatePreviewDialog(const TemplateItem& tpl, 
     root->addLayout(hdr);
 
     auto* targetRow = new QHBoxLayout();
-    targetRow->addWidget(new QLabel("Target Instance:", this));
+    targetRow->addWidget(new QLabel("Target Profile:", this));
     m_targetCombo = new QComboBox(this);
-    for (const auto& inst : state->targets()) {
-        if (inst.isInstance) {
-            m_targetCombo->addItem(QString("%1 (%2 %3)").arg(inst.name, inst.mcVersion, loaderName(inst.loader)), inst.id);
-        }
+    int selectIdx = 0;
+    for (const auto& prof : state->targets()) {
+        m_targetCombo->addItem(QString("%1  [%2 • %3]").arg(prof.name, prof.mcVersion, loaderName(prof.loader)), prof.id);
+        if (!defaultProfileId.isEmpty() && prof.id == defaultProfileId) selectIdx = m_targetCombo->count() - 1;
     }
+    if (m_targetCombo->count() > 0) m_targetCombo->setCurrentIndex(selectIdx);
     targetRow->addWidget(m_targetCombo, 1);
     root->addLayout(targetRow);
+
+    m_compatWarnLbl = new QLabel(this);
+    m_compatWarnLbl->setWordWrap(true);
+    root->addWidget(m_compatWarnLbl);
+
+    auto updateCompat = [this, state, tpl]() {
+        const auto* prof = state->findTarget(m_targetCombo->currentData().toString());
+        if (!prof) return;
+        const bool sameLoader = (prof->loader == tpl.loader);
+        const bool sameVer = (prof->mcVersion == tpl.targetMcVersion);
+        if (sameLoader && sameVer) {
+            m_compatWarnLbl->setText(QString("Compatible: Target uses %1 %2. All preset items match directly without modifying Minecraft version or loader.")
+                                         .arg(prof->mcVersion, loaderName(prof->loader)));
+            m_compatWarnLbl->setStyleSheet("color: #72D6A0;");
+        } else {
+            m_compatWarnLbl->setText(QString("Compatibility Notice: Preset targets %1 %2, while '%3' uses %4 %5. Compatible item versions will be selected where available; Minecraft version and loader will not be changed.")
+                                         .arg(tpl.targetMcVersion, loaderName(tpl.loader), prof->name, prof->mcVersion, loaderName(prof->loader)));
+            m_compatWarnLbl->setStyleSheet("color: #E6B86A;");
+        }
+    };
+    connect(m_targetCombo, &QComboBox::currentIndexChanged, this, updateCompat);
+    updateCompat();
 
     auto* preview = new QFrame(this);
     preview->setObjectName("Card");
     auto* pl = new QVBoxLayout(preview);
     pl->addWidget(new QLabel("<b>Proposed Changes Preview (Mock):</b>", preview));
-    pl->addWidget(new QLabel(QString("• Mods to add/ensure (%1): %2").arg(tpl.includedMods.size()).arg(tpl.includedMods.isEmpty() ? "None" : tpl.includedMods.join(", ")), preview));
+    pl->addWidget(new QLabel(QString("• Mods (%1): %2").arg(tpl.includedMods.size()).arg(tpl.includedMods.isEmpty() ? "None" : tpl.includedMods.join(", ")), preview));
     pl->addWidget(new QLabel(QString("• Resource Packs (%1): %2").arg(tpl.resourcePacks.size()).arg(tpl.resourcePacks.isEmpty() ? "None" : tpl.resourcePacks.join(", ")), preview));
     pl->addWidget(new QLabel(QString("• Shader Packs (%1): %2").arg(tpl.shaderPacks.size()).arg(tpl.shaderPacks.isEmpty() ? "None" : tpl.shaderPacks.join(", ")), preview));
     pl->addWidget(new QLabel(QString("• Data Packs (%1): %2").arg(tpl.dataPacks.size()).arg(tpl.dataPacks.isEmpty() ? "None" : tpl.dataPacks.join(", ")), preview));
@@ -131,7 +157,7 @@ ApplyTemplatePreviewDialog::ApplyTemplatePreviewDialog(const TemplateItem& tpl, 
 
     auto* btns = new QHBoxLayout();
     auto* cancelBtn = new QPushButton("Cancel", this);
-    auto* applyBtn = new QPushButton("Confirm && Apply Template (Mock)", this);
+    auto* applyBtn = new QPushButton("Apply Preset", this);
     applyBtn->setObjectName("PrimaryBtn");
     btns->addStretch();
     btns->addWidget(cancelBtn);
@@ -144,6 +170,10 @@ ApplyTemplatePreviewDialog::ApplyTemplatePreviewDialog(const TemplateItem& tpl, 
 
 QString ApplyTemplatePreviewDialog::selectedTargetName() const {
     return m_targetCombo ? m_targetCombo->currentText() : QString();
+}
+
+QString ApplyTemplatePreviewDialog::selectedTargetId() const {
+    return m_targetCombo ? m_targetCombo->currentData().toString() : QString();
 }
 
 } // namespace hiko

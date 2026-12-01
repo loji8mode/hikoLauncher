@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(hikoLauncher VERSION 0.1.0 LANGUAGES CXX)
+project(hikoLauncher VERSION 0.1.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -32,14 +32,14 @@ set(HIKO_GUI_SOURCES
     src/widgets/LogViewerWidget.cpp
     src/widgets/SettingsSection.h
     src/widgets/SettingsSection.cpp
-    src/widgets/VersionSelectorWidget.h
-    src/widgets/VersionSelectorWidget.cpp
+    src/widgets/ServerResourceGraphWidget.h
+    src/widgets/ServerResourceGraphWidget.cpp
     src/widgets/TrayManager.h
     src/widgets/TrayManager.cpp
     src/dialogs/SystemDialogs.h
     src/dialogs/SystemDialogs.cpp
-    src/dialogs/AccountManagerDialog.h
-    src/dialogs/AccountManagerDialog.cpp
+    src/dialogs/SecondaryManagerDialogs.h
+    src/dialogs/SecondaryManagerDialogs.cpp
     src/dialogs/CreateInstanceDialog.h
     src/dialogs/CreateInstanceDialog.cpp
     src/dialogs/DependencyDialog.h
@@ -58,20 +58,10 @@ set(HIKO_GUI_SOURCES
     src/dialogs/InstanceVersionEditorDialog.cpp
     src/pages/HomePlayPage.h
     src/pages/HomePlayPage.cpp
-    src/pages/VersionsPage.h
-    src/pages/VersionsPage.cpp
-    src/pages/InstancesPage.h
-    src/pages/InstancesPage.cpp
     src/pages/ContentBrowserPage.h
     src/pages/ContentBrowserPage.cpp
-    src/pages/TemplatesPage.h
-    src/pages/TemplatesPage.cpp
     src/pages/LocalServersPage.h
     src/pages/LocalServersPage.cpp
-    src/pages/DownloadsTasksPage.h
-    src/pages/DownloadsTasksPage.cpp
-    src/pages/BackupsPage.h
-    src/pages/BackupsPage.cpp
     src/pages/SettingsPage.h
     src/pages/SettingsPage.cpp
     src/mainwindow/MainWindow.h

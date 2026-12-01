@@ -37,8 +37,7 @@ InstanceVersionEditorDialog::InstanceVersionEditorDialog(AppState* state,
         m_working = *t;
     }
 
-    setWindowTitle(QString("%1 — %2 Editor")
-                       .arg(m_working.name, m_working.isInstance ? "Instance" : "Minecraft Version"));
+    setWindowTitle(QString("%1 — Profile Editor").arg(m_working.name));
     resize(1040, 680);
 
     auto* root = new QVBoxLayout(this);
@@ -60,7 +59,7 @@ InstanceVersionEditorDialog::InstanceVersionEditorDialog(AppState* state,
     auto* nameLbl = new QLabel(m_working.name, hdr);
     nameLbl->setObjectName("PageTitle");
     auto* metaLbl = new QLabel(
-        QString("Minecraft %1  •  %2%3  •  %4  •  Path: %5")
+        QString("Minecraft %1  •  %2%3  •  %4  •  %5")
             .arg(m_working.mcVersion, loaderName(m_working.loader),
                  m_working.loaderVersion.isEmpty() ? "" : (" " + m_working.loaderVersion),
                  m_working.sizeText, m_working.installPath),
@@ -70,12 +69,12 @@ InstanceVersionEditorDialog::InstanceVersionEditorDialog(AppState* state,
     titleCol->addWidget(metaLbl);
     hl->addLayout(titleCol, 1);
 
-    hl->addWidget(new Badge(m_working.isInstance ? "Custom Instance" : "Ordinary MC Version",
-                            m_working.isInstance ? BadgeTone::Pink : BadgeTone::Info, hdr));
+    hl->addWidget(new Badge(profileOriginName(m_working.origin),
+                            m_working.origin == ProfileOrigin::StandardVersion ? BadgeTone::Info : BadgeTone::Pink, hdr));
     hl->addWidget(new Badge(m_working.installed ? "Installed" : "Not Installed",
                             m_working.installed ? BadgeTone::Green : BadgeTone::Warning, hdr));
 
-    auto* launchBtn = new QPushButton("Select && Play (Mock)", hdr);
+    auto* launchBtn = new QPushButton("Select && Play", hdr);
     launchBtn->setObjectName("PrimaryBtn");
     connect(launchBtn, &QPushButton::clicked, this, [this]() {
         commitTargetChanges();
@@ -86,40 +85,40 @@ InstanceVersionEditorDialog::InstanceVersionEditorDialog(AppState* state,
     hl->addWidget(launchBtn);
     root->addWidget(hdr);
 
-    // Main split: left 12-section nav + right stacked content
+    // Main split: left section nav + right stacked content
     auto* body = new QHBoxLayout();
     body->setSpacing(12);
 
     m_sectionList = new QListWidget(this);
     m_sectionList->setFixedWidth(186);
     m_sectionList->addItems({
-        "Overview",
+        "General",
         "Mods",
-        "Worlds",
         "Resource Packs",
         "Shader Packs",
         "Data Packs",
-        "Texture Packs",
+        "Worlds",
         "Multiplayer Servers",
         "Java & Memory",
-        "Launch Settings",
+        "Launch Arguments",
         "Backups",
-        "Logs"
+        "Logs",
+        "Texture Packs (Legacy)"
     });
 
     m_stack = new QStackedWidget(this);
     m_stack->addWidget(buildOverviewPage());
     m_stack->addWidget(buildModsPage());
+    m_stack->addWidget(buildPacksPage("Resource Packs", "Installed resource packs for this profile.", &m_working.resourcePacks, &m_rpTable));
+    m_stack->addWidget(buildPacksPage("Shader Packs", "Shader packs used by Iris or OptiFine.", &m_working.shaderPacks, &m_spTable));
+    m_stack->addWidget(buildPacksPage("Data Packs", "World data packs managed for this profile.", &m_working.dataPacks, &m_dpTable));
     m_stack->addWidget(buildWorldsPage());
-    m_stack->addWidget(buildPacksPage("Resource Packs", "Installed resource packs for this Minecraft configuration.", &m_working.resourcePacks, &m_rpTable));
-    m_stack->addWidget(buildPacksPage("Shader Packs", "Shader packs used by Iris or OptiFine when installed.", &m_working.shaderPacks, &m_spTable));
-    m_stack->addWidget(buildPacksPage("Data Packs", "World data packs staged or managed for this configuration.", &m_working.dataPacks, &m_dpTable));
-    m_stack->addWidget(buildPacksPage("Texture Packs (Legacy)", "Historical pre-1.6 texture packs where applicable.", &m_working.texturePacks, &m_tpTable));
     m_stack->addWidget(buildMpServersPage());
     m_stack->addWidget(buildJavaMemoryPage());
     m_stack->addWidget(buildLaunchSettingsPage());
     m_stack->addWidget(buildBackupsPage());
     m_stack->addWidget(buildLogsPage());
+    m_stack->addWidget(buildPacksPage("Texture Packs (Legacy)", "Historical pre-1.6 texture packs where applicable.", &m_working.texturePacks, &m_tpTable));
 
     body->addWidget(m_sectionList);
     body->addWidget(m_stack, 1);
@@ -130,10 +129,10 @@ InstanceVersionEditorDialog::InstanceVersionEditorDialog(AppState* state,
 
     // Footer
     auto* footer = new QHBoxLayout();
-    auto* note = new QLabel("Shared editor component for both Instances and Ordinary Installed Versions (§15).", this);
+    auto* note = new QLabel("Unified profile editor shared across standard versions, custom profiles, and modpacks.", this);
     note->setObjectName("MutedText");
     auto* cancelBtn = new QPushButton("Close", this);
-    auto* saveBtn = new QPushButton("Save Changes (Mock)", this);
+    auto* saveBtn = new QPushButton("Save Changes", this);
     saveBtn->setObjectName("PrimaryBtn");
     footer->addWidget(note);
     footer->addStretch();
@@ -153,25 +152,104 @@ QWidget* InstanceVersionEditorDialog::buildOverviewPage() {
     auto* lay = new QVBoxLayout(page);
     lay->setSpacing(12);
 
+    auto* topSplit = new QHBoxLayout();
+    topSplit->setSpacing(12);
+
     auto* card = new QFrame(page);
     card->setObjectName("Card");
     auto* fl = new QFormLayout(card);
-    fl->addRow("Name:", new QLabel(m_working.name, card));
-    fl->addRow("Type:", new QLabel(m_working.isInstance ? "Custom Instance" : "Ordinary Installed Minecraft Version", card));
-    fl->addRow("Minecraft Version:", new QLabel(m_working.mcVersion, card));
-    fl->addRow("Loader:", new QLabel(loaderName(m_working.loader) + (m_working.loaderVersion.isEmpty() ? "" : (" " + m_working.loaderVersion)), card));
-    fl->addRow("Last Played:", new QLabel(m_working.lastPlayed, card));
-    fl->addRow("Disk Size:", new QLabel(m_working.sizeText, card));
-    fl->addRow("Installed Content:", new QLabel(
-        QString("%1 mods  •  %2 worlds  •  %3 resource packs  •  %4 shaders  •  %5 data packs")
-            .arg(m_working.mods.size()).arg(m_working.worlds.size())
-            .arg(m_working.resourcePacks.size()).arg(m_working.shaderPacks.size()).arg(m_working.dataPacks.size()), card));
-    lay->addWidget(card);
+    fl->setSpacing(9);
+
+    m_nameEdit = new QLineEdit(m_working.name, card);
+    m_iconCombo = new QComboBox(card);
+    m_iconCombo->addItems({"sakura", "emerald", "cube", "fabric", "forge", "neoforge", "vanilla"});
+    m_iconCombo->setCurrentText(m_working.iconKey.isEmpty() ? "cube" : m_working.iconKey);
+
+    auto* coverRow = new QHBoxLayout();
+    m_coverCombo = new QComboBox(card);
+    for (const QString& k : IconFactory::availableCoverKeys()) {
+        m_coverCombo->addItem(IconFactory::coverDisplayName(k), k);
+    }
+    const int covIdx = m_coverCombo->findData(m_working.coverKey);
+    if (covIdx >= 0) m_coverCombo->setCurrentIndex(covIdx);
+    auto* browseCovBtn = new QPushButton("Choose Image...", card);
+    m_coverPathEdit = new QLineEdit(m_working.coverImagePath, card);
+    m_coverPathEdit->setVisible(false);
+    coverRow->addWidget(m_coverCombo, 1);
+    coverRow->addWidget(browseCovBtn);
+
+    m_mcVerCombo = new QComboBox(card);
+    m_mcVerCombo->setEditable(true);
+    m_mcVerCombo->addItems({"1.21.4", "1.21.3", "1.21.1", "1.20.4", "1.20.1", "1.19.4", "1.18.2", "1.16.5", "1.12.2", "1.8.9", "25w10a", "b1.7.3"});
+    m_mcVerCombo->setCurrentText(m_working.mcVersion);
+
+    auto* loaderRow = new QHBoxLayout();
+    m_loaderCombo = new QComboBox(card);
+    m_loaderCombo->addItems({"Vanilla", "Fabric", "Forge", "NeoForge"});
+    m_loaderCombo->setCurrentIndex(static_cast<int>(m_working.loader));
+    m_loaderVerEdit = new QLineEdit(m_working.loaderVersion, card);
+    m_loaderVerEdit->setPlaceholderText("Loader version (e.g., 0.16.10)");
+    loaderRow->addWidget(m_loaderCombo);
+    loaderRow->addWidget(m_loaderVerEdit, 1);
+
+    fl->addRow("Profile Name:", m_nameEdit);
+    fl->addRow("Icon:", m_iconCombo);
+    fl->addRow("Cover Image:", coverRow);
+    fl->addRow("Minecraft Version:", m_mcVerCombo);
+    fl->addRow("Loader:", loaderRow);
+    fl->addRow("Origin / Source:", new QLabel(m_working.sourceMetadata.isEmpty() ? profileOriginName(m_working.origin) : m_working.sourceMetadata, card));
+    fl->addRow("Content Summary:", new QLabel(
+        QString("%1 mods  •  %2 shaders  •  %3 resource packs  •  %4 worlds")
+            .arg(m_working.mods.size()).arg(m_working.shaderPacks.size())
+            .arg(m_working.resourcePacks.size()).arg(m_working.worlds.size()), card));
+    topSplit->addWidget(card, 1);
+
+    auto* covCard = new QFrame(page);
+    covCard->setObjectName("Card");
+    covCard->setFixedWidth(250);
+    auto* cvl = new QVBoxLayout(covCard);
+    cvl->setContentsMargins(10, 10, 10, 10);
+    cvl->setSpacing(6);
+    auto* covTitle = new QLabel("Cover Preview", covCard);
+    covTitle->setObjectName("SectionTitle");
+    m_coverPreviewLbl = new QLabel(covCard);
+    m_coverPreviewLbl->setFixedSize(228, 134);
+    auto* resetCovBtn = new QPushButton("Reset to Theme Cover", covCard);
+    cvl->addWidget(covTitle);
+    cvl->addWidget(m_coverPreviewLbl);
+    cvl->addWidget(resetCovBtn);
+    cvl->addStretch();
+    topSplit->addWidget(covCard);
+
+    lay->addLayout(topSplit);
+
+    auto updateCov = [this]() {
+        LaunchTarget tmp = m_working;
+        tmp.coverKey = m_coverCombo->currentData().toString();
+        tmp.coverImagePath = m_coverPathEdit->text().trimmed();
+        m_coverPreviewLbl->setPixmap(IconFactory::profileCoverPixmap(tmp, m_coverPreviewLbl->size()));
+    };
+    connect(m_coverCombo, &QComboBox::currentIndexChanged, this, [this, updateCov]() {
+        m_coverPathEdit->clear();
+        updateCov();
+    });
+    connect(browseCovBtn, &QPushButton::clicked, this, [this, updateCov]() {
+        const QString img = QFileDialog::getOpenFileName(this, "Choose Profile Cover Image", "", "Images (*.png *.jpg *.jpeg *.webp)");
+        if (!img.isEmpty()) {
+            m_coverPathEdit->setText(img);
+            updateCov();
+        }
+    });
+    connect(resetCovBtn, &QPushButton::clicked, this, [this, updateCov]() {
+        m_coverPathEdit->clear();
+        updateCov();
+    });
+    updateCov();
 
     auto* actions = new QHBoxLayout();
-    auto* openDir = new QPushButton("Open Game Folder (Mock)", page);
-    auto* repairBtn = new QPushButton("Verify / Repair Files (Mock)", page);
-    auto* createSrvBtn = new QPushButton("Create Local Server From This...", page);
+    auto* openDir = new QPushButton("Open Folder", page);
+    auto* repairBtn = new QPushButton("Verify / Repair Files", page);
+    auto* createSrvBtn = new QPushButton("Create Local Server...", page);
     createSrvBtn->setObjectName("PinkBtn");
     actions->addWidget(openDir);
     actions->addWidget(repairBtn);
@@ -181,7 +259,7 @@ QWidget* InstanceVersionEditorDialog::buildOverviewPage() {
     lay->addStretch();
 
     connect(openDir, &QPushButton::clicked, this, [this]() {
-        QMessageBox::information(this, "Open Folder (Mock)", "Game folder path:\n" + m_working.installPath);
+        QMessageBox::information(this, "Open Folder (Mock)", "Profile folder path:\n" + m_working.installPath);
     });
     connect(repairBtn, &QPushButton::clicked, this, [this]() {
         m_state->addLog(LogSeverity::Info, "Launcher", QString("[MOCK] Verified files for '%1' — no corruption found.").arg(m_working.name));
@@ -537,7 +615,7 @@ QWidget* InstanceVersionEditorDialog::buildPacksPage(const QString& title,
     connect(addBtn, &QPushButton::clicked, this, [this, title, listPtr, table]() {
         const QString f = QFileDialog::getOpenFileName(this, "Add " + title + " (Mock)", "", "Archives (*.zip)");
         if (!f.isEmpty()) {
-            listPtr->push_back({"p-local", f.section('/', -1), "Local", "Local", title, true, "1.2 MB", "Local archive"});
+            listPtr->push_back({"p-local", f.section('/', -1), "Local", "Local", "Local", title, "Local", true, CompatState::Compatible, "1.2 MB", "Local archive"});
             rebuildPackTable(table, *listPtr);
         }
     });
@@ -730,6 +808,18 @@ QWidget* InstanceVersionEditorDialog::buildLogsPage() {
 }
 
 void InstanceVersionEditorDialog::commitTargetChanges() {
+    if (m_nameEdit && !m_nameEdit->text().trimmed().isEmpty()) {
+        m_working.name = m_nameEdit->text().trimmed();
+    }
+    if (m_iconCombo) m_working.iconKey = m_iconCombo->currentText();
+    if (m_coverCombo) m_working.coverKey = m_coverCombo->currentData().toString();
+    if (m_coverPathEdit) m_working.coverImagePath = m_coverPathEdit->text().trimmed();
+    if (m_mcVerCombo && !m_mcVerCombo->currentText().trimmed().isEmpty()) {
+        m_working.mcVersion = m_mcVerCombo->currentText().trimmed();
+    }
+    if (m_loaderCombo) m_working.loader = static_cast<LoaderType>(m_loaderCombo->currentIndex());
+    if (m_loaderVerEdit) m_working.loaderVersion = m_loaderVerEdit->text().trimmed();
+
     m_working.useGlobalJava = m_useGlobalJava->isChecked();
     m_working.javaPath = m_javaCombo->currentData().toString();
     m_working.useGlobalMemory = m_useGlobalMem->isChecked();

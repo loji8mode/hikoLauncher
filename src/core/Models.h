@@ -115,9 +115,12 @@ struct PackItem {
     QString id;
     QString name;
     QString version;
+    QString latestVersion;
     QString author;
     QString type;             // ResourcePack, ShaderPack, DataPack, TexturePack
+    QString source = "Modrinth";
     bool enabled = true;
+    CompatState compat = CompatState::Compatible;
     QString sizeText;
     QString compatNote;
 };
@@ -129,10 +132,26 @@ struct MultiplayerServerEntry {
     bool resourcePackPrompt = true;
 };
 
+enum class ProfileOrigin {
+    StandardVersion,
+    CustomProfile,
+    Modpack
+};
+
+inline QString profileOriginName(ProfileOrigin o) {
+    switch (o) {
+        case ProfileOrigin::StandardVersion: return "Version";
+        case ProfileOrigin::CustomProfile: return "Custom";
+        case ProfileOrigin::Modpack: return "Modpack";
+    }
+    return "Version";
+}
+
 struct LaunchTarget {
     QString id;
     QString name;
-    bool isInstance = false;          // false = ordinary MC version, true = custom instance
+    bool isInstance = false;          // false = standard MC version, true = custom profile / modpack
+    ProfileOrigin origin = ProfileOrigin::StandardVersion;
     QString mcVersion;
     VersionCategory category = VersionCategory::Release;
     LoaderType loader = LoaderType::Vanilla;
@@ -141,12 +160,16 @@ struct LaunchTarget {
     bool running = false;
     QString groupName;                // e.g., "Survival", "Modpacks", "Testing"
     QString iconKey;                  // e.g., "emerald", "sakura", "cube", "fabric", "forge", "neoforge", "vanilla"
+    QString coverKey;                 // Curated cover theme key (e.g., "sakura_valley", "create_gears", "vanilla_plains")
+    QString coverImagePath;           // Optional user-selected local image file
+    QString sourceMetadata;           // e.g., "Modrinth Modpack", "Standard Minecraft", "Custom Profile"
+    QString description;
     QString lastPlayed;
     QString sizeText;
     QString releaseDate;
     QString installPath;
 
-    // Per-instance / per-version overrides
+    // Per-profile overrides
     bool useGlobalJava = true;
     QString javaPath;
     bool useGlobalMemory = true;
@@ -169,6 +192,8 @@ struct LaunchTarget {
     QVector<PackItem> texturePacks;
     QVector<MultiplayerServerEntry> multiplayerServers;
 };
+
+using GameProfile = LaunchTarget;
 
 enum class ContentType {
     Mod,
@@ -395,6 +420,13 @@ struct LocalServer {
     QStringList consoleLines;
 };
 
+struct ServerResourceSample {
+    double cpuPercent = 0.0;      // Combined CPU % used specifically by Minecraft servers
+    int ramUsedMb = 0;            // Combined RAM MB used specifically by Minecraft servers
+    int ramAllocatedMb = 0;       // Combined RAM MB allocated to running servers
+    int runningServers = 0;
+};
+
 enum class TaskState {
     Active,
     Pending,
@@ -475,9 +507,9 @@ enum class ThemeMode {
 };
 
 enum class AccentPreset {
-    GreenPrimary,
-    PinkPrimary,
-    BalancedMintSakura
+    BalancedMintSakura = 0,
+    GreenPrimary = 1,
+    PinkPrimary = 2
 };
 
 enum class ResourcePolicy {

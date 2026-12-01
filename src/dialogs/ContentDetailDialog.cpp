@@ -18,8 +18,10 @@ namespace hiko {
 
 ContentDetailDialog::ContentDetailDialog(const ContentProject& project,
                                          AppState* state,
+                                         const QString& targetProfileId,
                                          QWidget* parent)
-    : QDialog(parent), m_project(project), m_state(state) {
+    : QDialog(parent), m_project(project), m_state(state),
+      m_targetProfileId(targetProfileId.isEmpty() ? state->selectedTargetId() : targetProfileId) {
     setWindowTitle(QString("%1 — Content Details").arg(project.name));
     resize(780, 610);
 
@@ -169,14 +171,20 @@ ContentDetailDialog::ContentDetailDialog(const ContentProject& project,
     auto* openPageBtn = new QPushButton("Open Original Page", this);
     auto* bulkBtn = new QPushButton("Install to Multiple Targets...", this);
     bulkBtn->setObjectName("PinkBtn");
+    const bool isModpack = (project.type == ContentType::Modpack);
+    QString instVer;
+    const bool alreadyInstalled = !isModpack && m_state->isProjectInstalledInProfile(m_targetProfileId, project, &instVer);
+
     auto* installBtn = new QPushButton(
-        project.installedInSelected ? "Update / Reinstall (Mock)" : "Install to Selected Target (Mock)", this);
+        isModpack ? "Install as New Profile"
+                  : (alreadyInstalled ? "Update / Reinstall" : "Install to Target Profile"),
+        this);
     installBtn->setObjectName("PrimaryBtn");
     auto* closeBtn = new QPushButton("Close", this);
 
     footer->addWidget(openPageBtn);
     footer->addStretch();
-    footer->addWidget(bulkBtn);
+    if (!isModpack) footer->addWidget(bulkBtn);
     footer->addWidget(installBtn);
     footer->addWidget(closeBtn);
     root->addLayout(footer);
@@ -187,15 +195,22 @@ ContentDetailDialog::ContentDetailDialog(const ContentProject& project,
                                      .arg(m_project.externalUrl.isEmpty() ? "(Local source)" : m_project.externalUrl));
     });
     connect(installBtn, &QPushButton::clicked, this, [this]() {
-        DependencyDialog dlg(m_project, m_state->selectedTarget(), this);
+        const auto* target = m_state->findTarget(m_targetProfileId);
+        DependencyDialog dlg(m_project, target, this);
         if (dlg.exec() == QDialog::Accepted) {
-            m_state->addTask({"task-inst-" + m_project.canonicalId,
-                              QString("Install %1 via %2 (Mock)").arg(m_project.name, m_sourceCombo->currentText()),
-                              m_state->selectedTarget() ? m_state->selectedTarget()->name : "Selected Target",
-                              "Download", TaskState::Completed, 100, "—", "1.4 MB", "1.4 MB", "Done", ""});
-            QMessageBox::information(this, "Queued (Mock)",
-                                     QString("Simulated installation of '%1' from %2 completed in mock queue.")
-                                         .arg(m_project.name, m_sourceCombo->currentText()));
+            const QString resId = m_state->installContentToProfile(
+                m_targetProfileId, m_project, m_sourceCombo->currentText(), dlg.selectedVersion());
+            if (m_project.type == ContentType::Modpack && !resId.isEmpty()) {
+                QMessageBox::information(this, "Modpack Installed (Mock)",
+                                         QString("Created new independent profile '%1' in your Home / Play library.")
+                                             .arg(m_project.name));
+            } else {
+                QMessageBox::information(this, "Installed (Mock)",
+                                         QString("Installed '%1' from %2 into '%3'.")
+                                             .arg(m_project.name, m_sourceCombo->currentText(),
+                                                  target ? target->name : "Selected Profile"));
+            }
+            accept();
         }
     });
     connect(bulkBtn, &QPushButton::clicked, this, [this]() {

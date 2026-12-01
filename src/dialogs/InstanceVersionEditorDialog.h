@@ -48,6 +48,16 @@ private:
     QListWidget* m_sectionList = nullptr;
     QStackedWidget* m_stack = nullptr;
 
+    // General (§8: Name, icon, cover, MC version, loader)
+    QLineEdit* m_nameEdit = nullptr;
+    QComboBox* m_iconCombo = nullptr;
+    QComboBox* m_coverCombo = nullptr;
+    QLineEdit* m_coverPathEdit = nullptr;
+    QLabel* m_coverPreviewLbl = nullptr;
+    QComboBox* m_mcVerCombo = nullptr;
+    QComboBox* m_loaderCombo = nullptr;
+    QLineEdit* m_loaderVerEdit = nullptr;
+
     // Mods (§17)
     QLineEdit* m_modSearch = nullptr;
     QComboBox* m_modFilter = nullptr;

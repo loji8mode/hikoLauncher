@@ -1,7 +1,10 @@
 #include "IconFactory.h"
 
+#include <QFile>
+#include <QLinearGradient>
 #include <QPainter>
 #include <QPainterPath>
+#include <QRadialGradient>
 #include <QSvgRenderer>
 
 namespace hiko {
@@ -189,6 +192,205 @@ QPixmap IconFactory::targetIcon(const LaunchTarget& target, int size) {
     return base;
 }
 
+QStringList IconFactory::availableCoverKeys() {
+    return {
+        "sakura_valley",
+        "emerald_forest",
+        "create_gears",
+        "vanilla_plains",
+        "fabric_loom",
+        "classic_forge",
+        "nether_bastion",
+        "end_citadel",
+        "snapshot_lab"
+    };
+}
+
+QString IconFactory::coverDisplayName(const QString& coverKey) {
+    if (coverKey == "sakura_valley") return "Sakura Valley";
+    if (coverKey == "emerald_forest") return "Emerald Forest";
+    if (coverKey == "create_gears") return "Kinetic Workshop";
+    if (coverKey == "vanilla_plains") return "Overworld Plains";
+    if (coverKey == "fabric_loom") return "Fabric Horizon";
+    if (coverKey == "classic_forge") return "Anvil Highlands";
+    if (coverKey == "nether_bastion") return "Crimson Bastion";
+    if (coverKey == "end_citadel") return "End Citadel";
+    if (coverKey == "snapshot_lab") return "Snapshot Lab";
+    return "Default Cover";
+}
+
+QPixmap IconFactory::profileCoverPixmap(const LaunchTarget& target, const QSize& size) {
+    const int w = qMax(120, size.width());
+    const int h = qMax(80, size.height());
+    QPixmap pm(w, h);
+    pm.fill(Qt::transparent);
+
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setRenderHint(QPainter::SmoothPixmapTransform);
+
+    QPainterPath clip;
+    clip.addRoundedRect(QRectF(0, 0, w, h), 10.0, 10.0);
+    p.setClipPath(clip);
+
+    // 1. Custom local image file if supplied and valid
+    if (!target.coverImagePath.isEmpty() && QFile::exists(target.coverImagePath)) {
+        QPixmap custom(target.coverImagePath);
+        if (!custom.isNull()) {
+            QPixmap scaled = custom.scaled(w, h, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+            const int sx = (scaled.width() - w) / 2;
+            const int sy = (scaled.height() - h) / 2;
+            p.drawPixmap(0, 0, scaled, sx, sy, w, h);
+            QLinearGradient scrim(0, h * 0.45, 0, h);
+            scrim.setColorAt(0.0, QColor(14, 16, 19, 0));
+            scrim.setColorAt(1.0, QColor(14, 16, 19, 175));
+            p.fillRect(0, 0, w, h, scrim);
+            return pm;
+        }
+    }
+
+    // 2. Curated procedural Minecraft-inspired cover palette
+    QString key = target.coverKey;
+    if (key.isEmpty()) {
+        if (target.loader == LoaderType::Fabric) key = "fabric_loom";
+        else if (target.loader == LoaderType::Forge) key = "classic_forge";
+        else if (target.loader == LoaderType::NeoForge) key = "create_gears";
+        else key = "vanilla_plains";
+    }
+
+    QColor skyTop("#19222B"), skyMid("#253342"), skyBot("#304352");
+    QColor glowCol("#72D6A0"), hillFar("#1F2B2A"), hillMid("#233A31"), hillNear("#1B2D26");
+    QColor accentA("#72D6A0"), accentB("#E99ABB");
+
+    if (key == "sakura_valley") {
+        skyTop = QColor("#1D1824"); skyMid = QColor("#35243A"); skyBot = QColor("#57374D");
+        glowCol = QColor("#E99ABB"); hillFar = QColor("#2D2131"); hillMid = QColor("#24332C"); hillNear = QColor("#192521");
+        accentA = QColor("#E99ABB"); accentB = QColor("#72D6A0");
+    } else if (key == "emerald_forest") {
+        skyTop = QColor("#141F1E"); skyMid = QColor("#1F3832"); skyBot = QColor("#2E5548");
+        glowCol = QColor("#72D6A0"); hillFar = QColor("#1A3029"); hillMid = QColor("#1F4034"); hillNear = QColor("#142922");
+        accentA = QColor("#72D6A0"); accentB = QColor("#B6F0CE");
+    } else if (key == "create_gears") {
+        skyTop = QColor("#1F1A18"); skyMid = QColor("#3A2A20"); skyBot = QColor("#5A3E2A");
+        glowCol = QColor("#E89262"); hillFar = QColor("#2D231D"); hillMid = QColor("#241E1B"); hillNear = QColor("#1A1614");
+        accentA = QColor("#E89262"); accentB = QColor("#E6B86A");
+    } else if (key == "classic_forge") {
+        skyTop = QColor("#161C26"); skyMid = QColor("#243144"); skyBot = QColor("#374A63");
+        glowCol = QColor("#8FB4DE"); hillFar = QColor("#222C3A"); hillMid = QColor("#1C2430"); hillNear = QColor("#151B24");
+        accentA = QColor("#DCE4EE"); accentB = QColor("#7EB6E8");
+    } else if (key == "fabric_loom") {
+        skyTop = QColor("#1D1B18"); skyMid = QColor("#322E27"); skyBot = QColor("#4A4336");
+        glowCol = QColor("#DFD3B6"); hillFar = QColor("#2B2822"); hillMid = QColor("#222520"); hillNear = QColor("#181C19");
+        accentA = QColor("#DFD3B6"); accentB = QColor("#72D6A0");
+    } else if (key == "nether_bastion") {
+        skyTop = QColor("#1E1216"); skyMid = QColor("#3B1B22"); skyBot = QColor("#61262D");
+        glowCol = QColor("#E57373"); hillFar = QColor("#33181D"); hillMid = QColor("#261216"); hillNear = QColor("#1B0D10");
+        accentA = QColor("#E57373"); accentB = QColor("#E6B86A");
+    } else if (key == "end_citadel") {
+        skyTop = QColor("#12111C"); skyMid = QColor("#231D38"); skyBot = QColor("#3A2B54");
+        glowCol = QColor("#B89AE9"); hillFar = QColor("#262038"); hillMid = QColor("#1D182B"); hillNear = QColor("#14111F");
+        accentA = QColor("#B89AE9"); accentB = QColor("#E99ABB");
+    } else if (key == "snapshot_lab") {
+        skyTop = QColor("#151C24"); skyMid = QColor("#1F303F"); skyBot = QColor("#2D4858");
+        glowCol = QColor("#7EB6E8"); hillFar = QColor("#1E2C36"); hillMid = QColor("#1A272E"); hillNear = QColor("#141E24");
+        accentA = QColor("#7EB6E8"); accentB = QColor("#72D6A0");
+    } else {
+        // vanilla_plains
+        skyTop = QColor("#182530"); skyMid = QColor("#264152"); skyBot = QColor("#375D6B");
+        glowCol = QColor("#72D6A0"); hillFar = QColor("#244236"); hillMid = QColor("#2A523F"); hillNear = QColor("#1D392C");
+        accentA = QColor("#72D6A0"); accentB = QColor("#E99ABB");
+    }
+
+    // Sky gradient
+    QLinearGradient sky(0, 0, 0, h);
+    sky.setColorAt(0.0, skyTop);
+    sky.setColorAt(0.55, skyMid);
+    sky.setColorAt(1.0, skyBot);
+    p.fillRect(0, 0, w, h, sky);
+
+    // Soft atmospheric glow / sun-moon halo
+    QRadialGradient glow(w * 0.76, h * 0.28, qMax(w, h) * 0.48);
+    QColor g1 = glowCol; g1.setAlpha(115);
+    QColor g2 = glowCol; g2.setAlpha(0);
+    glow.setColorAt(0.0, g1);
+    glow.setColorAt(1.0, g2);
+    p.fillRect(0, 0, w, h, glow);
+
+    // Blocky sun/moon
+    p.setPen(Qt::NoPen);
+    QColor sunCol = accentA.lighter(135);
+    sunCol.setAlpha(210);
+    p.setBrush(sunCol);
+    const int sunSz = qMax(24, h / 7);
+    p.drawRoundedRect(QRectF(w * 0.76 - sunSz * 0.5, h * 0.24 - sunSz * 0.5, sunSz, sunSz), 4, 4);
+
+    // Subtle voxel clouds
+    QColor cloudCol(240, 244, 248, 28);
+    p.setBrush(cloudCol);
+    p.drawRoundedRect(QRectF(w * 0.08, h * 0.16, w * 0.24, h * 0.07), 3, 3);
+    p.drawRoundedRect(QRectF(w * 0.14, h * 0.12, w * 0.14, h * 0.06), 3, 3);
+    p.drawRoundedRect(QRectF(w * 0.44, h * 0.22, w * 0.18, h * 0.06), 3, 3);
+
+    // Stepped voxel terrain silhouettes (3 parallax bands)
+    auto drawVoxelRidge = [&](qreal baseY, qreal amp, const QColor& col, int steps, int seed) {
+        p.setBrush(col);
+        const qreal stepW = static_cast<qreal>(w) / steps;
+        for (int i = 0; i < steps; ++i) {
+            const int hash = ((i * 73 + seed * 31) ^ (i * 19)) & 7;
+            const qreal y = baseY - (hash / 7.0) * amp;
+            p.drawRect(QRectF(i * stepW - 0.5, y, stepW + 1.2, h - y + 2));
+        }
+    };
+    drawVoxelRidge(h * 0.68, h * 0.19, hillFar, 16, 3);
+    drawVoxelRidge(h * 0.78, h * 0.15, hillMid, 12, 7);
+    drawVoxelRidge(h * 0.87, h * 0.10, hillNear, 10, 11);
+
+    // Theme-specific subtle foreground motifs (petals / emerald blocks / gears / cubes)
+    if (key == "sakura_valley") {
+        // Stylized voxel sakura canopy on right + drifting pink petals
+        p.setBrush(QColor("#E99ABB"));
+        p.setOpacity(0.85);
+        p.drawRoundedRect(QRectF(w * 0.68, h * 0.46, w * 0.22, h * 0.12), 4, 4);
+        p.drawRoundedRect(QRectF(w * 0.73, h * 0.38, w * 0.14, h * 0.10), 4, 4);
+        p.setOpacity(0.55);
+        for (int i = 0; i < 9; ++i) {
+            p.drawRect(QRectF(w * (0.12 + i * 0.09), h * (0.34 + ((i * 17) % 5) * 0.09), 6, 4));
+        }
+        p.setOpacity(1.0);
+    } else if (key == "create_gears") {
+        // Subtle isometric gear rings on right
+        p.setBrush(Qt::NoBrush);
+        QColor ring = accentA; ring.setAlpha(90);
+        p.setPen(QPen(ring, 5, Qt::DashLine));
+        const qreal r1 = qMin(w, h) * 0.22;
+        p.drawEllipse(QPointF(w * 0.78, h * 0.56), r1, r1);
+        p.setPen(QPen(ring, 3));
+        p.drawEllipse(QPointF(w * 0.78, h * 0.56), r1 * 0.55, r1 * 0.55);
+        p.setPen(Qt::NoPen);
+    } else {
+        // Subtle floating isometric voxel accents
+        QColor b1 = accentA; b1.setAlpha(75);
+        QColor b2 = accentB; b2.setAlpha(65);
+        p.setBrush(b1);
+        p.drawRoundedRect(QRectF(w * 0.80, h * 0.50, 22, 22), 4, 4);
+        p.setBrush(b2);
+        p.drawRoundedRect(QRectF(w * 0.86, h * 0.42, 14, 14), 3, 3);
+    }
+
+    // Clean bottom vignette for readable overlay badges/text
+    QLinearGradient vignette(0, h * 0.52, 0, h);
+    vignette.setColorAt(0.0, QColor(14, 16, 19, 0));
+    vignette.setColorAt(1.0, QColor(14, 16, 19, 170));
+    p.fillRect(0, 0, w, h, vignette);
+
+    // Subtle crisp inner border
+    p.setBrush(Qt::NoBrush);
+    p.setPen(QPen(QColor(255, 255, 255, 24), 1.5));
+    p.drawRoundedRect(QRectF(0.75, 0.75, w - 1.5, h - 1.5), 10.0, 10.0);
+
+    return pm;
+}
+
 QPixmap IconFactory::avatarPixmap(const QString& username, const QString& colorHex, bool isMicrosoft, int size) {
     QPixmap pm = makeCanvas(size);
     QPainter p(&pm);
@@ -261,9 +463,9 @@ QPixmap IconFactory::navIcon(const QString& key, const QColor& color, int size) 
         p.drawRoundedRect(QRectF(s * 0.56, s * 0.16, s * 0.28, s * 0.28), 2, 2);
         p.drawRoundedRect(QRectF(s * 0.16, s * 0.56, s * 0.28, s * 0.28), 2, 2);
         p.drawRoundedRect(QRectF(s * 0.56, s * 0.56, s * 0.28, s * 0.28), 2, 2);
-    } else if (key == "content") {
-        p.drawEllipse(QPointF(s * 0.44, s * 0.44), s * 0.26, s * 0.26);
-        p.drawLine(QPointF(s * 0.64, s * 0.64), QPointF(s * 0.84, s * 0.84));
+    } else if (key == "content" || key == "browse") {
+        p.drawEllipse(QPointF(s * 0.44, s * 0.44), s * 0.25, s * 0.25);
+        p.drawLine(QPointF(s * 0.63, s * 0.63), QPointF(s * 0.84, s * 0.84));
     } else if (key == "templates") {
         p.drawRoundedRect(QRectF(s * 0.22, s * 0.16, s * 0.56, s * 0.68), 2, 2);
         p.drawLine(QPointF(s * 0.34, s * 0.36), QPointF(s * 0.66, s * 0.36));

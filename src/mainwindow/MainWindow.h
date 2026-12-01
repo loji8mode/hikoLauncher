@@ -6,6 +6,7 @@
 
 #include <QLabel>
 #include <QMainWindow>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QStackedWidget>
 #include <QVector>
@@ -13,25 +14,34 @@
 namespace hiko {
 
 class HomePlayPage;
-class VersionsPage;
-class InstancesPage;
 class ContentBrowserPage;
-class TemplatesPage;
 class LocalServersPage;
-class DownloadsTasksPage;
-class BackupsPage;
 class SettingsPage;
 
+// Milestone 1.1 Main Window (§4):
+// 1. Permanent Left Sidebar (ONLY 4 tabs: Home / Play, Browse, Local Servers, Settings)
+// 2. Central Content Stack (those 4 pages)
+// 3. Persistent Compact Bottom Launch Panel (Clickable Account -> Settings->Accounts,
+//    Selected Profile + Launch Status, Downloads Indicator, Play Button)
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
+    enum NavPage {
+        PageHome = 0,
+        PageBrowse = 1,
+        PageLocalServers = 2,
+        PageSettings = 3
+    };
+
     explicit MainWindow(AppState* state, ThemeManager* themeManager, QWidget* parent = nullptr);
 
     void navigateTo(int index);
+    void navigateToSettingsCategory(int categoryIndex);
     SettingsPage* settingsPage() const { return m_settingsPage; }
     LocalServersPage* localServersPage() const { return m_serversPage; }
 
-    void openAccountManager();
+    void openDownloadsManager();
+    void openBackupManager();
     void openDiagnostics();
     void openUpdatePreview(bool startupMode = false);
     void forceCloseWithoutPrompt();
@@ -40,7 +50,7 @@ protected:
     void closeEvent(QCloseEvent* event) override;
 
 private slots:
-    void refreshTopAndSidebar();
+    void refreshChrome();
     void refreshNavIcons();
 
 private:
@@ -49,30 +59,26 @@ private:
     TrayManager* m_tray = nullptr;
     bool m_forceExit = false;
 
-    QLabel* m_pageTitleLbl = nullptr;
-    QLabel* m_pageSubtitleLbl = nullptr;
-    QPushButton* m_offlineBtn = nullptr;
-    QPushButton* m_serversPillBtn = nullptr;
-    QPushButton* m_tasksPillBtn = nullptr;
-    QPushButton* m_themeToggleBtn = nullptr;
-
+    // Left Sidebar (4 permanent items only)
     QVector<QPushButton*> m_navButtons;
     QStringList m_navKeys;
-    QStringList m_pageTitles;
-    QStringList m_pageSubtitles;
 
-    QPushButton* m_sidebarAccountBtn = nullptr;
+    // Central Pages
     QStackedWidget* m_stack = nullptr;
-
     HomePlayPage* m_homePage = nullptr;
-    VersionsPage* m_versionsPage = nullptr;
-    InstancesPage* m_instancesPage = nullptr;
-    ContentBrowserPage* m_contentPage = nullptr;
-    TemplatesPage* m_templatesPage = nullptr;
+    ContentBrowserPage* m_browsePage = nullptr;
     LocalServersPage* m_serversPage = nullptr;
-    DownloadsTasksPage* m_downloadsPage = nullptr;
-    BackupsPage* m_backupsPage = nullptr;
     SettingsPage* m_settingsPage = nullptr;
+
+    // Bottom Launch Panel
+    QPushButton* m_accountBtn = nullptr;
+    QLabel* m_profileIconLbl = nullptr;
+    QLabel* m_profileNameLbl = nullptr;
+    QLabel* m_profileMetaLbl = nullptr;
+    QProgressBar* m_launchBar = nullptr;
+    QPushButton* m_cancelLaunchBtn = nullptr;
+    QPushButton* m_downloadsBtn = nullptr;
+    QPushButton* m_playBtn = nullptr;
 };
 
 } // namespace hiko

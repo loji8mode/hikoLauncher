@@ -196,29 +196,29 @@ static QVector<WorldItem> sampleWorlds(const QString& ver) {
 
 static QVector<PackItem> sampleResourcePacks() {
     return {
-        {"rp-1", "Fresh Animations", "1.9.2", "FreshLX", "ResourcePack", true, "1.8 MB", "Compatible (1.21.x)"},
-        {"rp-2", "Faithful 32x", "1.21.4", "Faithful Team", "ResourcePack", false, "16.4 MB", "Compatible (1.21.x)"},
-        {"rp-3", "Dark Mode Everywhere", "2.1", "HikoPack", "ResourcePack", true, "420 KB", "Compatible"}
+        {"rp-1", "Fresh Animations", "1.9.1", "1.9.2", "FreshLX", "ResourcePack", "Modrinth", true, CompatState::UpdateAvailable, "1.8 MB", "Compatible (1.21.x)"},
+        {"rp-2", "Faithful 32x", "1.21.4", "1.21.4", "Faithful Team", "ResourcePack", "Modrinth", false, CompatState::Compatible, "16.4 MB", "Compatible (1.21.x)"},
+        {"rp-3", "Dark Mode Everywhere", "2.1", "2.1", "HikoPack", "ResourcePack", "Modrinth", true, CompatState::Compatible, "420 KB", "Compatible"}
     };
 }
 
 static QVector<PackItem> sampleShaderPacks() {
     return {
-        {"sp-1", "Complementary Reimagined", "r5.3", "EminGT", "ShaderPack", true, "640 KB", "Iris / OptiFine"},
-        {"sp-2", "BSL Shaders", "v8.4.01", "Capt Tatsu", "ShaderPack", false, "510 KB", "Iris / OptiFine"}
+        {"sp-1", "Complementary Reimagined", "r5.2.2", "r5.3", "EminGT", "ShaderPack", "Modrinth", true, CompatState::UpdateAvailable, "640 KB", "Iris / OptiFine"},
+        {"sp-2", "BSL Shaders", "v8.4.01", "v8.4.01", "Capt Tatsu", "ShaderPack", "Modrinth", false, CompatState::Compatible, "510 KB", "Iris / OptiFine"}
     };
 }
 
 static QVector<PackItem> sampleDataPacks() {
     return {
-        {"dp-1", "Terralith", "2.5.8", "Stardust Labs", "DataPack", true, "5.2 MB", "1.21.4 Worldgen"},
-        {"dp-2", "Vanilla Tweaks — Graves", "1.4", "Vanilla Tweaks", "DataPack", true, "85 KB", "1.21.x"}
+        {"dp-1", "Terralith", "2.5.8", "2.5.8", "Stardust Labs", "DataPack", "Modrinth", true, CompatState::Compatible, "5.2 MB", "1.21.4 Worldgen"},
+        {"dp-2", "Vanilla Tweaks — Graves", "1.4", "1.4", "Vanilla Tweaks", "DataPack", "Local", true, CompatState::Compatible, "85 KB", "1.21.x"}
     };
 }
 
 static QVector<PackItem> sampleTexturePacks() {
     return {
-        {"tp-1", "Programmer Art Legacy", "1.0", "Classic Archive", "TexturePack", false, "4.1 MB", "Historical / Classic format"}
+        {"tp-1", "Programmer Art Legacy", "1.0", "1.0", "Classic Archive", "TexturePack", "Local", false, CompatState::Compatible, "4.1 MB", "Historical / Classic format"}
     };
 }
 
@@ -233,11 +233,12 @@ static QVector<MultiplayerServerEntry> sampleMultiplayerServers() {
 QVector<LaunchTarget> MockData::createLaunchTargets() {
     QVector<LaunchTarget> targets;
 
-    // --- Custom Instances ---
+    // --- Custom Profiles & Installed Modpacks ---
     LaunchTarget inst1;
     inst1.id = "inst-sakura-fabric";
     inst1.name = "Sakura Survival 1.21.4";
     inst1.isInstance = true;
+    inst1.origin = ProfileOrigin::CustomProfile;
     inst1.mcVersion = "1.21.4";
     inst1.category = VersionCategory::Modded;
     inst1.loader = LoaderType::Fabric;
@@ -245,6 +246,9 @@ QVector<LaunchTarget> MockData::createLaunchTargets() {
     inst1.installed = true;
     inst1.groupName = "Survival";
     inst1.iconKey = "sakura";
+    inst1.coverKey = "sakura_valley";
+    inst1.sourceMetadata = "Custom Profile";
+    inst1.description = "Cozy survival Fabric setup with Sodium, Iris Shaders, Lithium, and Waystones.";
     inst1.lastPlayed = "Today, 03:40";
     inst1.sizeText = "612 MB";
     inst1.releaseDate = "2024-12-03";
@@ -265,8 +269,9 @@ QVector<LaunchTarget> MockData::createLaunchTargets() {
 
     LaunchTarget inst2;
     inst2.id = "inst-create-neo";
-    inst2.name = "Create Engineering Lab";
+    inst2.name = "Create: Engineering Lab";
     inst2.isInstance = true;
+    inst2.origin = ProfileOrigin::Modpack;
     inst2.mcVersion = "1.21.1";
     inst2.category = VersionCategory::Modded;
     inst2.loader = LoaderType::NeoForge;
@@ -274,6 +279,9 @@ QVector<LaunchTarget> MockData::createLaunchTargets() {
     inst2.installed = true;
     inst2.groupName = "Modpacks";
     inst2.iconKey = "neoforge";
+    inst2.coverKey = "create_gears";
+    inst2.sourceMetadata = "Modrinth Modpack • v2.4.0";
+    inst2.description = "Kinetic engineering modpack built around Create, JEI, and performance tooling.";
     inst2.lastPlayed = "Yesterday";
     inst2.sizeText = "1.24 GB";
     inst2.releaseDate = "2024-08-08";
@@ -291,6 +299,7 @@ QVector<LaunchTarget> MockData::createLaunchTargets() {
     inst3.id = "inst-vanilla-plus";
     inst3.name = "Vanilla+ Lightweight";
     inst3.isInstance = true;
+    inst3.origin = ProfileOrigin::CustomProfile;
     inst3.mcVersion = "1.20.4";
     inst3.category = VersionCategory::Modded;
     inst3.loader = LoaderType::Fabric;
@@ -298,6 +307,9 @@ QVector<LaunchTarget> MockData::createLaunchTargets() {
     inst3.installed = true;
     inst3.groupName = "Survival";
     inst3.iconKey = "emerald";
+    inst3.coverKey = "emerald_forest";
+    inst3.sourceMetadata = "Custom Profile";
+    inst3.description = "Fast, clean Fabric setup preserving vanilla gameplay with FPS improvements.";
     inst3.lastPlayed = "3 days ago";
     inst3.sizeText = "380 MB";
     inst3.releaseDate = "2023-12-07";
@@ -312,6 +324,7 @@ QVector<LaunchTarget> MockData::createLaunchTargets() {
     inst4.id = "inst-classic-forge";
     inst4.name = "Classic Tech 1.12.2";
     inst4.isInstance = true;
+    inst4.origin = ProfileOrigin::Modpack;
     inst4.mcVersion = "1.12.2";
     inst4.category = VersionCategory::Modded;
     inst4.loader = LoaderType::Forge;
@@ -319,6 +332,9 @@ QVector<LaunchTarget> MockData::createLaunchTargets() {
     inst4.installed = true;
     inst4.groupName = "Modpacks";
     inst4.iconKey = "forge";
+    inst4.coverKey = "classic_forge";
+    inst4.sourceMetadata = "Imported Modpack (.zip)";
+    inst4.description = "Classic 1.12.2 Forge tech pack configured with Java 8.";
     inst4.lastPlayed = "2 weeks ago";
     inst4.sizeText = "920 MB";
     inst4.releaseDate = "2017-09-18";
@@ -334,6 +350,7 @@ QVector<LaunchTarget> MockData::createLaunchTargets() {
     inst5.id = "inst-snapshot-box";
     inst5.name = "Snapshot Sandbox";
     inst5.isInstance = true;
+    inst5.origin = ProfileOrigin::CustomProfile;
     inst5.mcVersion = "25w10a";
     inst5.category = VersionCategory::Snapshot;
     inst5.loader = LoaderType::Vanilla;
@@ -341,6 +358,9 @@ QVector<LaunchTarget> MockData::createLaunchTargets() {
     inst5.installed = false;
     inst5.groupName = "Testing";
     inst5.iconKey = "cube";
+    inst5.coverKey = "snapshot_lab";
+    inst5.sourceMetadata = "Custom Profile";
+    inst5.description = "Isolated snapshot testing profile for upcoming Minecraft features.";
     inst5.lastPlayed = "Never";
     inst5.sizeText = "Not installed";
     inst5.releaseDate = "2025-03-05";
@@ -350,27 +370,24 @@ QVector<LaunchTarget> MockData::createLaunchTargets() {
     // --- Ordinary Minecraft Versions (Installed & Available) ---
     struct VerSeed {
         QString id; QString name; QString ver; VersionCategory cat; LoaderType loader;
-        QString loaderVer; bool installed; QString date; QString size; QString lastPlayed;
+        QString loaderVer; bool installed; QString date; QString size; QString lastPlayed; QString cover;
     };
     const QVector<VerSeed> seeds = {
-        {"ver-1.21.4-van", "Minecraft 1.21.4", "1.21.4", VersionCategory::Release, LoaderType::Vanilla, "", true, "2024-12-03", "312 MB", "Yesterday"},
-        {"ver-1.21.4-fab", "Fabric 1.21.4", "1.21.4", VersionCategory::Modded, LoaderType::Fabric, "0.16.10", true, "2024-12-03", "338 MB", "4 days ago"},
-        {"ver-1.21.4-neo", "NeoForge 1.21.4", "1.21.4", VersionCategory::Modded, LoaderType::NeoForge, "21.4.84-beta", false, "2024-12-05", "Available", "Never"},
-        {"ver-1.21.3-van", "Minecraft 1.21.3", "1.21.3", VersionCategory::Release, LoaderType::Vanilla, "", false, "2024-10-23", "Available", "Never"},
-        {"ver-1.21.1-van", "Minecraft 1.21.1", "1.21.1", VersionCategory::Release, LoaderType::Vanilla, "", true, "2024-08-08", "306 MB", "Last week"},
-        {"ver-1.21.1-neo", "NeoForge 1.21.1", "1.21.1", VersionCategory::Modded, LoaderType::NeoForge, "21.1.124", true, "2024-08-09", "354 MB", "5 days ago"},
-        {"ver-1.20.6-van", "Minecraft 1.20.6", "1.20.6", VersionCategory::Release, LoaderType::Vanilla, "", false, "2024-04-29", "Available", "Never"},
-        {"ver-1.20.4-van", "Minecraft 1.20.4", "1.20.4", VersionCategory::Release, LoaderType::Vanilla, "", true, "2023-12-07", "294 MB", "2 weeks ago"},
-        {"ver-1.20.1-fge", "Forge 1.20.1", "1.20.1", VersionCategory::Modded, LoaderType::Forge, "47.3.12", true, "2023-06-12", "342 MB", "1 month ago"},
-        {"ver-1.19.4-van", "Minecraft 1.19.4", "1.19.4", VersionCategory::Release, LoaderType::Vanilla, "", false, "2023-03-14", "Available", "Never"},
-        {"ver-1.18.2-fge", "Forge 1.18.2", "1.18.2", VersionCategory::Modded, LoaderType::Forge, "40.2.21", false, "2022-02-28", "Available", "Never"},
-        {"ver-1.16.5-van", "Minecraft 1.16.5", "1.16.5", VersionCategory::Release, LoaderType::Vanilla, "", true, "2021-01-15", "248 MB", "2 months ago"},
-        {"ver-1.12.2-van", "Minecraft 1.12.2", "1.12.2", VersionCategory::Release, LoaderType::Vanilla, "", false, "2017-09-18", "Available", "Never"},
-        {"ver-1.8.9-van",  "Minecraft 1.8.9",  "1.8.9",  VersionCategory::Release, LoaderType::Vanilla, "", true, "2015-12-09", "164 MB", "3 months ago"},
-        {"ver-25w10a",     "Snapshot 25w10a",  "25w10a", VersionCategory::Snapshot, LoaderType::Vanilla, "", false, "2025-03-05", "Available", "Never"},
-        {"ver-25w08a",     "Snapshot 25w08a",  "25w08a", VersionCategory::Snapshot, LoaderType::Vanilla, "", false, "2025-02-19", "Available", "Never"},
-        {"ver-b1.7.3",     "Beta 1.7.3",       "b1.7.3", VersionCategory::Historical, LoaderType::Vanilla, "", true, "2011-07-08", "46 MB", "4 months ago"},
-        {"ver-rd-132211",  "Classic rd-132211","rd-132211", VersionCategory::Historical, LoaderType::Vanilla, "", false, "2009-05-13", "Available", "Never"}
+        {"ver-1.21.4-van", "Minecraft 1.21.4", "1.21.4", VersionCategory::Release, LoaderType::Vanilla, "", true, "2024-12-03", "312 MB", "Yesterday", "vanilla_plains"},
+        {"ver-1.21.4-fab", "Fabric 1.21.4", "1.21.4", VersionCategory::Modded, LoaderType::Fabric, "0.16.10", true, "2024-12-03", "338 MB", "4 days ago", "fabric_loom"},
+        {"ver-1.21.4-neo", "NeoForge 1.21.4", "1.21.4", VersionCategory::Modded, LoaderType::NeoForge, "21.4.84-beta", false, "2024-12-05", "Available", "Never", "create_gears"},
+        {"ver-1.21.3-van", "Minecraft 1.21.3", "1.21.3", VersionCategory::Release, LoaderType::Vanilla, "", false, "2024-10-23", "Available", "Never", "vanilla_plains"},
+        {"ver-1.21.1-van", "Minecraft 1.21.1", "1.21.1", VersionCategory::Release, LoaderType::Vanilla, "", true, "2024-08-08", "306 MB", "Last week", "emerald_forest"},
+        {"ver-1.21.1-neo", "NeoForge 1.21.1", "1.21.1", VersionCategory::Modded, LoaderType::NeoForge, "21.1.124", true, "2024-08-09", "354 MB", "5 days ago", "create_gears"},
+        {"ver-1.20.4-van", "Minecraft 1.20.4", "1.20.4", VersionCategory::Release, LoaderType::Vanilla, "", true, "2023-12-07", "294 MB", "2 weeks ago", "vanilla_plains"},
+        {"ver-1.20.1-fge", "Forge 1.20.1", "1.20.1", VersionCategory::Modded, LoaderType::Forge, "47.3.12", true, "2023-06-12", "342 MB", "1 month ago", "classic_forge"},
+        {"ver-1.19.4-van", "Minecraft 1.19.4", "1.19.4", VersionCategory::Release, LoaderType::Vanilla, "", false, "2023-03-14", "Available", "Never", "emerald_forest"},
+        {"ver-1.18.2-fge", "Forge 1.18.2", "1.18.2", VersionCategory::Modded, LoaderType::Forge, "40.2.21", false, "2022-02-28", "Available", "Never", "classic_forge"},
+        {"ver-1.16.5-van", "Minecraft 1.16.5", "1.16.5", VersionCategory::Release, LoaderType::Vanilla, "", true, "2021-01-15", "248 MB", "2 months ago", "nether_bastion"},
+        {"ver-1.12.2-van", "Minecraft 1.12.2", "1.12.2", VersionCategory::Release, LoaderType::Vanilla, "", false, "2017-09-18", "Available", "Never", "classic_forge"},
+        {"ver-1.8.9-van",  "Minecraft 1.8.9",  "1.8.9",  VersionCategory::Release, LoaderType::Vanilla, "", true, "2015-12-09", "164 MB", "3 months ago", "end_citadel"},
+        {"ver-25w10a",     "Snapshot 25w10a",  "25w10a", VersionCategory::Snapshot, LoaderType::Vanilla, "", false, "2025-03-05", "Available", "Never", "snapshot_lab"},
+        {"ver-b1.7.3",     "Beta 1.7.3",       "b1.7.3", VersionCategory::Historical, LoaderType::Vanilla, "", true, "2011-07-08", "46 MB", "4 months ago", "vanilla_plains"}
     };
 
     for (const auto& s : seeds) {
@@ -378,6 +395,7 @@ QVector<LaunchTarget> MockData::createLaunchTargets() {
         t.id = s.id;
         t.name = s.name;
         t.isInstance = false;
+        t.origin = ProfileOrigin::StandardVersion;
         t.mcVersion = s.ver;
         t.category = s.cat;
         t.loader = s.loader;
@@ -387,6 +405,8 @@ QVector<LaunchTarget> MockData::createLaunchTargets() {
         t.sizeText = s.size;
         t.lastPlayed = s.lastPlayed;
         t.iconKey = loaderName(s.loader).toLower();
+        t.coverKey = s.cover;
+        t.sourceMetadata = QString("Standard %1").arg(versionCategoryName(s.cat));
         t.installPath = QString("~/.local/share/hikoLauncher-dev/versions/%1").arg(s.id);
         if (s.installed) {
             t.worlds = sampleWorlds(s.ver);
@@ -497,6 +517,75 @@ QVector<ContentProject> MockData::createContentProjects() {
     });
 
     items.push_back({
+        "canon:lithium", "Lithium", "jellysquid3",
+        "No-compromises game logic and server tick optimization mod.",
+        "Lithium improves chunk loading, mob AI, and block ticking across both client and dedicated servers without changing vanilla mechanics.",
+        ContentType::Mod,
+        {"Modrinth", "CurseForge", "GitHub"},
+        "Modrinth",
+        false, "",
+        {"1.21.4", "1.21.1", "1.20.4", "1.20.1"},
+        {"Fabric", "NeoForge"},
+        {"Optimization", "Server Utility"},
+        ModSide::Both,
+        "39.6M", "0.14.8", "0.14.7", true, true,
+        DataFreshness::Online,
+        {}, {}, "",
+        "#72D6A0", "https://modrinth.com/mod/lithium",
+        {
+            {"0.14.8+mc1.21.4", "1.21.4", "Fabric", "2025-03-01", "748 KB", "Modrinth", true},
+            {"0.14.7+mc1.21.4", "1.21.4", "Fabric", "2025-01-24", "740 KB", "Modrinth", true},
+            {"0.14.7+mc1.21.1", "1.21.1", "NeoForge", "2025-01-24", "744 KB", "Modrinth", false}
+        }
+    });
+
+    items.push_back({
+        "canon:ferritecore", "FerriteCore", "malte0811",
+        "Reduces Minecraft memory usage dramatically on clients and servers.",
+        "Optimizes block state and model data structures to save hundreds of megabytes of heap RAM on modded setups.",
+        ContentType::Mod,
+        {"Modrinth", "CurseForge", "GitLab"},
+        "Modrinth",
+        false, "",
+        {"1.21.4", "1.21.1", "1.20.4", "1.20.1"},
+        {"Fabric", "NeoForge", "Forge"},
+        {"Optimization", "Memory"},
+        ModSide::Both,
+        "44.1M", "7.1.1", "", false, true,
+        DataFreshness::Online,
+        {}, {}, "",
+        "#7EB6E8", "https://modrinth.com/mod/ferrite-core",
+        {
+            {"7.1.1-fabric", "1.21.4", "Fabric", "2025-02-11", "124 KB", "Modrinth", true},
+            {"7.1.1-neoforge", "1.21.1", "NeoForge", "2025-02-11", "126 KB", "Modrinth", false},
+            {"6.0.1-forge", "1.20.1", "Forge", "2024-08-19", "118 KB", "CurseForge", false}
+        }
+    });
+
+    items.push_back({
+        "canon:appleskin", "AppleSkin", "squeek502",
+        "Displays saturation, exhaustion, and food restoration values on the HUD.",
+        "Clean client-side HUD enhancement for survival gameplay.",
+        ContentType::Mod,
+        {"Modrinth", "CurseForge", "GitHub"},
+        "Modrinth",
+        false, "",
+        {"1.21.4", "1.21.1", "1.20.4", "1.20.1"},
+        {"Fabric", "NeoForge", "Forge"},
+        {"Utility", "HUD"},
+        ModSide::Client,
+        "58.3M", "3.0.6", "", false, true,
+        DataFreshness::Online,
+        {"Cloth Config"}, {}, "",
+        "#E99ABB", "https://modrinth.com/mod/appleskin",
+        {
+            {"3.0.6+mc1.21.4", "1.21.4", "Fabric", "2025-02-09", "82 KB", "Modrinth", true},
+            {"3.0.5+mc1.21.1", "1.21.1", "NeoForge", "2025-01-04", "80 KB", "Modrinth", false},
+            {"2.5.1+mc1.20.1", "1.20.1", "Forge", "2024-06-14", "76 KB", "CurseForge", false}
+        }
+    });
+
+    items.push_back({
         "canon:fabulously-optimized", "Fabulously Optimized", "robotkoer",
         "Lightweight Fabric modpack focused on performance and vanilla parity graphics.",
         "Includes Sodium, Lithium, Iris, Zoomify, and QoL improvements curated for smooth gameplay on modest hardware.",
@@ -518,6 +607,48 @@ QVector<ContentProject> MockData::createContentProjects() {
     });
 
     items.push_back({
+        "canon:simply-optimized", "Simply Optimized", "hyperdefined",
+        "Minimalist high-FPS Fabric modpack without visual or gameplay changes.",
+        "Focuses strictly on frame stability, fast chunk loading, and low RAM footprint.",
+        ContentType::Modpack,
+        {"Modrinth", "GitHub"},
+        "Modrinth",
+        false, "",
+        {"1.21.4", "1.21.1"},
+        {"Fabric"},
+        {"Optimization", "Lightweight"},
+        ModSide::Client,
+        "4.2M", "1.21.4-2.1", "", false, true,
+        DataFreshness::Online,
+        {}, {}, "",
+        "#7EB6E8", "https://modrinth.com/modpack/sop",
+        {
+            {"1.21.4-2.1", "1.21.4", "Fabric", "2025-02-19", "6.8 MB", "Modrinth", true}
+        }
+    });
+
+    items.push_back({
+        "canon:create-astral-next", "Create: Cozy Horizons", "HikoPackers",
+        "Exploration and kinetic automation modpack centered on Create and scenic biomes.",
+        "Curated NeoForge 1.21.1 modpack with Create, Terralith, and shader-ready lighting.",
+        ContentType::Modpack,
+        {"Modrinth", "CurseForge"},
+        "Modrinth",
+        false, "",
+        {"1.21.1"},
+        {"NeoForge"},
+        {"Technology", "Adventure"},
+        ModSide::Both,
+        "1.9M", "1.4.0", "", false, true,
+        DataFreshness::Online,
+        {}, {}, "",
+        "#E6B86A", "https://modrinth.com/modpack/create-cozy-horizons",
+        {
+            {"1.4.0", "1.21.1", "NeoForge", "2025-02-15", "42.5 MB", "Modrinth", true}
+        }
+    });
+
+    items.push_back({
         "canon:complementary", "Complementary Shaders — Reimagined", "EminGT",
         "Balanced vanilla-style shader pack with atmospheric lighting and clouds.",
         "Maintains Minecraft's iconic blocky aesthetic while enhancing water, shadows, and sky rendering.",
@@ -529,12 +660,55 @@ QVector<ContentProject> MockData::createContentProjects() {
         {"Fabric", "NeoForge", "Forge", "Vanilla"},
         {"Vanilla-like", "Atmosphere"},
         ModSide::Client,
-        "28.4M", "r5.3", "r5.3", true, true,
+        "28.4M", "r5.3", "r5.2.2", true, true,
         DataFreshness::Online,
         {"Iris Shaders"}, {}, "",
         "#E99ABB", "https://modrinth.com/shader/complementary-reimagined",
         {
-            {"r5.3", "1.16.5 - 1.21.4", "Iris", "2025-01-05", "640 KB", "Modrinth", true}
+            {"r5.3", "1.16.5 - 1.21.4", "Iris", "2025-01-05", "640 KB", "Modrinth", true},
+            {"r5.2.2", "1.16.5 - 1.21.4", "Iris", "2024-11-12", "632 KB", "Modrinth", true}
+        }
+    });
+
+    items.push_back({
+        "canon:bsl-shaders", "BSL Shaders", "Capt Tatsu",
+        "Bright, customizable shader pack with volumetric lighting and smooth reflections.",
+        "Well-balanced shader pack suited for both screenshots and everyday survival play.",
+        ContentType::ShaderPack,
+        {"Modrinth", "CurseForge"},
+        "Modrinth",
+        false, "",
+        {"1.21.4", "1.21.1", "1.20.4", "1.20.1"},
+        {"Fabric", "NeoForge", "Forge", "Vanilla"},
+        {"Atmosphere", "Realistic"},
+        ModSide::Client,
+        "24.1M", "v8.4.01", "v8.4.01", true, true,
+        DataFreshness::Online,
+        {"Iris Shaders"}, {}, "",
+        "#7EB6E8", "https://modrinth.com/shader/bsl-shaders",
+        {
+            {"v8.4.01", "1.16.5 - 1.21.4", "Iris", "2025-02-02", "510 KB", "Modrinth", true}
+        }
+    });
+
+    items.push_back({
+        "canon:make-up-ultrafast", "MakeUp — Ultra Fast", "JavierGCG",
+        "High-performance shader pack built for smooth FPS on integrated and mid-range GPUs.",
+        "Customizable shadow, water, and bloom presets designed to keep frame rates high.",
+        ContentType::ShaderPack,
+        {"Modrinth", "CurseForge"},
+        "Modrinth",
+        false, "",
+        {"1.21.4", "1.21.1", "1.20.4", "1.20.1"},
+        {"Fabric", "NeoForge", "Forge", "Vanilla"},
+        {"Optimization", "Lightweight"},
+        ModSide::Client,
+        "13.5M", "9.1a", "", false, true,
+        DataFreshness::Online,
+        {"Iris Shaders"}, {}, "",
+        "#72D6A0", "https://modrinth.com/shader/makeup-ultra-fast-shaders",
+        {
+            {"9.1a", "1.18.2 - 1.21.4", "Iris", "2025-01-28", "390 KB", "Modrinth", true}
         }
     });
 
@@ -551,12 +725,34 @@ QVector<ContentProject> MockData::createContentProjects() {
         {"Fabric", "NeoForge", "Forge", "Vanilla"},
         {"Animated", "Vanilla-like"},
         ModSide::Client,
-        "19.1M", "1.9.2", "1.9.2", true, true,
+        "19.1M", "1.9.2", "1.9.1", true, true,
         DataFreshness::Stale,
         {"Entity Model Features (EMF)", "Entity Texture Features (ETF)"}, {}, "",
         "#7EB6E8", "https://modrinth.com/resourcepack/fresh-animations",
         {
-            {"1.9.2", "1.21.4", "Resource Pack", "2025-01-19", "1.8 MB", "Modrinth", true}
+            {"1.9.2", "1.21.4", "Resource Pack", "2025-01-19", "1.8 MB", "Modrinth", true},
+            {"1.9.1", "1.21.4", "Resource Pack", "2024-12-10", "1.7 MB", "Modrinth", true}
+        }
+    });
+
+    items.push_back({
+        "canon:stay-true", "Stay True", "haimcyfly",
+        "Refines vanilla textures with subtle foliage, connected blocks, and richer palettes.",
+        "Enhances the classic Minecraft look while staying true to the original art direction.",
+        ContentType::ResourcePack,
+        {"Modrinth", "CurseForge"},
+        "CurseForge",
+        false, "",
+        {"1.21.4", "1.21.1", "1.20.4", "1.20.1"},
+        {"Fabric", "NeoForge", "Forge", "Vanilla"},
+        {"Vanilla-like", "Decoration"},
+        ModSide::Client,
+        "16.7M", "1.21.4-r2", "", false, true,
+        DataFreshness::Online,
+        {}, {}, "",
+        "#72D6A0", "https://modrinth.com/resourcepack/stay-true",
+        {
+            {"1.21.4-r2", "1.21.4", "Resource Pack", "2025-02-07", "9.4 MB", "Modrinth", true}
         }
     });
 

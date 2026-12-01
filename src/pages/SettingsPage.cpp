@@ -9,6 +9,7 @@
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -22,41 +23,43 @@ namespace hiko {
 SettingsPage::SettingsPage(AppState* state, QWidget* parent)
     : QWidget(parent), m_state(state) {
     auto* lay = new QHBoxLayout(this);
-    lay->setContentsMargins(16, 16, 16, 16);
+    lay->setContentsMargins(16, 14, 16, 12);
     lay->setSpacing(14);
 
     m_catList = new QListWidget(this);
-    m_catList->setFixedWidth(200);
+    m_catList->setFixedWidth(208);
     m_catList->addItems({
         "General",
         "Appearance",
+        "Language",
+        "Accounts",
         "Minecraft",
         "Java & Performance",
-        "Accounts",
         "Content Sources",
         "Downloads",
         "Local Servers",
-        "Network",
+        "Network & ZeroTier",
+        "Storage",
         "Backups",
         "Updates",
-        "Storage",
-        "Advanced",
+        "Advanced & Diagnostics",
         "About"
     });
 
     m_stack = new QStackedWidget(this);
     m_stack->addWidget(wrapScroll(buildGeneralPage()));
     m_stack->addWidget(wrapScroll(buildAppearancePage()));
+    m_stack->addWidget(wrapScroll(buildLanguagePage()));
+    m_stack->addWidget(wrapScroll(buildAccountsPage()));
     m_stack->addWidget(wrapScroll(buildMinecraftPage()));
     m_stack->addWidget(wrapScroll(buildJavaPerfPage()));
-    m_stack->addWidget(wrapScroll(buildAccountsPage()));
     m_stack->addWidget(wrapScroll(buildContentSourcesPage()));
     m_stack->addWidget(wrapScroll(buildDownloadsPage()));
     m_stack->addWidget(wrapScroll(buildLocalServersPage()));
     m_stack->addWidget(wrapScroll(buildNetworkPage()));
+    m_stack->addWidget(wrapScroll(buildStoragePage()));
     m_stack->addWidget(wrapScroll(buildBackupsPage()));
     m_stack->addWidget(wrapScroll(buildUpdatesPage()));
-    m_stack->addWidget(wrapScroll(buildStoragePage()));
     m_stack->addWidget(wrapScroll(buildAdvancedPage()));
     m_stack->addWidget(wrapScroll(buildAboutPage()));
 
@@ -64,6 +67,7 @@ SettingsPage::SettingsPage(AppState* state, QWidget* parent)
     lay->addWidget(m_stack, 1);
 
     connect(m_catList, &QListWidget::currentRowChanged, m_stack, &QStackedWidget::setCurrentIndex);
+    connect(m_state, &AppState::accountsChanged, this, &SettingsPage::rebuildAccountsList);
     m_catList->setCurrentRow(0);
 }
 
@@ -377,11 +381,179 @@ QWidget* SettingsPage::buildAccountsPage() {
     lay->setContentsMargins(0, 0, 8, 0);
     lay->setSpacing(12);
 
-    auto* sec = new SettingsSection("Accounts (§25)", "Manage local offline profiles and Microsoft accounts (mock in Milestone 1).", w);
-    auto* openBtn = new QPushButton("Open Account Manager...", sec);
-    openBtn->setObjectName("PrimaryBtn");
-    connect(openBtn, &QPushButton::clicked, this, &SettingsPage::openAccountsRequested);
-    sec->addRow("Account Management", "Add local accounts, preview Microsoft sign-in, set defaults, or remove profiles.", openBtn);
+    auto* sec = new SettingsSection(
+        "Minecraft Accounts",
+        "Manage local offline profiles and Microsoft accounts directly in Settings. Per-profile overrides are available inside each Profile Editor.",
+        w);
+
+    auto* actionWrap = new QWidget(sec);
+    auto* awl = new QVBoxLayout(actionWrap);
+    awl->setContentsMargins(0, 0, 0, 0);
+    awl->setSpacing(6);
+
+    auto* addRow = new QHBoxLayout();
+    addRow->setSpacing(6);
+    auto* addLocalBtn = new QPushButton("+ Add Local Account", actionWrap);
+    addLocalBtn->setObjectName("PrimaryBtn");
+    auto* signInMsBtn = new QPushButton("Sign in with Microsoft (Mock)", actionWrap);
+    signInMsBtn->setObjectName("PinkBtn");
+    addRow->addWidget(addLocalBtn);
+    addRow->addWidget(signInMsBtn);
+    addRow->addStretch();
+    awl->addLayout(addRow);
+
+    auto* mgmtRow = new QHBoxLayout();
+    mgmtRow->setSpacing(6);
+    auto* switchBtn = new QPushButton("Set Active", actionWrap);
+    auto* defaultBtn = new QPushButton("Set Default", actionWrap);
+    auto* renameBtn = new QPushButton("Rename", actionWrap);
+    auto* refreshBtn = new QPushButton("Refresh", actionWrap);
+    auto* removeBtn = new QPushButton("Remove", actionWrap);
+    removeBtn->setObjectName("DangerBtn");
+    mgmtRow->addWidget(switchBtn);
+    mgmtRow->addWidget(defaultBtn);
+    mgmtRow->addWidget(renameBtn);
+    mgmtRow->addWidget(refreshBtn);
+    mgmtRow->addStretch();
+    mgmtRow->addWidget(removeBtn);
+    awl->addLayout(mgmtRow);
+    sec->addFullWidget(actionWrap);
+
+    m_accountsList = new QListWidget(sec);
+    m_accountsList->setMinimumHeight(210);
+    m_accountsList->setSpacing(3);
+    sec->addFullWidget(m_accountsList);
+
+    auto* notice = new QLabel(
+        "Local accounts work offline and on offline-compatible local servers. "
+        "Microsoft OAuth authentication will be wired in the backend milestone — no credentials or tokens are stored yet.",
+        sec);
+    notice->setObjectName("MutedText");
+    notice->setWordWrap(true);
+    sec->addFullWidget(notice);
+
+    auto selectedAccId = [this]() -> QString {
+        if (m_accountsList && m_accountsList->currentItem()) {
+            return m_accountsList->currentItem()->data(Qt::UserRole).toString();
+        }
+        return {};
+    };
+
+    connect(addLocalBtn, &QPushButton::clicked, this, [this]() {
+        bool ok = false;
+        const QString name = QInputDialog::getText(this, "Add Local Account",
+                                                   "Offline username (3–16 characters):", QLineEdit::Normal, "", &ok);
+        if (ok && !name.trimmed().isEmpty()) m_state->addLocalAccount(name);
+    });
+    connect(signInMsBtn, &QPushButton::clicked, this, [this]() {
+        bool ok = false;
+        const QString name = QInputDialog::getText(
+            this, "Sign in with Microsoft (Mock)",
+            "Real Microsoft OAuth is planned for the backend phase.\nEnter a mock display name:",
+            QLineEdit::Normal, "PlayerMS", &ok);
+        if (ok && !name.trimmed().isEmpty()) m_state->addMockMicrosoftAccount(name);
+    });
+    connect(switchBtn, &QPushButton::clicked, this, [this, selectedAccId]() {
+        const QString id = selectedAccId();
+        if (!id.isEmpty()) m_state->setActiveAccount(id);
+    });
+    connect(m_accountsList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* it) {
+        if (it) m_state->setActiveAccount(it->data(Qt::UserRole).toString());
+    });
+    connect(defaultBtn, &QPushButton::clicked, this, [this, selectedAccId]() {
+        const QString id = selectedAccId();
+        if (!id.isEmpty()) m_state->setDefaultAccount(id);
+    });
+    connect(renameBtn, &QPushButton::clicked, this, [this, selectedAccId]() {
+        const QString id = selectedAccId();
+        for (const auto& a : m_state->accounts()) {
+            if (a.id == id) {
+                if (a.type != AccountType::Local) {
+                    QMessageBox::information(this, "Rename Account", "Microsoft usernames cannot be renamed locally.");
+                    return;
+                }
+                bool ok = false;
+                const QString n = QInputDialog::getText(this, "Rename Local Account", "New username:", QLineEdit::Normal, a.username, &ok);
+                if (ok && !n.trimmed().isEmpty()) m_state->renameAccount(id, n);
+                return;
+            }
+        }
+    });
+    connect(refreshBtn, &QPushButton::clicked, this, [this]() {
+        QMessageBox::information(this, "Refresh Auth (Mock)", "Simulated account status refresh complete (no network calls in GUI prototype).");
+    });
+    connect(removeBtn, &QPushButton::clicked, this, [this, selectedAccId]() {
+        const QString id = selectedAccId();
+        if (id.isEmpty()) return;
+        if (QMessageBox::question(this, "Remove Account", "Remove the selected account from hikoLauncher?") == QMessageBox::Yes) {
+            m_state->removeAccount(id);
+        }
+    });
+
+    lay->addWidget(sec);
+    lay->addStretch();
+    rebuildAccountsList();
+    return w;
+}
+
+void SettingsPage::rebuildAccountsList() {
+    if (!m_accountsList) return;
+    m_accountsList->clear();
+    for (const auto& a : m_state->accounts()) {
+        auto* item = new QListWidgetItem(m_accountsList);
+        item->setData(Qt::UserRole, a.id);
+
+        auto* row = new QWidget(m_accountsList);
+        auto* hl = new QHBoxLayout(row);
+        hl->setContentsMargins(8, 6, 8, 6);
+        hl->setSpacing(10);
+
+        auto* av = new QLabel(row);
+        av->setPixmap(IconFactory::avatarPixmap(a.username, a.avatarColor, a.type == AccountType::Microsoft, 32));
+        hl->addWidget(av);
+
+        auto* mid = new QVBoxLayout();
+        mid->setSpacing(1);
+        auto* nLbl = new QLabel(a.username, row);
+        nLbl->setStyleSheet("font-weight: 700;");
+        auto* sLbl = new QLabel(a.statusText, row);
+        sLbl->setObjectName("MutedText");
+        mid->addWidget(nLbl);
+        mid->addWidget(sLbl);
+        hl->addLayout(mid, 1);
+
+        if (a.id == m_state->activeAccountId()) hl->addWidget(new Badge("Active", BadgeTone::Green, row));
+        if (a.isDefault) hl->addWidget(new Badge("Default", BadgeTone::Pink, row));
+        hl->addWidget(new Badge(a.type == AccountType::Local ? "Local" : "Microsoft (Mock)",
+                                a.type == AccountType::Local ? BadgeTone::Neutral : BadgeTone::Info, row));
+
+        item->setSizeHint(QSize(0, 52));
+        m_accountsList->addItem(item);
+        m_accountsList->setItemWidget(item, row);
+        if (a.id == m_state->activeAccountId()) m_accountsList->setCurrentItem(item);
+    }
+}
+
+QWidget* SettingsPage::buildLanguagePage() {
+    auto* w = new QWidget(this);
+    auto* lay = new QVBoxLayout(w);
+    lay->setContentsMargins(0, 0, 8, 0);
+    lay->setSpacing(12);
+
+    auto* sec = new SettingsSection("Language & Localization", "Select the display language for hikoLauncher.", w);
+    auto* lang = new QComboBox(sec);
+    lang->addItems({"English (US)", "Українська (Planned)", "Deutsch (Planned)", "日本語 (Planned)", "Español (Planned)"});
+    lang->setCurrentText(m_state->settings().language);
+    connect(lang, &QComboBox::currentTextChanged, this, [this](const QString& t) {
+        m_state->settings().language = t;
+        m_state->notifySettingsChanged();
+    });
+    sec->addRow("Interface Language", "Translations will be loaded cleanly via Qt Linguist (.qm) files.", lang);
+
+    auto* fmt = new QComboBox(sec);
+    fmt->addItems({"24-hour clock (System default)", "12-hour clock (AM/PM)"});
+    sec->addRow("Date & Time Format", "Used in logs, backups, and last-played timestamps.", fmt);
+
     lay->addWidget(sec);
     lay->addStretch();
     return w;
@@ -516,6 +688,11 @@ QWidget* SettingsPage::buildDownloadsPage() {
     auto* cacheSpin = new QSpinBox(sec); cacheSpin->setRange(128, 8192); cacheSpin->setValue(m_state->settings().cacheLimitMb); cacheSpin->setSuffix(" MB");
     sec->addRow("Metadata & Icon Cache Limit", "Used for offline-first browsing.", cacheSpin);
 
+    auto* openDlBtn = new QPushButton("Open Downloads Manager...", sec);
+    openDlBtn->setObjectName("PinkBtn");
+    connect(openDlBtn, &QPushButton::clicked, this, &SettingsPage::openDownloadsRequested);
+    sec->addRow("Download Queue", "Inspect active, paused, completed, and failed tasks.", openDlBtn);
+
     lay->addWidget(sec);
     lay->addStretch();
     return w;
@@ -604,6 +781,11 @@ QWidget* SettingsPage::buildBackupsPage() {
     auto* autoW = new QCheckBox("Auto-backup worlds after sessions", sec);
     autoW->setChecked(m_state->settings().autoBackupWorlds);
     sec->addRow("World Session Backups", "Optional automatic save backups (never modifies original saves).", autoW);
+
+    auto* openBkBtn = new QPushButton("Open Backup Manager...", sec);
+    openBkBtn->setObjectName("PrimaryBtn");
+    connect(openBkBtn, &QPushButton::clicked, this, &SettingsPage::openBackupsRequested);
+    sec->addRow("Manage Backups", "Create, inspect, export, restore, or delete saved backups.", openBkBtn);
 
     lay->addWidget(sec);
     lay->addStretch();
@@ -703,7 +885,7 @@ QWidget* SettingsPage::buildAboutPage() {
     info->setSpacing(6);
     auto* name = new QLabel("hikoLauncher", hero);
     name->setObjectName("HeroTitle");
-    auto* ver = new QLabel("Version 0.1.0 — Milestone 1 (Native Qt 6 GUI Foundation)", hero);
+    auto* ver = new QLabel("Version 0.1.1 — Milestone 1.1 (Redesigned Native Qt 6 GUI Prototype)", hero);
     ver->setObjectName("SecondaryText");
     auto* desc = new QLabel(
         "Lightweight, native, Linux-first Minecraft launcher built with C++20 and Qt 6 Widgets.\n"

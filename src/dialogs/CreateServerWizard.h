@@ -58,6 +58,7 @@ private:
     QCheckBox* m_eulaAcceptChk = nullptr;
     QLabel* m_summaryLbl = nullptr;
 
+    QVector<ModItem> m_stagedMods;
     QString m_createdId;
 };
 

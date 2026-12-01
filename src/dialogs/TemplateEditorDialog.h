@@ -3,6 +3,7 @@
 #include "../core/AppState.h"
 #include <QComboBox>
 #include <QDialog>
+#include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
 
@@ -29,15 +30,20 @@ private:
     QPlainTextEdit* m_cfgEdit = nullptr;
 };
 
-// §24 Preview changes before applying a template to an instance
+// §15 Preview changes and compatibility before applying a preset to a profile
 class ApplyTemplatePreviewDialog : public QDialog {
     Q_OBJECT
 public:
-    explicit ApplyTemplatePreviewDialog(const TemplateItem& tpl, AppState* state, QWidget* parent = nullptr);
+    explicit ApplyTemplatePreviewDialog(const TemplateItem& tpl,
+                                        AppState* state,
+                                        const QString& defaultProfileId = QString(),
+                                        QWidget* parent = nullptr);
     QString selectedTargetName() const;
+    QString selectedTargetId() const;
 
 private:
     QComboBox* m_targetCombo = nullptr;
+    QLabel* m_compatWarnLbl = nullptr;
 };
 
 } // namespace hiko

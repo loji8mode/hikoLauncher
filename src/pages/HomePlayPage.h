@@ -1,60 +1,56 @@
 #pragma once
 
 #include "../core/AppState.h"
-#include <QComboBox>
-#include <QFrame>
+
+#include <QButtonGroup>
 #include <QLabel>
-#include <QProgressBar>
+#include <QLineEdit>
+#include <QListWidget>
 #include <QPushButton>
-#include <QVBoxLayout>
 #include <QWidget>
 
 namespace hiko {
 
+class ProfileCoverBanner;
+
+// Milestone 1.1 Home / Play Page (§6):
+// Two-region layout: Left unified profile library + Right selected profile cover preview.
 class HomePlayPage : public QWidget {
     Q_OBJECT
 public:
     explicit HomePlayPage(AppState* state, QWidget* parent = nullptr);
 
-signals:
-    void navigateRequested(int pageIndex);
-    void openServerManagerRequested(const QString& serverId, int tabIndex);
-    void openDiagnosticsRequested();
-    void openAccountsRequested();
-
-public slots:
-    void refreshAll();
+private slots:
+    void rebuildLibrary();
+    void refreshPreview();
 
 private:
+    void showProfileContextMenu(const QString& profileId, const QPoint& globalPos);
+    void openEditDialog(const QString& profileId, int section = 0);
+    void openRenameDialog(const QString& profileId);
+    void openIconPickerDialog(const QString& profileId);
+    void chooseCustomCoverImage(const QString& profileId);
+
     AppState* m_state = nullptr;
 
-    // Selected target hero
-    QLabel* m_heroIcon = nullptr;
-    QLabel* m_heroTitle = nullptr;
-    QLabel* m_heroMeta = nullptr;
-    QLabel* m_heroSpecs = nullptr;
-    QLabel* m_heroStatusBadge = nullptr;
-    QLabel* m_heroTypeBadge = nullptr;
+    // Left: Profile Library
+    QLineEdit* m_searchEdit = nullptr;
+    QButtonGroup* m_filterGroup = nullptr;
+    QListWidget* m_profileList = nullptr;
+    QLabel* m_countLbl = nullptr;
 
-    // Status / Launch feedback strip
-    QFrame* m_launchStrip = nullptr;
-    QLabel* m_launchMsg = nullptr;
-    QProgressBar* m_launchBar = nullptr;
-    QPushButton* m_cancelLaunchBtn = nullptr;
-    QPushButton* m_stopGameBtn = nullptr;
-    QPushButton* m_viewLogsInlineBtn = nullptr;
-
-    // Dashboard containers
-    QVBoxLayout* m_quickTargetsLay = nullptr;
-    QVBoxLayout* m_serversSnapLay = nullptr;
-    QLabel* m_sysSnapLbl = nullptr;
-    QProgressBar* m_ramSnapBar = nullptr;
-
-    // Bottom Launch Dock (TLauncher-inspired workflow)
-    QComboBox* m_accountCombo = nullptr;
-    QPushButton* m_selectorBtn = nullptr;
-    QPushButton* m_editDockBtn = nullptr;
-    QPushButton* m_playBtn = nullptr;
+    // Right: Selected Profile Preview
+    ProfileCoverBanner* m_coverBanner = nullptr;
+    QLabel* m_nameLbl = nullptr;
+    QLabel* m_originBadge = nullptr;
+    QLabel* m_statusBadge = nullptr;
+    QLabel* m_verValLbl = nullptr;
+    QLabel* m_loaderValLbl = nullptr;
+    QLabel* m_modsValLbl = nullptr;
+    QLabel* m_installValLbl = nullptr;
+    QLabel* m_subMetaLbl = nullptr;
+    QPushButton* m_editBtn = nullptr;
+    QPushButton* m_moreBtn = nullptr;
 };
 
 } // namespace hiko

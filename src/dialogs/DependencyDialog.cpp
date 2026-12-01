@@ -29,23 +29,30 @@ DependencyDialog::DependencyDialog(const ContentProject& project,
     hdr->addWidget(new Badge("Target Preserved (No Silent Changes)", BadgeTone::Green, this));
     root->addLayout(hdr);
 
-    const QString targetDesc = target
-                                   ? QString("%1 — Minecraft %2 (%3)").arg(target->name, target->mcVersion, loaderName(target->loader))
-                                   : "No launch target selected";
-    auto* targetLbl = new QLabel("Installation Target: " + targetDesc, this);
+    const bool isModpack = (project.type == ContentType::Modpack);
+    const QString targetDesc = isModpack
+                                   ? QString("Creates a new independent profile '%1' in Home / Play").arg(project.name)
+                                   : (target
+                                          ? QString("%1 — Minecraft %2 (%3)").arg(target->name, target->mcVersion, loaderName(target->loader))
+                                          : "No profile selected");
+    auto* targetLbl = new QLabel(isModpack ? "Destination: " + targetDesc : "Target Profile: " + targetDesc, this);
     targetLbl->setObjectName("SecondaryText");
     root->addWidget(targetLbl);
 
     // Conflict warning if incompatible
-    if (!project.conflictNote.isEmpty() || !project.compatibleWithSelected) {
+    const bool isCompat = isModpack || !target ||
+                          ((project.supportedMcVersions.isEmpty() || project.supportedMcVersions.contains(target->mcVersion)) &&
+                           (project.type == ContentType::ResourcePack || project.type == ContentType::ShaderPack ||
+                            project.type == ContentType::DataPack || project.type == ContentType::WorldMap ||
+                            project.supportedLoaders.isEmpty() || project.supportedLoaders.contains(loaderName(target->loader))));
+    if (!isCompat) {
         auto* conflictBox = new QFrame(this);
         conflictBox->setObjectName("BannerError");
         auto* cl = new QVBoxLayout(conflictBox);
         auto* cTitle = new QLabel("<b>Compatibility / Conflict Notice:</b>", conflictBox);
         auto* cText = new QLabel(
-            project.conflictNote.isEmpty()
-                ? "This project has no release matching the currently selected Minecraft version & loader. hikoLauncher will never silently change your instance's Minecraft version or loader."
-                : project.conflictNote,
+            QString("'%1' has no matching release for %2 (%3). hikoLauncher will never silently change your profile's Minecraft version or loader.")
+                .arg(project.name, target ? target->mcVersion : "?", target ? loaderName(target->loader) : "?"),
             conflictBox);
         cText->setWordWrap(true);
         cl->addWidget(cTitle);
@@ -59,10 +66,11 @@ DependencyDialog::DependencyDialog(const ContentProject& project,
     m_versionCombo = new QComboBox(this);
     for (const auto& r : project.releases) {
         m_versionCombo->addItem(
-            QString("%1  (%2 • %3 • %4 • %5)")
-                .arg(r.versionNumber, r.mcVersions, r.loader, r.source, r.compatibleWithCurrent ? "Compatible" : "Different target"));
+            QString("%1  (%2 • %3 • %4)")
+                .arg(r.versionNumber, r.mcVersions, r.loader, r.source),
+            r.versionNumber);
     }
-    if (m_versionCombo->count() == 0) m_versionCombo->addItem(project.latestVersion);
+    if (m_versionCombo->count() == 0) m_versionCombo->addItem(project.latestVersion, project.latestVersion);
     verRow->addWidget(m_versionCombo, 1);
     root->addLayout(verRow);
 
@@ -119,8 +127,8 @@ DependencyDialog::DependencyDialog(const ContentProject& project,
 
     auto* btns = new QHBoxLayout();
     auto* cancelBtn = new QPushButton("Cancel", this);
-    auto* confirmBtn = new QPushButton(project.compatibleWithSelected ? "Confirm && Install (Mock)" : "Force Queue Anyway (Mock)", this);
-    confirmBtn->setObjectName(project.compatibleWithSelected ? "PrimaryBtn" : "DangerBtn");
+    auto* confirmBtn = new QPushButton(isModpack ? "Create New Profile (Mock)" : (isCompat ? "Confirm && Install (Mock)" : "Install Anyway (Mock)"), this);
+    confirmBtn->setObjectName(isCompat ? "PrimaryBtn" : "DangerBtn");
     btns->addStretch();
     btns->addWidget(cancelBtn);
     btns->addWidget(confirmBtn);
@@ -128,6 +136,10 @@ DependencyDialog::DependencyDialog(const ContentProject& project,
 
     connect(cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
     connect(confirmBtn, &QPushButton::clicked, this, &QDialog::accept);
+}
+
+QString DependencyDialog::selectedVersion() const {
+    return m_versionCombo ? m_versionCombo->currentData().toString() : QString();
 }
 
 // ---------------- BulkInstallDialog (§23) ----------------

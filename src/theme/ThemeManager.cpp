@@ -293,9 +293,10 @@ QString ThemeManager::buildStylesheet(const ThemePalette& p, const GlobalSetting
             border: 1px solid transparent;
             border-radius: 7px;
             text-align: left;
-            padding: 7px 11px;
+            padding: 9px 12px;
             color: %18;
             font-weight: 500;
+            font-size: 13px;
         }
         QPushButton#NavBtn:hover {
             background-color: %6;
@@ -303,29 +304,104 @@ QString ThemeManager::buildStylesheet(const ThemePalette& p, const GlobalSetting
         }
         QPushButton#NavBtn[active="true"] {
             background-color: %19;
-            border: 1px solid %13;
+            border: 1px solid %10;
             color: %2;
             font-weight: 700;
+        }
+        QPushButton#MiniBtn {
+            background-color: %1;
+            color: %2;
+            border: 1px solid %3;
+            border-radius: 6px;
+            padding: 2px 7px;
+            font-size: 11px;
+            font-weight: 600;
+        }
+        QPushButton#MiniBtn:hover {
+            background-color: %6;
+            border-color: %7;
+        }
+        QPushButton#MiniPrimaryBtn {
+            background-color: %10;
+            color: %11;
+            border: 1px solid %10;
+            border-radius: 6px;
+            padding: 2px 8px;
+            font-size: 11px;
+            font-weight: 700;
+        }
+        QPushButton#MiniPrimaryBtn:hover {
+            background-color: %12;
+            border-color: %12;
+        }
+        QPushButton#AccountDockBtn {
+            background-color: %1;
+            border: 1px solid %3;
+            border-radius: 8px;
+            text-align: left;
+            padding: 4px 10px;
+            color: %2;
+            font-size: 12px;
+        }
+        QPushButton#AccountDockBtn:hover {
+            background-color: %6;
+            border-color: %13;
+        }
+        QPushButton#CategoryTab {
+            background-color: %1;
+            border: 1px solid %3;
+            border-radius: 7px;
+            padding: 6px 14px;
+            font-weight: 600;
+            color: %18;
+        }
+        QPushButton#CategoryTab:hover {
+            background-color: %6;
+            color: %2;
+        }
+        QPushButton#CategoryTab:checked {
+            background-color: %19;
+            border-color: %10;
+            color: %2;
+        }
+        QPushButton#LinkTitleBtn {
+            background-color: transparent;
+            border: none;
+            padding: 0px;
+            font-size: 13px;
+            font-weight: 700;
+            color: %2;
+            text-align: left;
+        }
+        QPushButton#LinkTitleBtn:hover {
+            color: %10;
         }
         QPushButton#FilterChip {
             background-color: %1;
             border: 1px solid %3;
             border-radius: 13px;
-            padding: 4px 11px;
+            padding: 4px 10px;
             font-size: 12px;
             color: %18;
         }
         QPushButton#FilterChip:checked {
             background-color: %19;
-            border-color: %13;
+            border-color: %10;
             color: %2;
             font-weight: 600;
+        }
+        QSplitter::handle {
+            background-color: transparent;
+        }
+        QSplitter::handle:hover {
+            background-color: %3;
+            border-radius: 2px;
         }
     )").arg(p.bgSurface, p.textPrimary, p.border).arg(padV).arg(padH)
        .arg(p.bgHover, p.borderStrong, p.bgSelected, p.textMuted,
             p.primaryAction, p.primaryActionText, p.primaryActionHover,
             p.accentPink, p.accentPinkText, p.accentPinkHover,
-            p.errorSoft, p.error, p.textSecondary, p.accentPinkSoft);
+            p.errorSoft, p.error, p.textSecondary, p.accentGreenSoft);
 
     qss += QString(R"(
         QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QTextEdit {

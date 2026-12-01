@@ -10,6 +10,7 @@ namespace hiko {
 enum class LaunchPhase {
     Idle,
     Preparing,
+    Launching,
     Running,
     Error
 };
@@ -58,10 +59,31 @@ public:
     LaunchTarget* findTarget(const QString& id);
     void setSelectedTarget(const QString& id);
     QString addInstance(const LaunchTarget& inst);
+    QString addProfile(const LaunchTarget& profile);
     void updateTarget(const LaunchTarget& updated);
+    void renameTarget(const QString& id, const QString& newName);
+    void setTargetIcon(const QString& id, const QString& iconKey);
+    void setTargetCover(const QString& id, const QString& coverKey, const QString& coverPath = QString());
     void duplicateInstance(const QString& id);
     void removeTarget(const QString& id);
     void installTargetMock(const QString& id);
+
+    // Content Installation & Installed Content Management (Browse)
+    bool isProjectCompatibleWithProfile(const LaunchTarget* profile, const ContentProject& project) const;
+    bool isProjectInstalledInProfile(const QString& profileId, const ContentProject& project, QString* installedVerOut = nullptr) const;
+    QString installContentToProfile(const QString& profileId,
+                                    const ContentProject& project,
+                                    const QString& source = QString(),
+                                    const QString& version = QString());
+    void toggleInstalledContent(const QString& profileId, ContentType type, const QString& itemId);
+    void removeInstalledContent(const QString& profileId, ContentType type, const QString& itemId);
+    bool updateInstalledContentMock(const QString& profileId, ContentType type, const QString& itemId);
+    int updateAllCompatibleContentMock(const QString& profileId, ContentType type);
+    void changeInstalledContentVersionMock(const QString& profileId, ContentType type, const QString& itemId, const QString& newVersion);
+
+    // Presets (reusable content collections)
+    int applyPresetToProfileMock(const QString& presetId, const QString& profileId);
+    QString createPresetFromProfile(const QString& profileId, const QString& presetName, const QStringList& selectedModIds = {});
 
     // Launch flow simulation (§10)
     LaunchPhase launchPhase() const { return m_launchPhase; }
@@ -92,6 +114,9 @@ public:
     LocalServer* findServer(const QString& id);
     int runningServerCount() const;
     int totalAllocatedRunningServerRamMb() const;
+    int totalRunningServerRamUsedMb() const;
+    double totalRunningServerCpuPercent() const;
+    const QVector<ServerResourceSample>& serverResourceHistory() const { return m_serverHistory; }
     bool canStartAnotherServer(const SystemProbeInfo& sys,
                                int runningCount,
                                ResourcePolicy policy,
@@ -135,6 +160,7 @@ signals:
     void providersChanged();
     void templatesChanged();
     void serversChanged();
+    void serverMetricsUpdated();
     void tasksChanged();
     void backupsChanged();
     void logsChanged();
@@ -162,6 +188,9 @@ private:
     QVector<ProviderConfig> m_providers;
     QVector<TemplateItem> m_templates;
     QVector<LocalServer> m_servers;
+    QVector<ServerResourceSample> m_serverHistory;
+    QTimer m_serverMetricsTimer;
+    void recordServerResourceSample(bool jitter = false);
     QVector<TaskItem> m_tasks;
     QVector<BackupItem> m_backups;
     QVector<LogEntry> m_logs;

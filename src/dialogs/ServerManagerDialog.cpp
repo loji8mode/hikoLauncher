@@ -1,4 +1,5 @@
 #include "ServerManagerDialog.h"
+#include "SecondaryManagerDialogs.h"
 #include "ServerModAnalysisDialog.h"
 #include "SystemDialogs.h"
 #include "../widgets/Badge.h"
@@ -224,28 +225,59 @@ ServerManagerDialog::ServerManagerDialog(AppState* state,
     });
     m_tabs->addTab(tabPl, "Players");
 
-    // 4. Mods / Plugins
+    // 4. Mods / Plugins (§18: Local JARs, From Profile, From Preset, Server Mod Analysis)
     auto* tabMods = new QWidget(m_tabs);
     auto* ml = new QVBoxLayout(tabMods);
     auto* mBar = new QHBoxLayout();
-    auto* reanBtn = new QPushButton("Run Server Mod Analysis...", tabMods);
+    auto* impProfBtn = new QPushButton("Import from Profile...", tabMods);
+    impProfBtn->setObjectName("PrimaryBtn");
+    auto* impPresetBtn = new QPushButton("Import from Preset...", tabMods);
+    auto* addJarBtn = new QPushButton("+ Import Local JARs...", tabMods);
+    auto* reanBtn = new QPushButton("Server Mod Analysis...", tabMods);
     reanBtn->setObjectName("PinkBtn");
-    auto* addJarBtn = new QPushButton("+ Add Server Mod / Plugin JAR (Mock)", tabMods);
-    mBar->addWidget(reanBtn);
+    auto* remModBtn = new QPushButton("Remove", tabMods);
+    remModBtn->setObjectName("DangerBtn");
+    mBar->addWidget(impProfBtn);
+    mBar->addWidget(impPresetBtn);
     mBar->addWidget(addJarBtn);
+    mBar->addWidget(reanBtn);
     mBar->addStretch();
+    mBar->addWidget(remModBtn);
     ml->addLayout(mBar);
+
     m_modsTable = new QTableWidget(0, 5, tabMods);
     m_modsTable->setHorizontalHeaderLabels({"Name", "Version", "Side", "Source", "Status"});
     m_modsTable->horizontalHeader()->setStretchLastSection(true);
+    m_modsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_modsTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     ml->addWidget(m_modsTable, 1);
+
+    auto runImport = [this](ServerModImportDialog::Mode mode) {
+        ServerModImportDialog dlg(m_state, mode, "", this);
+        if (dlg.exec() == QDialog::Accepted) {
+            if (auto* s = m_state->findServer(m_serverId)) {
+                const auto imported = dlg.selectedMods();
+                for (const auto& m : imported) {
+                    s->serverMods.push_back(m);
+                }
+                m_state->updateServer(*s);
+            }
+        }
+    };
+    connect(impProfBtn, &QPushButton::clicked, this, [runImport]() { runImport(ServerModImportDialog::FromProfile); });
+    connect(impPresetBtn, &QPushButton::clicked, this, [runImport]() { runImport(ServerModImportDialog::FromPreset); });
+    connect(addJarBtn, &QPushButton::clicked, this, [runImport]() { runImport(ServerModImportDialog::FromLocalJars); });
     connect(reanBtn, &QPushButton::clicked, this, [this, srv]() {
-        ServerModAnalysisDialog dlg(srv ? srv->associatedInstanceName : "Instance", this);
+        ServerModAnalysisDialog dlg(srv ? srv->associatedInstanceName : "Profile", this);
         dlg.exec();
     });
-    connect(addJarBtn, &QPushButton::clicked, this, [this]() {
-        QMessageBox::information(this, "Add Server Mod/Plugin (Mock)", "In the real backend, installs compatible server JARs/plugins without modifying client instances.");
+    connect(remModBtn, &QPushButton::clicked, this, [this]() {
+        auto* s = m_state->findServer(m_serverId);
+        const int r = m_modsTable->currentRow();
+        if (s && r >= 0 && r < s->serverMods.size()) {
+            s->serverMods.removeAt(r);
+            m_state->updateServer(*s);
+        }
     });
     m_tabs->addTab(tabMods, "Mods / Plugins");
 

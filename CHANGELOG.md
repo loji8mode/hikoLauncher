@@ -1,22 +1,24 @@
 # Changelog
 
+## [0.1.1-gui] — 2026-12-01 — Milestone 1.1: Complete GUI & UX Redesign
+
+### Changed
+- **Simplified 4-Tab Navigation:** Reduced permanent left sidebar strictly to **Home / Play**, **Browse**, **Local Servers**, and **Settings** — removing redundant top-level pages while preserving all functionality contextually.
+- **Persistent Bottom Launch Panel:** Added compact bottom launch bar visible across all pages featuring clickable **Active Account** (navigates directly to **Settings → Accounts**), selected profile summary, live launch progress/cancel/stop states, compact **Downloads** manager button, and main **Play / Install** action.
+- **Unified Profile Model & Home / Play Redesign:** Unified ordinary Minecraft versions, custom profiles, and installed modpacks into one profile library (`All`, `Versions`, `Custom`, `Modpacks` filters, search, `+ New`, full context menu) paired with a prominent responsive **Cover Image Preview** and **Edit** button.
+- **Browse Redesign:** Added top destination profile selector (with `+ New Profile` creation directly from Browse), integrated **Presets** controls (select, apply with preview, create, capture from profile/selection, edit, rename, duplicate, import, export, delete), prominent category tabs (`Mods`, `Shaders`, `Resource Packs`, `Modpacks`, `More ▾`), compact filter popup, and a **simultaneous right-hand Installed Content panel** with independent category tabs and individual/bulk compatible-update simulations preserving Minecraft version & loader.
+- **Ready-Made Modpacks:** Installing a modpack from Browse now automatically creates a new independent profile in the Home / Play library rather than overwriting an existing profile.
+- **Local Servers Redesign:** Replaced oversized server cards with a compact server list (`Start/Stop`, `Restart`, `Edit`, `⋯` context menu) paired with a live **Minecraft Servers Usage** dual-series graph (`ServerResourceGraphWidget`: green combined server CPU %, pink combined server RAM MB, running count, and history).
+- **Server Mod Import & Editor:** Added `ServerModImportDialog` supporting importing all applicable or individual mods from existing profiles/modpacks, from presets, or from local `.jar` files, wired into both `CreateServerWizard` and `ServerManagerDialog`.
+- **Two-Pane 15-Category Settings:** Added dedicated **Language** category and full **inline Accounts management** directly inside **Settings → Accounts**, plus direct access to `DownloadsManagerDialog` and `BackupManagerDialog`.
+- **Visual Polish:** Fixed `AccentPreset` enum-to-combobox alignment so Mint Green is properly used for primary actions and active states while Sakura Pink serves as complementary accent; added `#MiniBtn` / `#MiniPrimaryBtn` styles and `ResponsiveProfileList` for crisp rendering across `1280×720` to `1920×1080` in Dark and Light themes.
+
+### Removed
+- Superseded top-level page files (`VersionsPage`, `InstancesPage`, `TemplatesPage`, `DownloadsTasksPage`, `BackupsPage`), `VersionSelectorWidget`, and standalone `AccountManagerDialog` (preserved in Git tag `milestone-1-gui`).
+
 ## [0.1.0-gui] — 2026-11-28 — Milestone 1: Complete GUI Foundation
 
 ### Added
 - Native C++20 / Qt 6 Widgets desktop application (`hikoLauncher`) and widget-free static core library (`hiko_core`) with CMake + Ninja build system.
-- Centralized `ThemeManager` with Dark (default), Light, and System themes using the White / Mint Green (`#72D6A0`) / Sakura Pink (`#E99ABB`) visual identity, accent presets, UI scale, and compact mode.
-- Replaceable vector SVG placeholder logo (`assets/icons/hikolauncher-logo.svg`) and programmatic high-DPI `IconFactory` for Vanilla, Fabric, Forge, NeoForge, custom instance emblems, avatars, and navigation icons.
-- Complete Main Window with 9-page sidebar navigation, top utility bar (Online/Offline toggle, Active Servers pill, Active Tasks pill, Update preview, Quick Theme toggle), and `QSystemTrayIcon` background mode (`TrayManager`).
-- All 9 primary pages:
-  - `HomePlayPage` (selected target hero, launch progress/cancel/running/error strip, quick launch targets, local servers & system snapshot, TLauncher-inspired bottom launch dock — zero ads/news).
-  - `VersionsPage` (installed + available vanilla/loader/snapshot/historical versions with unified Edit support for ordinary versions).
-  - `InstancesPage` (Grid & List views, search/filter/sort/group, context menus for all instance actions).
-  - `ContentBrowserPage` (8 content types, multi-source canonical badges, freshness pills, compatibility filtering, details & bulk install).
-  - `TemplatesPage` (create, capture from instance, edit, duplicate, delete, apply preview, create instance from template).
-  - `LocalServersPage` (multi-server resource protection meter & policy, running/stopped server cards, start/stop/restart/console/manage/copy IP/network/backup).
-  - `DownloadsTasksPage` (active/pending/paused/completed/failed tasks with pause/resume/cancel/retry/clear/error details).
-  - `BackupsPage` (category filtering, create backup, restoration preview with mandatory overwrite confirmation).
-  - `SettingsPage` (all 14 settings categories including real `/usr/lib/jvm` detection, RAM warnings, 10-provider Content Sources table, Local Server Resource Policy, Network/ZeroTier, Storage, and GPL-3.0-only About/Attribution).
-- Complete set of secondary dialogs and wizards: `VersionSelectorPopup`, `CreateInstanceDialog`, unified 12-section `InstanceVersionEditorDialog`, `ContentDetailDialog`, `DependencyDialog`, `BulkInstallDialog`, `AccountManagerDialog`, 3-step `CreateServerWizard` (with explicit unchecked EULA), `ServerModAnalysisDialog`, 10-tab `ServerManagerDialog`, `TemplateEditorDialog`, `ApplyTemplatePreviewDialog`, `UpdateDialog`, `CloseBehaviorDialog`, `ResourceRefusalDialog`, `BackupRestoreDialog`, `CreateBackupDialog`, and `DiagnosticsDialog`.
-- Isolated `QSettings("hikoLauncher-dev", "hikoLauncher-gui")` persistence and read-only Linux system probing (`/proc/meminfo`, `/proc/cpuinfo`, `/usr/lib/jvm`, GameMode, MangoHud, ZeroTier).
-- Unit test suite (`hiko_models_test`) and automated visual verification (`--screenshot-tour`).
+- Centralized `ThemeManager` with Dark (default), Light, and System themes using the White / Mint Green (`#72D6A0`) / Sakura Pink (`#E99ABB`) visual identity.
+- Initial 9-page GUI foundation, reusable components, dialogs, mock datasets, isolated `QSettings`, read-only Linux system & JVM probes, tray integration, unit tests, and automated visual verification.

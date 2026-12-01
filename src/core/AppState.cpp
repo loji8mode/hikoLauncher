@@ -4,6 +4,7 @@
 #include <QDateTime>
 #include <QSettings>
 #include <QUuid>
+#include <cmath>
 
 namespace hiko {
 
@@ -43,19 +44,20 @@ AppState::AppState(QObject* parent) : QObject(parent) {
 
     m_launchTimer.setInterval(260);
     connect(&m_launchTimer, &QTimer::timeout, this, [this]() {
-        if (m_launchPhase != LaunchPhase::Preparing) {
+        if (m_launchPhase != LaunchPhase::Preparing && m_launchPhase != LaunchPhase::Launching) {
             m_launchTimer.stop();
             return;
         }
         m_launchProgress += 20;
         if (m_launchProgress == 20) {
-            m_launchStatusText = "Mock Launch: Checking Java runtime & launch profile...";
+            m_launchStatusText = "Preparing: Checking Java runtime & profile...";
         } else if (m_launchProgress == 40) {
-            m_launchStatusText = "Mock Launch: Verifying libraries & assets (simulated)...";
+            m_launchStatusText = "Preparing: Verifying libraries & assets (mock)...";
         } else if (m_launchProgress == 60) {
-            m_launchStatusText = "Mock Launch: Preparing mod loader & arguments (simulated)...";
+            m_launchStatusText = "Preparing: Loading mod configuration (mock)...";
         } else if (m_launchProgress == 80) {
-            m_launchStatusText = "Mock Launch: Starting simulated game session...";
+            m_launchPhase = LaunchPhase::Launching;
+            m_launchStatusText = "Launching: Starting simulated Minecraft session...";
         } else if (m_launchProgress >= 100) {
             m_launchTimer.stop();
             m_launchProgress = 100;
@@ -63,9 +65,9 @@ AppState::AppState(QObject* parent) : QObject(parent) {
             if (auto* t = selectedTarget()) {
                 t->running = true;
                 t->lastPlayed = "Just now (Mock)";
-                m_launchStatusText = QString("Mock Running: %1 (No real Minecraft process launched)").arg(t->name);
+                m_launchStatusText = QString("Running: %1 (Mock Session)").arg(t->name);
                 addLog(LogSeverity::Info, "Minecraft",
-                       QString("[MOCK] Simulated game session started for '%1' (%2 %3) as '%4'. Real Prism launch backend not yet wired.")
+                       QString("[MOCK] Simulated game session started for '%1' (%2 %3) as '%4'. Real launch backend not yet wired.")
                            .arg(t->name, t->mcVersion, loaderName(t->loader),
                                 activeAccount() ? activeAccount()->username : "None"));
             }
@@ -73,6 +75,26 @@ AppState::AppState(QObject* parent) : QObject(parent) {
         }
         emit launchStateChanged();
     });
+
+    // Seed realistic recent server-only resource usage history (24 samples)
+    for (int i = 0; i < 24; ++i) {
+        const double wave = std::sin(i * 0.45) * 3.4 + std::cos(i * 0.9) * 1.6;
+        const int running = runningServerCount();
+        ServerResourceSample smp;
+        smp.runningServers = running;
+        smp.ramAllocatedMb = totalAllocatedRunningServerRamMb();
+        if (running > 0) {
+            smp.cpuPercent = qBound(4.0, totalRunningServerCpuPercent() + wave, 95.0);
+            smp.ramUsedMb = qBound(256, totalRunningServerRamUsedMb() + static_cast<int>(wave * 24), qMax(512, smp.ramAllocatedMb));
+        }
+        m_serverHistory.push_back(smp);
+    }
+
+    m_serverMetricsTimer.setInterval(1500);
+    connect(&m_serverMetricsTimer, &QTimer::timeout, this, [this]() {
+        recordServerResourceSample(true);
+    });
+    m_serverMetricsTimer.start();
 }
 
 void AppState::loadSettings() {
@@ -280,12 +302,35 @@ void AppState::setSelectedTarget(const QString& id) {
 
 QString AppState::addInstance(const LaunchTarget& inst) {
     LaunchTarget copy = inst;
-    if (copy.id.isEmpty()) copy.id = makeId("inst");
     copy.isInstance = true;
+    if (copy.origin == ProfileOrigin::StandardVersion) {
+        copy.origin = ProfileOrigin::CustomProfile;
+    }
+    return addProfile(copy);
+}
+
+QString AppState::addProfile(const LaunchTarget& profile) {
+    LaunchTarget copy = profile;
+    if (copy.id.isEmpty()) {
+        const QString pfx = (copy.origin == ProfileOrigin::Modpack)
+                                ? "pack"
+                                : (copy.origin == ProfileOrigin::StandardVersion ? "ver" : "inst");
+        copy.id = makeId(pfx);
+    }
+    if (copy.coverKey.isEmpty()) {
+        if (copy.loader == LoaderType::Fabric) copy.coverKey = "fabric_loom";
+        else if (copy.loader == LoaderType::Forge) copy.coverKey = "classic_forge";
+        else if (copy.loader == LoaderType::NeoForge) copy.coverKey = "create_gears";
+        else copy.coverKey = "vanilla_plains";
+    }
+    if (copy.sourceMetadata.isEmpty()) {
+        copy.sourceMetadata = profileOriginName(copy.origin);
+    }
     m_targets.prepend(copy);
     m_selectedTargetId = copy.id;
     addLog(LogSeverity::Info, "Launcher",
-           QString("[MOCK] Created instance '%1' (%2 %3).").arg(copy.name, copy.mcVersion, loaderName(copy.loader)));
+           QString("[MOCK] Created profile '%1' (%2 %3, %4).")
+               .arg(copy.name, copy.mcVersion, loaderName(copy.loader), profileOriginName(copy.origin)));
     saveSettings();
     emit targetsChanged();
     emit selectionChanged(copy.id);
@@ -303,24 +348,57 @@ void AppState::updateTarget(const LaunchTarget& updated) {
     }
 }
 
+void AppState::renameTarget(const QString& id, const QString& newName) {
+    const QString trimmed = newName.trimmed();
+    if (trimmed.isEmpty()) return;
+    if (auto* t = findTarget(id)) {
+        t->name = trimmed;
+        addLog(LogSeverity::Info, "Launcher", QString("[MOCK] Renamed profile to '%1'.").arg(trimmed));
+        emit targetsChanged();
+        if (id == m_selectedTargetId) emit selectionChanged(id);
+    }
+}
+
+void AppState::setTargetIcon(const QString& id, const QString& iconKey) {
+    if (auto* t = findTarget(id)) {
+        t->iconKey = iconKey;
+        emit targetsChanged();
+        if (id == m_selectedTargetId) emit selectionChanged(id);
+    }
+}
+
+void AppState::setTargetCover(const QString& id, const QString& coverKey, const QString& coverPath) {
+    if (auto* t = findTarget(id)) {
+        if (!coverKey.isEmpty()) t->coverKey = coverKey;
+        t->coverImagePath = coverPath;
+        addLog(LogSeverity::Info, "Launcher", QString("[MOCK] Updated cover for '%1'.").arg(t->name));
+        emit targetsChanged();
+        if (id == m_selectedTargetId) emit selectionChanged(id);
+    }
+}
+
 void AppState::duplicateInstance(const QString& id) {
     auto* orig = findTarget(id);
     if (!orig) return;
     LaunchTarget copy = *orig;
     copy.id = makeId("inst");
     copy.name = orig->name + " (Copy)";
+    copy.isInstance = true;
+    if (copy.origin == ProfileOrigin::StandardVersion) {
+        copy.origin = ProfileOrigin::CustomProfile;
+    }
     copy.running = false;
     copy.lastPlayed = "Never";
     m_targets.prepend(copy);
-    addLog(LogSeverity::Info, "Launcher", QString("[MOCK] Duplicated instance '%1' -> '%2'.").arg(orig->name, copy.name));
+    addLog(LogSeverity::Info, "Launcher", QString("[MOCK] Duplicated profile '%1' -> '%2'.").arg(orig->name, copy.name));
     emit targetsChanged();
 }
 
 void AppState::removeTarget(const QString& id) {
     for (int i = 0; i < m_targets.size(); ++i) {
         if (m_targets[i].id == id) {
-            if (m_targets[i].isInstance) {
-                addLog(LogSeverity::Info, "Launcher", QString("[MOCK] Removed instance '%1'.").arg(m_targets[i].name));
+            if (m_targets[i].isInstance || m_targets[i].origin != ProfileOrigin::StandardVersion) {
+                addLog(LogSeverity::Info, "Launcher", QString("[MOCK] Removed profile '%1'.").arg(m_targets[i].name));
                 m_targets.removeAt(i);
             } else {
                 // Ordinary version: uninstall rather than deleting from version catalog
@@ -352,6 +430,387 @@ void AppState::installTargetMock(const QString& id) {
            QString("[MOCK] Marked '%1' as installed in prototype data (no real files downloaded).").arg(t->name));
     emit targetsChanged();
     if (t->id == m_selectedTargetId) emit selectionChanged(t->id);
+}
+
+bool AppState::isProjectCompatibleWithProfile(const LaunchTarget* profile, const ContentProject& project) const {
+    if (!profile) return true;
+    if (project.type == ContentType::Modpack) return true; // Modpacks create their own independent profile
+    const bool verOk = project.supportedMcVersions.isEmpty() || project.supportedMcVersions.contains(profile->mcVersion);
+    if (project.type == ContentType::ResourcePack || project.type == ContentType::ShaderPack ||
+        project.type == ContentType::DataPack || project.type == ContentType::WorldMap ||
+        project.type == ContentType::TexturePack) {
+        return verOk;
+    }
+    const bool loaderOk = project.supportedLoaders.isEmpty() || project.supportedLoaders.contains(loaderName(profile->loader));
+    return verOk && loaderOk;
+}
+
+bool AppState::isProjectInstalledInProfile(const QString& profileId, const ContentProject& project, QString* installedVerOut) const {
+    const LaunchTarget* profile = nullptr;
+    for (const auto& t : m_targets) {
+        if (t.id == profileId) { profile = &t; break; }
+    }
+    if (!profile) return false;
+
+    if (project.type == ContentType::Mod) {
+        for (const auto& m : profile->mods) {
+            if (m.name.compare(project.name, Qt::CaseInsensitive) == 0 || m.id == project.canonicalId) {
+                if (installedVerOut) *installedVerOut = m.version;
+                return true;
+            }
+        }
+    } else if (project.type == ContentType::ShaderPack) {
+        for (const auto& p : profile->shaderPacks) {
+            if (p.name.contains(project.name.left(12), Qt::CaseInsensitive) || project.name.contains(p.name, Qt::CaseInsensitive)) {
+                if (installedVerOut) *installedVerOut = p.version;
+                return true;
+            }
+        }
+    } else if (project.type == ContentType::ResourcePack) {
+        for (const auto& p : profile->resourcePacks) {
+            if (p.name.compare(project.name, Qt::CaseInsensitive) == 0) {
+                if (installedVerOut) *installedVerOut = p.version;
+                return true;
+            }
+        }
+    } else if (project.type == ContentType::DataPack) {
+        for (const auto& p : profile->dataPacks) {
+            if (p.name.compare(project.name, Qt::CaseInsensitive) == 0) {
+                if (installedVerOut) *installedVerOut = p.version;
+                return true;
+            }
+        }
+    } else if (project.type == ContentType::TexturePack) {
+        for (const auto& p : profile->texturePacks) {
+            if (p.name.compare(project.name, Qt::CaseInsensitive) == 0) {
+                if (installedVerOut) *installedVerOut = p.version;
+                return true;
+            }
+        }
+    } else if (project.type == ContentType::WorldMap) {
+        for (const auto& w : profile->worlds) {
+            if (w.name.compare(project.name, Qt::CaseInsensitive) == 0) {
+                if (installedVerOut) *installedVerOut = w.mcVersion;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+QString AppState::installContentToProfile(const QString& profileId,
+                                          const ContentProject& project,
+                                          const QString& source,
+                                          const QString& version) {
+    const QString useSource = source.isEmpty() ? project.primarySource : source;
+    const QString useVer = version.isEmpty() ? project.latestVersion : version;
+
+    // Ready-made modpacks always create a new independent profile in Home / Play
+    if (project.type == ContentType::Modpack) {
+        LaunchTarget pack;
+        pack.name = project.name;
+        pack.isInstance = true;
+        pack.origin = ProfileOrigin::Modpack;
+        pack.mcVersion = project.supportedMcVersions.isEmpty() ? "1.21.4" : project.supportedMcVersions.first();
+        pack.category = VersionCategory::Modded;
+        const QString ldrStr = project.supportedLoaders.isEmpty() ? "Fabric" : project.supportedLoaders.first();
+        if (ldrStr == "Forge") { pack.loader = LoaderType::Forge; pack.loaderVersion = "47.3.12"; pack.iconKey = "forge"; pack.coverKey = "classic_forge"; }
+        else if (ldrStr == "NeoForge") { pack.loader = LoaderType::NeoForge; pack.loaderVersion = "21.1.124"; pack.iconKey = "neoforge"; pack.coverKey = "create_gears"; }
+        else { pack.loader = LoaderType::Fabric; pack.loaderVersion = "0.16.10"; pack.iconKey = "emerald"; pack.coverKey = "emerald_forest"; }
+        pack.installed = true;
+        pack.groupName = "Modpacks";
+        pack.sourceMetadata = QString("%1 Modpack • v%2").arg(useSource, useVer);
+        pack.description = project.summary;
+        pack.lastPlayed = "Never";
+        pack.sizeText = "480 MB (Mock)";
+        pack.installPath = "~/.local/share/hikoLauncher-dev/instances/" + pack.name.toLower().replace(' ', '-');
+        pack.mods.push_back({makeId("m"), "Sodium", "sodium-pack.jar", "0.6.9", "0.6.9", "jellysquid3",
+                             "Bundled optimization mod", useSource, true, ModSide::Client, CompatState::Compatible, {}, "", "1.4 MB", "#72D6A0"});
+        pack.mods.push_back({makeId("m"), "Lithium", "lithium-pack.jar", "0.14.8", "0.14.8", "jellysquid3",
+                             "Bundled performance mod", useSource, true, ModSide::Both, CompatState::Compatible, {}, "", "748 KB", "#72D6A0"});
+        const QString newId = addProfile(pack);
+        addTask({makeId("task"), QString("Install Modpack %1 (Mock)").arg(project.name), pack.name, "Install",
+                 TaskState::Completed, 100, "—", "14.2 MB", "14.2 MB", "Done", ""});
+        return newId;
+    }
+
+    auto* profile = findTarget(profileId);
+    if (!profile) return {};
+
+    if (project.type == ContentType::Mod) {
+        bool updatedExisting = false;
+        for (auto& m : profile->mods) {
+            if (m.name.compare(project.name, Qt::CaseInsensitive) == 0) {
+                m.version = useVer;
+                m.latestVersion = project.latestVersion;
+                m.compat = CompatState::Compatible;
+                updatedExisting = true;
+                break;
+            }
+        }
+        if (!updatedExisting) {
+            ModItem item;
+            item.id = makeId("m");
+            item.name = project.name;
+            item.fileName = project.name.toLower().replace(' ', '-') + "-" + useVer + ".jar";
+            item.version = useVer;
+            item.latestVersion = project.latestVersion;
+            item.author = project.author;
+            item.description = project.summary;
+            item.source = useSource;
+            item.enabled = true;
+            item.side = project.side;
+            item.compat = CompatState::Compatible;
+            item.dependencies = project.requiredDependencies;
+            item.sizeText = "1.2 MB";
+            item.iconColor = project.iconColor;
+            profile->mods.prepend(item);
+        }
+    } else if (project.type == ContentType::ShaderPack) {
+        bool found = false;
+        for (auto& p : profile->shaderPacks) {
+            if (p.name.contains(project.name.left(12), Qt::CaseInsensitive) || project.name.contains(p.name, Qt::CaseInsensitive)) {
+                p.version = useVer; p.latestVersion = project.latestVersion; p.compat = CompatState::Compatible; found = true; break;
+            }
+        }
+        if (!found) {
+            profile->shaderPacks.prepend({makeId("sp"), project.name, useVer, project.latestVersion, project.author,
+                                          "ShaderPack", useSource, true, CompatState::Compatible, "620 KB", "Iris / OptiFine"});
+        }
+    } else if (project.type == ContentType::ResourcePack) {
+        bool found = false;
+        for (auto& p : profile->resourcePacks) {
+            if (p.name.compare(project.name, Qt::CaseInsensitive) == 0) {
+                p.version = useVer; p.latestVersion = project.latestVersion; p.compat = CompatState::Compatible; found = true; break;
+            }
+        }
+        if (!found) {
+            profile->resourcePacks.prepend({makeId("rp"), project.name, useVer, project.latestVersion, project.author,
+                                            "ResourcePack", useSource, true, CompatState::Compatible, "2.4 MB",
+                                            QString("Compatible (%1)").arg(profile->mcVersion)});
+        }
+    } else if (project.type == ContentType::DataPack) {
+        profile->dataPacks.prepend({makeId("dp"), project.name, useVer, project.latestVersion, project.author,
+                                    "DataPack", useSource, true, CompatState::Compatible, "1.8 MB", profile->mcVersion});
+    } else if (project.type == ContentType::TexturePack) {
+        profile->texturePacks.prepend({makeId("tp"), project.name, useVer, project.latestVersion, project.author,
+                                       "TexturePack", useSource, true, CompatState::Compatible, "4.1 MB", "Classic Format"});
+    } else if (project.type == ContentType::WorldMap) {
+        profile->worlds.prepend({makeId("w"), project.name, project.name.toLower().replace(' ', '_'), profile->mcVersion,
+                                 "Just installed", "24.8 MB", "Survival", QString("Matches %1").arg(profile->mcVersion), "0"});
+    }
+
+    addTask({makeId("task"), QString("Install %1 (%2) [Mock]").arg(project.name, useVer), profile->name, "Download",
+             TaskState::Completed, 100, "—", "1.4 MB", "1.4 MB", "Done", ""});
+    addLog(LogSeverity::Info, "Launcher",
+           QString("[MOCK] Installed '%1' (%2 from %3) into '%4' (%5 %6 preserved).")
+               .arg(project.name, useVer, useSource, profile->name, profile->mcVersion, loaderName(profile->loader)));
+    emit targetsChanged();
+    return profile->id;
+}
+
+void AppState::toggleInstalledContent(const QString& profileId, ContentType type, const QString& itemId) {
+    auto* p = findTarget(profileId);
+    if (!p) return;
+    if (type == ContentType::Mod) {
+        for (auto& m : p->mods) if (m.id == itemId) { m.enabled = !m.enabled; break; }
+    } else {
+        auto* list = (type == ContentType::ShaderPack) ? &p->shaderPacks
+                   : (type == ContentType::ResourcePack) ? &p->resourcePacks
+                   : (type == ContentType::DataPack) ? &p->dataPacks
+                   : &p->texturePacks;
+        for (auto& it : *list) if (it.id == itemId) { it.enabled = !it.enabled; break; }
+    }
+    emit targetsChanged();
+}
+
+void AppState::removeInstalledContent(const QString& profileId, ContentType type, const QString& itemId) {
+    auto* p = findTarget(profileId);
+    if (!p) return;
+    if (type == ContentType::Mod) {
+        for (int i = 0; i < p->mods.size(); ++i) if (p->mods[i].id == itemId) { p->mods.removeAt(i); break; }
+    } else if (type == ContentType::WorldMap) {
+        for (int i = 0; i < p->worlds.size(); ++i) if (p->worlds[i].id == itemId) { p->worlds.removeAt(i); break; }
+    } else {
+        auto* list = (type == ContentType::ShaderPack) ? &p->shaderPacks
+                   : (type == ContentType::ResourcePack) ? &p->resourcePacks
+                   : (type == ContentType::DataPack) ? &p->dataPacks
+                   : &p->texturePacks;
+        for (int i = 0; i < list->size(); ++i) if ((*list)[i].id == itemId) { list->removeAt(i); break; }
+    }
+    emit targetsChanged();
+}
+
+bool AppState::updateInstalledContentMock(const QString& profileId, ContentType type, const QString& itemId) {
+    auto* p = findTarget(profileId);
+    if (!p) return false;
+    if (type == ContentType::Mod) {
+        for (auto& m : p->mods) {
+            if (m.id == itemId && (m.compat == CompatState::UpdateAvailable || m.version != m.latestVersion)) {
+                const QString oldV = m.version;
+                m.version = m.latestVersion;
+                m.compat = CompatState::Compatible;
+                addLog(LogSeverity::Info, "Launcher",
+                       QString("[MOCK] Updated mod '%1' (%2 -> %3) for '%4' (strictly preserved %5 %6).")
+                           .arg(m.name, oldV, m.version, p->name, p->mcVersion, loaderName(p->loader)));
+                addTask({makeId("task"), QString("Update %1 -> %2 (Mock)").arg(m.name, m.version), p->name, "Install",
+                         TaskState::Completed, 100, "—", m.sizeText, m.sizeText, "Done", ""});
+                emit targetsChanged();
+                return true;
+            }
+        }
+    } else {
+        auto* list = (type == ContentType::ShaderPack) ? &p->shaderPacks
+                   : (type == ContentType::ResourcePack) ? &p->resourcePacks
+                   : (type == ContentType::DataPack) ? &p->dataPacks
+                   : &p->texturePacks;
+        for (auto& it : *list) {
+            if (it.id == itemId && (it.compat == CompatState::UpdateAvailable || (!it.latestVersion.isEmpty() && it.version != it.latestVersion))) {
+                const QString oldV = it.version;
+                it.version = it.latestVersion;
+                it.compat = CompatState::Compatible;
+                addLog(LogSeverity::Info, "Launcher",
+                       QString("[MOCK] Updated '%1' (%2 -> %3) for '%4' (%5 %6 preserved).")
+                           .arg(it.name, oldV, it.version, p->name, p->mcVersion, loaderName(p->loader)));
+                emit targetsChanged();
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+int AppState::updateAllCompatibleContentMock(const QString& profileId, ContentType type) {
+    auto* p = findTarget(profileId);
+    if (!p) return 0;
+    int count = 0;
+    if (type == ContentType::Mod) {
+        for (auto& m : p->mods) {
+            if (m.compat == CompatState::UpdateAvailable) {
+                m.version = m.latestVersion;
+                m.compat = CompatState::Compatible;
+                ++count;
+            }
+        }
+    } else {
+        auto* list = (type == ContentType::ShaderPack) ? &p->shaderPacks
+                   : (type == ContentType::ResourcePack) ? &p->resourcePacks
+                   : (type == ContentType::DataPack) ? &p->dataPacks
+                   : &p->texturePacks;
+        for (auto& it : *list) {
+            if (it.compat == CompatState::UpdateAvailable && !it.latestVersion.isEmpty()) {
+                it.version = it.latestVersion;
+                it.compat = CompatState::Compatible;
+                ++count;
+            }
+        }
+    }
+    if (count > 0) {
+        addLog(LogSeverity::Info, "Launcher",
+               QString("[MOCK] Bulk-updated %1 compatible item(s) in '%2' (Minecraft %3 %4 preserved).")
+                   .arg(count).arg(p->name, p->mcVersion, loaderName(p->loader)));
+        emit targetsChanged();
+    }
+    return count;
+}
+
+void AppState::changeInstalledContentVersionMock(const QString& profileId, ContentType type, const QString& itemId, const QString& newVersion) {
+    auto* p = findTarget(profileId);
+    if (!p || newVersion.trimmed().isEmpty()) return;
+    if (type == ContentType::Mod) {
+        for (auto& m : p->mods) {
+            if (m.id == itemId) {
+                m.version = newVersion;
+                m.compat = (m.version == m.latestVersion) ? CompatState::Compatible : CompatState::UpdateAvailable;
+                addLog(LogSeverity::Info, "Launcher",
+                       QString("[MOCK] Switched '%1' to version %2 in '%3' (%4 %5 preserved).")
+                           .arg(m.name, newVersion, p->name, p->mcVersion, loaderName(p->loader)));
+                emit targetsChanged();
+                return;
+            }
+        }
+    } else {
+        auto* list = (type == ContentType::ShaderPack) ? &p->shaderPacks
+                   : (type == ContentType::ResourcePack) ? &p->resourcePacks
+                   : (type == ContentType::DataPack) ? &p->dataPacks
+                   : &p->texturePacks;
+        for (auto& it : *list) {
+            if (it.id == itemId) {
+                it.version = newVersion;
+                it.compat = (it.version == it.latestVersion) ? CompatState::Compatible : CompatState::UpdateAvailable;
+                emit targetsChanged();
+                return;
+            }
+        }
+    }
+}
+
+int AppState::applyPresetToProfileMock(const QString& presetId, const QString& profileId) {
+    auto* p = findTarget(profileId);
+    if (!p) return 0;
+    const TemplateItem* tpl = nullptr;
+    for (const auto& t : m_templates) {
+        if (t.id == presetId) { tpl = &t; break; }
+    }
+    if (!tpl) return 0;
+
+    int added = 0;
+    for (const auto& mName : tpl->includedMods) {
+        bool exists = false;
+        for (const auto& existing : p->mods) {
+            if (mName.startsWith(existing.name, Qt::CaseInsensitive)) { exists = true; break; }
+        }
+        if (!exists) {
+            p->mods.prepend({makeId("m-pre"), mName, mName.toLower().replace(' ', '-') + ".jar",
+                             "Preset", "Preset", "Preset", "Added from preset '" + tpl->name + "'",
+                             "Preset", true, ModSide::Both, CompatState::Compatible, {}, "", "1.1 MB", "#72D6A0"});
+            ++added;
+        }
+    }
+    for (const auto& rp : tpl->resourcePacks) {
+        bool exists = false;
+        for (const auto& existing : p->resourcePacks) if (rp.startsWith(existing.name, Qt::CaseInsensitive)) exists = true;
+        if (!exists) {
+            p->resourcePacks.prepend({makeId("rp-pre"), rp, "Preset", "Preset", "Preset", "ResourcePack", "Preset", true, CompatState::Compatible, "1.5 MB", p->mcVersion});
+            ++added;
+        }
+    }
+    for (const auto& sp : tpl->shaderPacks) {
+        bool exists = false;
+        for (const auto& existing : p->shaderPacks) if (sp.startsWith(existing.name, Qt::CaseInsensitive)) exists = true;
+        if (!exists) {
+            p->shaderPacks.prepend({makeId("sp-pre"), sp, "Preset", "Preset", "Preset", "ShaderPack", "Preset", true, CompatState::Compatible, "600 KB", "Iris"});
+            ++added;
+        }
+    }
+    addLog(LogSeverity::Info, "Launcher",
+           QString("[MOCK] Applied preset '%1' to '%2' (+%3 items, MC %4 %5 preserved).")
+               .arg(tpl->name, p->name).arg(added).arg(p->mcVersion, loaderName(p->loader)));
+    emit targetsChanged();
+    return added;
+}
+
+QString AppState::createPresetFromProfile(const QString& profileId, const QString& presetName, const QStringList& selectedModIds) {
+    const auto* p = findTarget(profileId);
+    if (!p) return {};
+    TemplateItem tpl;
+    tpl.id = makeId("tpl");
+    tpl.name = presetName.trimmed().isEmpty() ? (p->name + " Preset") : presetName.trimmed();
+    tpl.description = QString("Captured from profile '%1' (%2 %3).").arg(p->name, p->mcVersion, loaderName(p->loader));
+    tpl.iconKey = p->iconKey;
+    tpl.targetMcVersion = p->mcVersion;
+    tpl.loader = p->loader;
+    for (const auto& m : p->mods) {
+        if (selectedModIds.isEmpty() || selectedModIds.contains(m.id)) {
+            tpl.includedMods << QString("%1 %2").arg(m.name, m.version);
+        }
+    }
+    for (const auto& rp : p->resourcePacks) tpl.resourcePacks << QString("%1 %2").arg(rp.name, rp.version);
+    for (const auto& sp : p->shaderPacks) tpl.shaderPacks << QString("%1 %2").arg(sp.name, sp.version);
+    for (const auto& dp : p->dataPacks) tpl.dataPacks << QString("%1 %2").arg(dp.name, dp.version);
+    tpl.compatibilitySummary = QString("Compatible with %1 %2").arg(loaderName(p->loader), p->mcVersion);
+    addTemplate(tpl);
+    return tpl.id;
 }
 
 void AppState::startMockLaunch() {
@@ -478,6 +937,54 @@ int AppState::totalAllocatedRunningServerRamMb() const {
     return total;
 }
 
+int AppState::totalRunningServerRamUsedMb() const {
+    int total = 0;
+    for (const auto& s : m_servers) {
+        if (s.status == ServerStatus::Running || s.status == ServerStatus::Starting) total += s.ramUsedMb;
+    }
+    return total;
+}
+
+double AppState::totalRunningServerCpuPercent() const {
+    double total = 0.0;
+    for (const auto& s : m_servers) {
+        if (s.status == ServerStatus::Running || s.status == ServerStatus::Starting) total += s.cpuPercent;
+    }
+    return qBound(0.0, total, 100.0);
+}
+
+void AppState::recordServerResourceSample(bool jitter) {
+    static int tick = 0;
+    ++tick;
+
+    const int running = runningServerCount();
+    ServerResourceSample smp;
+    smp.runningServers = running;
+    smp.ramAllocatedMb = totalAllocatedRunningServerRamMb();
+
+    if (running > 0) {
+        if (jitter) {
+            for (auto& s : m_servers) {
+                if (s.status == ServerStatus::Running) {
+                    const double delta = std::sin(tick * 0.7 + s.port) * 2.2;
+                    s.cpuPercent = qBound(4.0, 15.5 + delta + (s.onlinePlayers * 2.1), 85.0);
+                    const int baseRam = qMin(s.ramAllocatedMb - 256, 1750 + s.onlinePlayers * 180);
+                    s.ramUsedMb = qBound(512, baseRam + static_cast<int>(std::cos(tick * 0.5 + s.port) * 65), s.ramAllocatedMb);
+                }
+            }
+        }
+        smp.cpuPercent = totalRunningServerCpuPercent();
+        smp.ramUsedMb = totalRunningServerRamUsedMb();
+    } else {
+        smp.cpuPercent = 0.0;
+        smp.ramUsedMb = 0;
+    }
+
+    m_serverHistory.push_back(smp);
+    while (m_serverHistory.size() > 36) m_serverHistory.removeFirst();
+    emit serverMetricsUpdated();
+}
+
 bool AppState::canStartAnotherServer(const SystemProbeInfo& sys,
                                      int runningCount,
                                      ResourcePolicy policy,
@@ -569,6 +1076,7 @@ bool AppState::startServerMock(const QString& id, QString* refusalReason) {
     s->consoleLines << QString("[%1] [Server thread/INFO]: [MOCK] Server '%2' started on %3:%4 (%5).")
                            .arg(nowTimeStr(), s->name, s->address).arg(s->port).arg(networkModeName(s->networkMode));
     addLog(LogSeverity::Info, "Server", QString("[MOCK] Started local server '%1' (no real Java server process started).").arg(s->name));
+    recordServerResourceSample(false);
     emit serversChanged();
     return true;
 }
@@ -582,6 +1090,7 @@ void AppState::stopServerMock(const QString& id) {
     s->ramUsedMb = 0;
     s->consoleLines << QString("[%1] [Server thread/INFO]: [MOCK] Server '%2' stopped gracefully.").arg(nowTimeStr(), s->name);
     addLog(LogSeverity::Info, "Server", QString("[MOCK] Stopped local server '%1'.").arg(s->name));
+    recordServerResourceSample(false);
     emit serversChanged();
 }
 
@@ -601,6 +1110,7 @@ void AppState::stopAllServersMock() {
         }
     }
     addLog(LogSeverity::Info, "Server", "[MOCK] All running local servers stopped.");
+    recordServerResourceSample(false);
     emit serversChanged();
 }
 

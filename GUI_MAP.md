@@ -1,39 +1,32 @@
 # hikoLauncher — GUI Map (`GUI_MAP.md`)
 
-Exact location of every planned feature in the hikoLauncher graphical interface.
+Exact location of every planned feature in the redesigned **Milestone 1.1 (4-Tab)** graphical interface.
 
-| Spec Section | Planned Feature | Exact Location in GUI |
+| Area | Planned Feature | Exact Location in GUI |
 |---|---|---|
-| §7 | Visual Identity (White / Green / Pink, Dark/Light/System) | Top Bar (`Light Theme` / `Dark Theme` toggle) + **Settings → Appearance** (`ThemeManager`) |
-| §8–9 | Main Navigation (9 Major Areas) | Left Navigation Rail: **Home / Play**, **Minecraft Versions**, **Instances**, **Content Browser**, **Templates**, **Local Servers**, **Downloads & Tasks**, **Backups**, **Settings** |
-| §10 | Main Launch Interface (Account, Target, Play/Install, Progress, Cancel, Running, Logs, Launch Error) | **Home / Play** — Selected Target Hero Card + Launch Status Strip + Bottom Launch Control Dock |
-| §11 | Visual Minecraft Version & Instance Selector (TLauncher-inspired) | **Home / Play → Bottom Launch Dock Selector Button** or **Switch Version / Instance** (`VersionSelectorPopup`) |
-| §12 | Minecraft Version Management (Install, Select, Launch, Edit Ordinary Version, Repair, Delete, Folder, Info, Logs, Java/Mem/Args) | **Minecraft Versions** page — Toolbar, `More Actions ▾`, and Row Context Menu (`VersionsPage` → `InstanceVersionEditorDialog`) |
-| §13 | Instance Management (Grid/List, Search/Filter/Sort/Group, Create, Import, Context Menu actions) | **Instances** page — Toolbar, Grid/List toggle, Instance Cards + `More ▾` / Right-Click Context Menu |
-| §14 | Create Instance Dialog (Name, Icon, Version + filters, Loader + version, Template, Import, Java, Memory) | **Instances → `+ Create Instance`**, **Home / Play → `+ New Instance`**, or **Templates → `New Instance From Template`** (`CreateInstanceDialog`) |
-| §15 | Unified Instance & Ordinary Version Editor (12 Sections) | **Edit** button on **Home / Play**, **Instances**, or **Minecraft Versions** (`InstanceVersionEditorDialog`: Overview, Mods, Worlds, Resource Packs, Shader Packs, Data Packs, Texture Packs, Multiplayer Servers, Java & Memory, Launch Settings, Backups, Logs) |
-| §16 | Optional World Management (Import, Export, Backup, Restore, Duplicate, Rename, Delete, Folder, Create Local Server Safe Copy) | **Instance / Version Editor → Worlds** tab (also directly reachable from **Home / Play → Worlds** button) |
-| §17 | Installed Mod Management (Search, Filter, Sort, Local JAR, Toggle, Update, Update All, Remove, Deps, Compat states, Multi-select bulk) | **Instance / Version Editor → Mods** tab (also directly reachable from **Home / Play → Mods** button) |
-| §18 | Unified Content Browser (8 Content Types, Sources, MC/Loader/Compat filters, Sort, Refresh, Pagination, Freshness) | **Content Browser** page (`ContentBrowserPage`) |
-| §19 | Content Project Details (Description, Gallery, Releases, Dependencies, Multi-Source Selector, Actions) | **Content Browser → `Details`** (`ContentDetailDialog`) |
-| §20 | Resource Providers Configuration (10 Providers, Enable/Disable, Priority, API Key, Test Connection, Reset) | **Settings → Content Sources** (`SettingsPage`) |
-| §21 | Canonical Project Identity (Multi-source badge, Source selector, Possible Duplicate Confirmation Banner) | **Content Browser** cards (`Modrinth (+2)`, `Possible Duplicate`) + **Content Details** (`ContentDetailDialog`) |
-| §22 | Dependency Resolution & Compatibility Preview Dialog | **Content Browser → `Install`** or **Content Details → `Install`** (`DependencyDialog`) |
-| §23 | Bulk Content Installation Dialog | **Content Browser → `Bulk Install...`** or **Content Details → `Install to Multiple Targets...`** (`BulkInstallDialog`) |
-| §24 | Templates (Create, From Instance, Edit, Rename, Duplicate, Import, Export, Delete, Apply Preview, Create Instance) | **Templates** page (`TemplatesPage` + `TemplateEditorDialog` + `ApplyTemplatePreviewDialog`) |
-| §25 | Account Management (Local offline + Microsoft mock, Add, Rename, Remove, Default, Switch, Refresh, Per-Instance Override) | Bottom-left Sidebar Account Card, **Home / Play → `Manage`**, **Settings → Accounts** (`AccountManagerDialog`) + **Editor → Launch Settings** (Per-instance override) |
-| §26 | Java Management (Detected system JVMs + Managed runtimes, Scan, Add Manual, Auto-Install, Test, Default, Remove, Open Dir) | **Settings → Java & Performance** + **Editor → Java & Memory** |
-| §27 | Memory & Performance Settings (Min/Max RAM, Auto RAM, JVM args, System memory warning, GameMode, MangoHud) | **Settings → Java & Performance** + **Editor → Java & Memory** |
-| §28 | Local Server Manager (Running/Stopped cards, CPU/RAM/Players/Port/Mode, Start/Stop/Restart/Console/Manage/Copy IP/More) | **Local Servers** page (`LocalServersPage`) + Quick Snapshot on **Home / Play** |
-| §29 | Server Creation Wizard (5 Sources, Config, Explicit Unchecked EULA Acceptance, Preparation Summary) | **Local Servers → `+ Create Local Server` / `From Instance` / `From World` / `Import Server`** or **Instance/World → Create Local Server** (`CreateServerWizard`) |
-| §30 | Automatic Server Mod Analysis (Include/Exclude/Unknown/Deps/Conflict, Reasons, Manual Overrides, Re-Analyze) | **Local Servers → `Server Mod Analysis`**, **Server Creation Wizard Step 1**, or **Server Manager → Overview / Mods** (`ServerModAnalysisDialog`) |
-| §31 | Dedicated Server Management Interface (10 Tabs: Overview, Console, Players, Mods/Plugins, World, Properties, Java/RAM, Network, Backups, Logs) | **Local Servers → `Manage` / `Console`** or **Tray → Running Servers** (`ServerManagerDialog`) |
-| §32 | Server Networking (Localhost, LAN, Optional ZeroTier, Join/Leave, Copy Address, Diagnostics) | **Server Manager → Network** tab + **Settings → Network** |
-| §33 | Multiple Servers & Resource Protection (Policy, Resource Meter, Refusal Dialog) | **Local Servers** top Resource Protection Strip + **Settings → Local Servers** + `ResourceRefusalDialog` |
-| §34 | Background Mode & System Tray (Close Dialog with Server Notice, Tray Menu) | Window Close (`CloseBehaviorDialog`), Desktop System Tray (`TrayManager`), **Settings → General** |
-| §35 | Downloads & Task Management (Active, Pending, Paused, Completed, Failed, Speed/ETA/Size, Controls, Error Details) | **Downloads & Tasks** page (`DownloadsTasksPage`) + Top Bar `Tasks` pill |
-| §36 | Backup & Recovery (Create, Restore Preview + Confirmation, Delete, Export, Details, Open Folder, Retention Policy) | **Backups** page (`BackupsPage`), **Editor → Backups**, **Server Manager → Backups**, **Settings → Backups** |
-| §37 | Update System (Startup & Manual Update Flow, Release Notes, Progress, Failure/Retry/Postpone) | Top Bar **`Update`** button, **Settings → Updates → `Preview Update Dialog`**, or CLI `--preview-startup-update` (`UpdateDialog`) |
-| §38 | Logs & Deterministic Diagnostics (Launcher, Minecraft, Server, Download Failures, Diagnostic Report) | Sidebar **`Logs & Diagnostics`**, **Home / Play → `Logs`**, **Editor → Logs**, **Server Manager → Logs**, **Settings → Advanced** (`DiagnosticsDialog` & `LogViewerWidget`) |
-| §39 | Global Settings (All 14 Categories) | **Settings** page (`SettingsPage`: General, Appearance, Minecraft, Java & Performance, Accounts, Content Sources, Downloads, Local Servers, Network, Backups, Updates, Storage, Advanced, About) |
-| §40 | Offline-First Indicator & Freshness States | Top Bar **`● Online (Mock)` / `○ Offline Mode`** toggle + Freshness badges (`Online`, `Cached`, `Stale Cache`) on **Content Browser** |
+| Global Layout | 4 Permanent Navigation Tabs | Left Sidebar: **Home / Play**, **Browse**, **Local Servers**, **Settings** |
+| Global Layout | Persistent Bottom Launch Panel | Bottom bar across all 4 pages: **Active Account** (clicks directly to **Settings → Accounts**), **Selected Profile + Status/Progress/Cancel**, **Downloads** pill, and **Play / Install / Running** button |
+| Visual Identity | White / Mint Green / Sakura Pink, Dark (default), Light, System | **Settings → Appearance** (`ThemeManager`) |
+| Unified Profiles | Versions, Custom Profiles, and Modpacks in one library | **Home / Play** left pane — Search, filters (**All / Versions / Custom / Modpacks**), `+ New`, right-click context menu |
+| Profile Preview | Large cover image, metadata, Edit button | **Home / Play** right pane — responsive cover preview (`IconFactory::profileCoverPixmap`), profile specs, **Edit** button, `⋯` menu |
+| Profile Creation | Standard version, Custom, Duplicate, Import, From Preset + Cover | **Home / Play → `+ New`** or **Browse → `+ New Profile`** (`CreateInstanceDialog`) |
+| Profile Editor | Unified editor (General/Name/Icon/Cover/MC/Loader, Mods, Resource/Shader/Data/Texture Packs, Worlds, MP Servers, Java & Memory, Launch Args, Backups, Logs) | **Home / Play → `Edit`** or context menu → `Edit...` (`InstanceVersionEditorDialog`) |
+| Optional Worlds | Import, Export, Backup, Restore, Duplicate, Rename, Delete, Create Local Server (never required before Play) | **Profile Editor → Worlds** tab |
+| Browse Top Bar | Destination profile selector + `+ New Profile` + Preset selector/Apply/Manage | **Browse** top control panel (`ContentBrowserPage`) |
+| Browse Categories | Mods, Shaders, Resource Packs, Modpacks + `More ▾` (Data Packs, Worlds & Maps, Texture Packs, Server Plugins) | **Browse** top category tabs |
+| Browse Search & Filters | Search, Source, Sort, `Compatible` toggle, `Filters ▾` popup (MC version, Loader, Category) | **Browse** filter bar directly below categories |
+| Content Details | Full description, screenshots, releases, dependencies, canonical multi-source selector, Install | Click project title or **Details** in **Browse** (`ContentDetailDialog`) |
+| Modpack Install | Ready-made modpacks automatically create a new independent Home profile | **Browse → Modpacks → `Install Pack`** (`DependencyDialog` → `AppState::installContentToProfile`) |
+| Installed Content | Simultaneous right-hand panel with independent categories (`Mods / Shaders / Resources / More`), individual & bulk compatible updates preserving MC version & loader, version switcher, enable/disable, details, deps, remove | **Browse** right-hand **Installed Content** panel (`ContentBrowserPage` + `SelectContentVersionDialog`) |
+| Presets | Create, create from profile/selection, edit, rename, duplicate, import, export, apply with compatibility preview, delete | **Browse** top panel (`Preset:` selector + `Apply` + `Presets ▾` menu + `TemplateEditorDialog` / `ApplyTemplatePreviewDialog`) |
+| Local Servers Top | `+ Create Server`, `Import Server`, `Resource Limits`, `Stop All` + live **Minecraft Servers Usage** graph (green CPU, pink RAM, running count) | **Local Servers** top area (`LocalServersPage` + `ServerResourceGraphWidget`) |
+| Local Servers List | Compact server rows (Name, MC version, Loader, Status, Players, Address:Port, RAM, CPU) + `Start/Stop`, `Restart`, `Edit`, `⋯` context menu (Console, Logs, Copy Address, Open Folder, Backup, Restore, Duplicate, Delete) | **Local Servers** main list (`LocalServersPage`) |
+| Server Creation & Mod Import | Vanilla, Forge/Fabric/NeoForge, Profile/Modpack, World, Local JARs, Import Directory + `ServerModImportDialog` + `ServerModAnalysisDialog` + explicit unchecked EULA | **Local Servers → `+ Create Server`** / **`Import Server`** or **Profile Context Menu → `Create Local Server...`** (`CreateServerWizard`) |
+| Server Editor | General, Console, Players (Whitelist & Ops), Mods/Plugins (Import from Profile / Preset / Local JARs / Mod Analysis), World, Server Properties, Java & RAM, Network (Localhost/LAN/ZeroTier), Backups, Logs | **Local Servers → `Edit`** (`ServerManagerDialog`) |
+| Settings (15 Categories) | Two-pane settings: General, Appearance, Language, **Accounts** (inline), Minecraft, Java & Performance, Content Sources, Downloads, Local Servers, Network & ZeroTier, Storage, Backups, Updates, Advanced & Diagnostics, About | **Settings** page (`SettingsPage`) |
+| Accounts | Local offline + Microsoft mock accounts, Add, Activate, Default, Rename, Refresh, Remove | Click **Active Account** in bottom launch panel → navigates directly to **Settings → Accounts** |
+| Downloads & Tasks | Compact indicator button + expandable manager dialog (Progress, Speed, ETA, Pause/Resume, Cancel, Retry, Error details) | Bottom Launch Panel → **`Downloads`** button or **Settings → Downloads → `Open Downloads Manager...`** (`DownloadsManagerDialog`) |
+| Backups | Global policy + full Backup Manager dialog + contextual controls in Profile Editor, Server Editor, and context menus | **Settings → Backups → `Open Backup Manager...`** (`BackupManagerDialog`), Profile/Server editors, and context menus |
+| Updates | Startup update dialog (`--preview-startup-update`) + manual check & settings | **Settings → Updates → `Preview Update Dialog...`** (`UpdateDialog`) |
+| Logs & Diagnostics | Launcher, Minecraft, Server, Downloader logs with deterministic hints | **Settings → Advanced & Diagnostics**, Profile Editor → Logs, Server Editor → Logs (`DiagnosticsDialog` & `LogViewerWidget`) |
+| Background & Tray | Close-window prompt with running-server notice + `QSystemTrayIcon` menu | Window close (`CloseBehaviorDialog`), System Tray (`TrayManager`), **Settings → General** |

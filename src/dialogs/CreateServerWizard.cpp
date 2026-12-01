@@ -1,4 +1,5 @@
 #include "CreateServerWizard.h"
+#include "SecondaryManagerDialogs.h"
 #include "ServerModAnalysisDialog.h"
 #include "../widgets/Badge.h"
 
@@ -43,8 +44,8 @@ CreateServerWizard::CreateServerWizard(AppState* state,
     m_sourceCombo = new QComboBox(p1);
     m_sourceCombo->addItems({
         "New Vanilla Server",
-        "New Modded Server",
-        "From Existing Minecraft Instance (with Server Mod Analysis)",
+        "New Modded Server (Forge / Fabric / NeoForge)",
+        "From Existing Profile or Modpack (with Mod Analysis)",
         "From Existing Minecraft World (Safe Copy)",
         "Import Existing Server Directory"
     });
@@ -54,8 +55,11 @@ CreateServerWizard::CreateServerWizard(AppState* state,
 
     m_sourceInstanceCombo = new QComboBox(p1);
     for (const auto& t : m_state->targets()) {
-        if (t.isInstance) {
-            m_sourceInstanceCombo->addItem(QString("%1 (%2 %3)").arg(t.name, t.mcVersion, loaderName(t.loader)), t.name);
+        if (t.installed) {
+            m_sourceInstanceCombo->addItem(QString("%1  [%2 • %3 • %4 mods]")
+                                               .arg(t.name, t.mcVersion, loaderName(t.loader))
+                                               .arg(t.mods.size()),
+                                           t.id);
         }
     }
     if (!presetInstanceOrWorld.isEmpty()) {
@@ -91,29 +95,46 @@ CreateServerWizard::CreateServerWizard(AppState* state,
     m_loaderVerEdit = new QLineEdit("0.16.10", p1);
 
     auto* analysisRow = new QHBoxLayout();
-    auto* analysisBtn = new QPushButton("Open Automatic Server Mod Analysis...", p1);
+    auto* importModsBtn = new QPushButton("Import Mods (Profile / Preset / Local JARs)...", p1);
+    importModsBtn->setObjectName("PrimaryBtn");
+    auto* analysisBtn = new QPushButton("Server Mod Analysis...", p1);
     analysisBtn->setObjectName("PinkBtn");
-    m_modAnalysisStatus = new QLabel("4 server-compatible mods selected (client mods excluded)", p1);
-    m_modAnalysisStatus->setObjectName("MutedText");
+    analysisRow->addWidget(importModsBtn);
     analysisRow->addWidget(analysisBtn);
-    analysisRow->addWidget(m_modAnalysisStatus, 1);
+    analysisRow->addStretch();
 
-    connect(analysisBtn, &QPushButton::clicked, this, [this]() {
-        ServerModAnalysisDialog dlg(m_sourceInstanceCombo->currentData().toString(), this);
+    m_modAnalysisStatus = new QLabel("Select mods from an existing profile, preset, or local JAR files — client profiles are never modified.", p1);
+    m_modAnalysisStatus->setObjectName("MutedText");
+    m_modAnalysisStatus->setWordWrap(true);
+
+    connect(importModsBtn, &QPushButton::clicked, this, [this]() {
+        const QString profId = m_sourceInstanceCombo->currentData().toString();
+        ServerModImportDialog dlg(m_state, ServerModImportDialog::FromProfile, profId, this);
         if (dlg.exec() == QDialog::Accepted) {
-            m_modAnalysisStatus->setText(QString("%1 server mod(s) confirmed (client instance untouched)").arg(dlg.includedModCount()));
+            m_stagedMods = dlg.selectedMods();
+            m_modAnalysisStatus->setText(
+                QString("%1 mod(s) staged for isolated server folder (original client profiles untouched).")
+                    .arg(m_stagedMods.size()));
+        }
+    });
+    connect(analysisBtn, &QPushButton::clicked, this, [this]() {
+        const auto* prof = m_state->findTarget(m_sourceInstanceCombo->currentData().toString());
+        ServerModAnalysisDialog dlg(prof ? prof->name : "Selected Profile", this);
+        if (dlg.exec() == QDialog::Accepted) {
+            m_modAnalysisStatus->setText(QString("%1 server mod(s) confirmed via analysis (client profile untouched).").arg(dlg.includedModCount()));
         }
     });
 
     f1->addRow("Creation Source:", m_sourceCombo);
     f1->addRow("Server Name:", m_nameEdit);
-    f1->addRow("Source Instance:", m_sourceInstanceCombo);
+    f1->addRow("Source Profile:", m_sourceInstanceCombo);
     f1->addRow("Source World (Copied Safely):", m_sourceWorldCombo);
     f1->addRow("Import Directory:", impRow);
     f1->addRow("Minecraft Version:", m_mcVersionCombo);
     f1->addRow("Server Loader:", m_loaderCombo);
     f1->addRow("Loader Version:", m_loaderVerEdit);
-    f1->addRow("Mod Compatibility:", analysisRow);
+    f1->addRow("Server Mods:", analysisRow);
+    f1->addRow("", m_modAnalysisStatus);
     m_stack->addWidget(p1);
 
     // ---- Step 2: Hardware, Network & Properties ----
@@ -250,7 +271,8 @@ CreateServerWizard::CreateServerWizard(AppState* state,
             srv.address = (srv.networkMode == NetworkMode::Localhost)
                               ? "127.0.0.1"
                               : (srv.networkMode == NetworkMode::LAN ? m_state->systemInfo().localLanIp : "10.147.20.14");
-            srv.associatedInstanceName = m_sourceInstanceCombo->currentData().toString();
+            const auto* srcProf = m_state->findTarget(m_sourceInstanceCombo->currentData().toString());
+            srv.associatedInstanceName = srcProf ? srcProf->name : "Custom";
             srv.worldName = m_sourceWorldCombo->currentText();
             srv.serverPath = "~/.local/share/hikoLauncher-dev/servers/" + srv.name.toLower().replace(' ', '-');
             srv.javaPath = m_javaCombo->currentData().toString();
@@ -258,6 +280,7 @@ CreateServerWizard::CreateServerWizard(AppState* state,
             srv.difficulty = m_difficultyCombo->currentText();
             srv.onlineMode = m_onlineModeChk->isChecked();
             srv.whitelistEnabled = m_whitelistChk->isChecked();
+            srv.serverMods = m_stagedMods;
             m_createdId = m_state->addServer(srv);
             accept();
         }
