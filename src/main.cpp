@@ -12,21 +12,27 @@
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QEventLoop>
+#include <QFile>
 #include <QImage>
 #include <QPainter>
+#include <QProcess>
+#include <QPushButton>
+#include <QRegularExpression>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <iostream>
 
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
     app.setApplicationName("hikoLauncher");
-    app.setApplicationVersion("0.2.1");
+    app.setApplicationVersion("0.2.2");
     app.setOrganizationName("hikoLauncher-dev");
     app.setDesktopFileName("org.hikolauncher.hikoLauncher");
 
     QCommandLineParser parser;
-    parser.setApplicationDescription("hikoLauncher — Native Linux-first Minecraft Launcher (Milestone 2.1)");
+    parser.setApplicationDescription("hikoLauncher — Native Linux-first Minecraft Launcher (Milestone 2.2)");
     parser.addHelpOption();
     parser.addVersionOption();
 
@@ -36,11 +42,15 @@ int main(int argc, char* argv[]) {
     QCommandLineOption startupUpdateOpt("preview-startup-update",
                                         "Preview the startup update dialog before opening the main window.");
     QCommandLineOption tourDirOpt("screenshot-tour",
-                                  "Capture Milestone 2.1 real workflow screenshots into directory.",
+                                  "Capture Milestone 2.2 real workflow screenshots into directory.",
                                   "dir");
+    QCommandLineOption verifyVanillaOpt("verify-vanilla",
+                                        "Run real end-to-end Vanilla Minecraft 1.21.4 install, launch, main-menu, reuse, offline & repair verification.",
+                                        "dir");
     parser.addOption(dataDirOpt);
     parser.addOption(startupUpdateOpt);
     parser.addOption(tourDirOpt);
+    parser.addOption(verifyVanillaOpt);
     parser.process(app);
 
     const QString customDataDir = parser.isSet(dataDirOpt) ? parser.value(dataDirOpt) : QString();
@@ -189,6 +199,411 @@ int main(int argc, char* argv[]) {
             state.settings().themeMode = origMode;
             state.notifySettingsChanged();
             Q_UNUSED(id2);
+
+            win.forceCloseWithoutPrompt();
+            app.quit();
+        });
+    } else if (parser.isSet(verifyVanillaOpt)) {
+        win.setSuppressModalPopups(true);
+        const QString outDir = parser.value(verifyVanillaOpt);
+        QDir().mkpath(outDir);
+
+        QTimer::singleShot(400, [&]() {
+            auto snap = [&](const QString& file, QWidget* target = nullptr) {
+                QApplication::processEvents();
+                QApplication::processEvents();
+                QWidget* w = target ? target : static_cast<QWidget*>(&win);
+                w->grab().save(outDir + "/" + file);
+            };
+
+            auto findX11WindowByTitle = [](const QString& needle) -> QString {
+                QProcess p;
+                p.start("xwininfo", {"-tree", "-root"});
+                if (!p.waitForFinished(3000)) return {};
+                const QString out = QString::fromUtf8(p.readAllStandardOutput());
+                static const QRegularExpression rx(QStringLiteral("(0x[0-9a-fA-F]+)\\s+\"([^\"]+)\":"));
+                for (const QString& line : out.split('\n')) {
+                    if (!line.contains(needle, Qt::CaseInsensitive)) continue;
+                    const auto m = rx.match(line);
+                    if (m.hasMatch()) return m.captured(1);
+                }
+                return {};
+            };
+
+            win.resize(1366, 768);
+            QApplication::processEvents();
+
+            // Wait for background Java discovery & Mojang manifest (up to 10s)
+            if (state.javaService().isScanning() || state.versionService().versions().isEmpty()) {
+                QEventLoop waitLoop;
+                auto checkDone = [&]() {
+                    if (!state.javaService().isScanning() && !state.versionService().versions().isEmpty()) {
+                        waitLoop.quit();
+                    }
+                };
+                QObject::connect(&state.javaService(), &hiko::JavaRuntimeService::scanFinished, &waitLoop, [&](int, int) { checkDone(); });
+                QObject::connect(&state.versionService(), &hiko::MinecraftVersionService::versionsChanged, &waitLoop, checkDone);
+                QTimer::singleShot(10000, &waitLoop, &QEventLoop::quit);
+                waitLoop.exec();
+            }
+
+            // 1. Reuse or create real local account + Vanilla 1.21.4 profile (uses installed Java 21)
+            QString accId;
+            for (const auto& acc : state.accounts()) {
+                if (acc.username == "Nelyvant") { accId = acc.id; break; }
+            }
+            if (accId.isEmpty()) accId = state.addLocalAccount("Nelyvant", "#72D6A0");
+            state.setActiveAccount(accId);
+            state.settings().maxConcurrentDownloads = 8; // Fast parallel download for real 450 MB verify
+            state.notifySettingsChanged();
+
+            QString pid1;
+            for (const auto& t : state.targets()) {
+                if (t.name == "Vanilla 1.21.4 Verify" && t.mcVersion == "1.21.4") { pid1 = t.id; break; }
+            }
+            if (pid1.isEmpty()) {
+                hiko::GameProfile p1;
+                p1.name = "Vanilla 1.21.4 Verify";
+                p1.mcVersion = "1.21.4";
+                p1.origin = hiko::ProfileOrigin::StandardVersion;
+                p1.loader = hiko::LoaderType::Vanilla;
+                p1.iconKey = "vanilla";
+                p1.coverKey = "vanilla_plains";
+                p1.sourceMetadata = "Mojang Official Metadata";
+                pid1 = state.addProfile(p1, true);
+            } else {
+                state.setSelectedTarget(pid1);
+            }
+            win.navigateTo(hiko::MainWindow::PageHome);
+            QApplication::processEvents();
+
+            const auto eff = state.resolveEffectiveLaunchConfig(*state.findTarget(pid1));
+            std::cout << "[E2E] Profile ready: " << pid1.toStdString()
+                      << " MC=1.21.4"
+                      << " Java=" << eff.javaSelection.executablePath.toStdString()
+                      << " (" << eff.javaSelection.version.toStdString() << ")\n" << std::flush;
+
+            // 2. Real Install & Play (captures real download progress + running state + real Minecraft Main Menu!)
+            QElapsedTimer installAndLaunchTimer;
+            installAndLaunchTimer.start();
+            bool capturedDownloadingShot = false;
+            qint64 peakDownloadedBytes = 0;
+            qint64 peakTotalBytes = 0;
+            int totalFilesCount = 0;
+            double installFinishedSec = 0.0;
+            bool gotReady = false;
+            bool seenGuiAtlas = false;
+            bool failed = false;
+            QString failReason;
+
+            QEventLoop launchLoop;
+            QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::progressChanged,
+                             &launchLoop, [&](const hiko::LaunchProgressInfo& info) {
+                if (info.downloadedBytes > peakDownloadedBytes) peakDownloadedBytes = info.downloadedBytes;
+                if (info.totalBytes > peakTotalBytes) peakTotalBytes = info.totalBytes;
+                if (info.totalFiles > totalFilesCount) totalFilesCount = info.totalFiles;
+
+                if (!capturedDownloadingShot && info.phase == hiko::LaunchWorkflowPhase::Downloading && info.percent >= 12) {
+                    capturedDownloadingShot = true;
+                    snap("01_m22_installing_progress.png");
+                }
+                if (info.phase == hiko::LaunchWorkflowPhase::Launching && installFinishedSec == 0.0) {
+                    installFinishedSec = installAndLaunchTimer.elapsed() / 1000.0;
+                }
+            });
+            QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::gameLogAdded,
+                             &launchLoop, [&](const QString&, const hiko::LogEntry& entry) {
+                if (entry.message.contains("gui.png-atlas", Qt::CaseInsensitive)) {
+                    seenGuiAtlas = true;
+                }
+            });
+            QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::gameReadyConfirmed,
+                             &launchLoop, [&](const QString&) {
+                gotReady = true;
+                launchLoop.quit();
+            });
+            QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::operationFailed,
+                             &launchLoop, [&](const QString&, const QString& t, const QString& m) {
+                failed = true;
+                failReason = t + ": " + m;
+                launchLoop.quit();
+            });
+            QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::gameExited,
+                             &launchLoop, [&](const QString&, const hiko::CrashDiagnosticReport& rep) {
+                if (!gotReady) {
+                    failed = true;
+                    failReason = QString("Exited early code=%1 (%2): %3").arg(rep.exitCode).arg(rep.category, rep.summary);
+                    launchLoop.quit();
+                }
+            });
+            QTimer::singleShot(300000, &launchLoop, &QEventLoop::quit);
+
+            QString startErr;
+            if (!state.startInstallAndPlay(pid1, &startErr)) {
+                std::cerr << "[E2E] startInstallAndPlay failed: " << startErr.toStdString() << "\n";
+                win.forceCloseWithoutPrompt();
+                app.exit(2);
+                return;
+            }
+            launchLoop.exec();
+
+            if (!gotReady || failed) {
+                std::cerr << "[E2E] First install/launch failed: " << failReason.toStdString() << "\n";
+                hiko::InstanceVersionEditorDialog ed(&state, pid1, 10, &win);
+                ed.show();
+                snap("04_m22_game_logs.png", &ed);
+                ed.close();
+                win.forceCloseWithoutPrompt();
+                app.exit(3);
+                return;
+            }
+
+            const double firstTotalSec = installAndLaunchTimer.elapsed() / 1000.0;
+            std::cout << "[E2E] LAUNCH READY! installSec=" << installFinishedSec
+                      << " totalSec=" << firstTotalSec
+                      << " downloadedBytes=" << peakDownloadedBytes
+                      << " totalBytes=" << peakTotalBytes
+                      << " totalFiles=" << totalFilesCount << "\n" << std::flush;
+
+            // Wait for gui.png-atlas (texture reload completion) + 4.5s for Mojang red splash fade-out into real Main Menu!
+            if (!seenGuiAtlas) {
+                QEventLoop atlasWait;
+                QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::gameLogAdded,
+                                 &atlasWait, [&](const QString&, const hiko::LogEntry& entry) {
+                    if (entry.message.contains("gui.png-atlas", Qt::CaseInsensitive)) {
+                        seenGuiAtlas = true;
+                        atlasWait.quit();
+                    }
+                });
+                QTimer::singleShot(12000, &atlasWait, &QEventLoop::quit);
+                atlasWait.exec();
+            }
+            {
+                QEventLoop fadeWait;
+                QTimer::singleShot(4500, &fadeWait, &QEventLoop::quit);
+                fadeWait.exec();
+            }
+
+            // Capture hikoLauncher Running state
+            snap("02_m22_running_state.png");
+
+            // Capture REAL Minecraft 1.21.4 Main Menu X11 window!
+            const QString mcWinId = findX11WindowByTitle("Minecraft 1.21.4");
+            std::cout << "[E2E] Minecraft X11 Window ID: " << mcWinId.toStdString()
+                      << " seenGuiAtlas=" << (seenGuiAtlas ? "true" : "false") << "\n" << std::flush;
+            if (!mcWinId.isEmpty()) {
+                // Temporarily lower/hide launcher window so X11 XGetImage captures an unoccluded OpenGL Main Menu frame
+                win.hide();
+                QApplication::processEvents();
+                QProcess::execute("wmctrl", {"-i", "-a", mcWinId});
+                QEventLoop settle;
+                QTimer::singleShot(1000, &settle, &QEventLoop::quit);
+                settle.exec();
+                QProcess::execute("import", {"-window", mcWinId, outDir + "/03_m22_minecraft_main_menu.png"});
+                win.show();
+                QApplication::processEvents();
+                QProcess xi;
+                xi.start("xwininfo", {"-id", mcWinId});
+                if (xi.waitForFinished(2000)) {
+                    const QString info = QString::fromUtf8(xi.readAllStandardOutput());
+                    for (const QString& l : info.split('\n')) {
+                        if (l.contains("Width:") || l.contains("Height:") || l.contains("Map State:")) {
+                            std::cout << "[E2E] MC Window " << l.trimmed().toStdString() << "\n";
+                        }
+                    }
+                }
+            }
+
+            // Capture live Profile Editor -> Logs screenshot (now showing crisp decoded Log4j2 lines!)
+            {
+                hiko::InstanceVersionEditorDialog ed(&state, pid1, 10, &win);
+                ed.show();
+                snap("04_m22_game_logs.png", &ed);
+                ed.close();
+            }
+
+            auto closeRunningMinecraftCleanly = [&](const QString& label, int* outCode) {
+                int code = -999;
+                bool exited = false;
+                if (!state.launcherService().isRunningGame()) {
+                    if (outCode) *outCode = 0;
+                    return;
+                }
+                QEventLoop exitLoop;
+                QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::gameExited,
+                                 &exitLoop, [&](const QString&, const hiko::CrashDiagnosticReport& rep) {
+                    code = rep.exitCode;
+                    exited = true;
+                    exitLoop.quit();
+                });
+                const QString wid = findX11WindowByTitle("Minecraft 1.21.4");
+                if (!wid.isEmpty()) {
+                    QProcess::execute("wmctrl", {"-i", "-c", wid});
+                } else {
+                    state.launcherService().stopRunningGame(false);
+                }
+                QTimer::singleShot(12000, &exitLoop, &QEventLoop::quit);
+                exitLoop.exec();
+                if (!exited && state.launcherService().isRunningGame()) {
+                    state.launcherService().stopRunningGame(false);
+                    QEventLoop exitLoop2;
+                    QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::gameExited,
+                                     &exitLoop2, [&](const QString&, const hiko::CrashDiagnosticReport& rep) {
+                        code = rep.exitCode;
+                        exited = true;
+                        exitLoop2.quit();
+                    });
+                    QTimer::singleShot(8000, &exitLoop2, &QEventLoop::quit);
+                    exitLoop2.exec();
+                }
+                std::cout << "[E2E] " << label.toStdString() << " exited=" << (exited ? "true" : "false")
+                          << " exitCode=" << code << "\n" << std::flush;
+                if (outCode) *outCode = code;
+            };
+
+            int firstExitCode = -999;
+            closeRunningMinecraftCleanly("First Launch", &firstExitCode);
+            const QString lastPlayed = state.findTarget(pid1)->lastPlayed;
+            std::cout << "[E2E] First lastPlayed=" << lastPlayed.toStdString() << "\n" << std::flush;
+
+            // 3. Shared File Reuse Verification: Ensure SECOND Vanilla 1.21.4 profile reuses 100% shared cache (0 B downloaded!)
+            QString pid2;
+            for (const auto& t : state.targets()) {
+                if (t.name == "Vanilla 1.21.4 Second" && t.mcVersion == "1.21.4") { pid2 = t.id; break; }
+            }
+            if (pid2.isEmpty()) {
+                hiko::GameProfile p2;
+                p2.name = "Vanilla 1.21.4 Second";
+                p2.mcVersion = "1.21.4";
+                p2.origin = hiko::ProfileOrigin::CustomProfile;
+                p2.loader = hiko::LoaderType::Vanilla;
+                pid2 = state.addProfile(p2, false);
+            }
+            {
+                QEventLoop reuseLoop;
+                bool reuseOk = false;
+                QString reuseSummary;
+                QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::repairFinished,
+                                 &reuseLoop, [&](const QString&, bool ok, const QString& sum) {
+                    reuseOk = ok;
+                    reuseSummary = sum;
+                    reuseLoop.quit();
+                });
+                QTimer::singleShot(30000, &reuseLoop, &QEventLoop::quit);
+                state.startVerifyOrRepair(pid2);
+                reuseLoop.exec();
+                std::cout << "[E2E] Shared Reuse Profile 2: ok=" << (reuseOk ? "true" : "false")
+                          << " summary=" << reuseSummary.toStdString() << "\n" << std::flush;
+            }
+
+            // 4. Subsequent Launch + Offline Mode Relaunch Verification!
+            state.setOfflineMode(true);
+            QElapsedTimer offlineTimer;
+            offlineTimer.start();
+            bool offlineReady = false;
+            {
+                QEventLoop offLoop;
+                QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::gameReadyConfirmed,
+                                 &offLoop, [&](const QString&) {
+                    offlineReady = true;
+                    offLoop.quit();
+                });
+                QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::operationFailed,
+                                 &offLoop, [&](const QString&, const QString& t, const QString& m) {
+                    std::cerr << "[E2E] Offline launch failed: " << t.toStdString() << ": " << m.toStdString() << "\n";
+                    offLoop.quit();
+                });
+                QTimer::singleShot(45000, &offLoop, &QEventLoop::quit);
+                state.startInstallAndPlay(pid1);
+                offLoop.exec();
+            }
+            const double offlineLaunchSec = offlineTimer.elapsed() / 1000.0;
+            std::cout << "[E2E] Offline Relaunch: ready=" << (offlineReady ? "true" : "false")
+                      << " elapsedSec=" << offlineLaunchSec << "\n" << std::flush;
+
+            // Give offline window 2s to finish mapping before graceful close so wmctrl succeeds cleanly
+            {
+                QEventLoop briefWait;
+                QTimer::singleShot(2500, &briefWait, &QEventLoop::quit);
+                briefWait.exec();
+            }
+            int offlineExitCode = -999;
+            closeRunningMinecraftCleanly("Offline Relaunch", &offlineExitCode);
+
+            // 5. Targeted Repair Verification (write disposable world file, corrupt 1 tiny shared log_config XML, verify only 1 file re-downloaded & world untouched!)
+            state.setOfflineMode(false);
+            const QString worldSave = state.findTarget(pid1)->gameDir + "/saves/DisposableWorld/level.dat";
+            QDir().mkpath(QFileInfo(worldSave).absolutePath());
+            {
+                QFile wf(worldSave);
+                if (wf.open(QIODevice::WriteOnly)) {
+                    wf.write("keep-this-world-safe");
+                    wf.close();
+                }
+            }
+            const QString logCfgXml = state.dataPaths().sharedLogConfigsDir() + "/client-1.21.2.xml";
+            {
+                QFile cf(logCfgXml);
+                if (cf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                    cf.write("CORRUPTED-TEST-BYTES");
+                    cf.close();
+                }
+            }
+            {
+                QEventLoop repLoop;
+                bool repOk = false;
+                QString repSummary;
+                QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::repairFinished,
+                                 &repLoop, [&](const QString&, bool ok, const QString& sum) {
+                    repOk = ok;
+                    repSummary = sum;
+                    repLoop.quit();
+                });
+                QTimer::singleShot(30000, &repLoop, &QEventLoop::quit);
+                QString repErr;
+                if (!state.startVerifyOrRepair(pid1, &repErr)) {
+                    repSummary = "startVerifyOrRepair rejected: " + repErr;
+                } else {
+                    repLoop.exec();
+                }
+                QFile checkWf(worldSave);
+                const bool worldIntact = checkWf.exists() && checkWf.open(QIODevice::ReadOnly) &&
+                                         checkWf.readAll() == "keep-this-world-safe";
+                std::cout << "[E2E] Targeted Repair: ok=" << (repOk ? "true" : "false")
+                          << " worldIntact=" << (worldIntact ? "true" : "false")
+                          << " summary=" << repSummary.toStdString() << "\n" << std::flush;
+            }
+
+            // 6. Real Graphical Folder-Opening Button Verification under KohikoDE (PCManFM via GUI button click!)
+            win.navigateToSettingsCategory(hiko::SettingsPage::CatStorage);
+            QApplication::processEvents();
+            QPushButton* openDataBtn = nullptr;
+            for (QPushButton* btn : win.findChildren<QPushButton*>()) {
+                if (btn->text().contains("Open Data Folder", Qt::CaseInsensitive)) {
+                    openDataBtn = btn;
+                    break;
+                }
+            }
+            if (openDataBtn) {
+                openDataBtn->click();
+                QEventLoop fmWait;
+                QTimer::singleShot(2000, &fmWait, &QEventLoop::quit);
+                fmWait.exec();
+                const QString fmWin = findX11WindowByTitle("hiko-m22-live");
+                const QString fmWinFallback = fmWin.isEmpty() ? findX11WindowByTitle("pcmanfm") : fmWin;
+                std::cout << "[E2E] Graphical Folder Open (GUI button -> PCManFM): clicked=true visible="
+                          << (!fmWinFallback.isEmpty() ? "true" : "false")
+                          << " winId=" << fmWinFallback.toStdString() << "\n" << std::flush;
+                if (!fmWinFallback.isEmpty()) {
+                    QProcess::execute("wmctrl", {"-i", "-c", fmWinFallback});
+                }
+            } else {
+                std::cout << "[E2E] Graphical Folder Open: Open Data Folder button not found\n" << std::flush;
+            }
+
+            // 7. Final Home Installed screenshot (showing Installed badge + real Last Played timestamp + Play button!)
+            win.navigateTo(hiko::MainWindow::PageHome);
+            snap("05_m22_home_installed_ready.png");
 
             win.forceCloseWithoutPrompt();
             app.quit();

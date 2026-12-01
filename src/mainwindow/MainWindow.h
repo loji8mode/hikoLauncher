@@ -44,6 +44,7 @@ public:
     void openBackupManager();
     void openDiagnostics();
     void openUpdatePreview(bool startupMode = false);
+    void setSuppressModalPopups(bool suppress) { m_suppressModalPopups = suppress; }
     void forceCloseWithoutPrompt();
 
 protected:
@@ -79,6 +80,7 @@ private:
     QPushButton* m_cancelLaunchBtn = nullptr;
     QPushButton* m_downloadsBtn = nullptr;
     QPushButton* m_playBtn = nullptr;
+    bool m_suppressModalPopups = false;
 };
 
 } // namespace hiko

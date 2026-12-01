@@ -1,0 +1,1016 @@
+#include "MinecraftLauncherService.h"
+
+#include <QDateTime>
+#include <QDir>
+#include <QFileInfo>
+#include <QNetworkRequest>
+#include <QProcessEnvironment>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QUrl>
+
+namespace hiko {
+
+static QString nowTimeOnly() {
+    return QDateTime::currentDateTime().toString("HH:mm:ss");
+}
+
+static QString formatSizeShort(qint64 bytes) {
+    if (bytes < 1024) return QString("%1 B").arg(bytes);
+    if (bytes < 1024 * 1024) return QString("%1 KB").arg(bytes / 1024.0, 0, 'f', 1);
+    return QString("%1 MB").arg(bytes / (1024.0 * 1024.0), 0, 'f', 1);
+}
+
+MinecraftLauncherService::MinecraftLauncherService(const DataPaths* paths,
+                                                   ProfileRepository* profiles,
+                                                   AccountRepository* accounts,
+                                                   MinecraftVersionService* versions,
+                                                   JavaRuntimeService* javaService,
+                                                   const GlobalSettings* settings,
+                                                   const SystemProbeInfo* sysInfo,
+                                                   QObject* parent)
+    : QObject(parent),
+      m_paths(paths),
+      m_profiles(profiles),
+      m_accounts(accounts),
+      m_versions(versions),
+      m_javaService(javaService),
+      m_settings(settings),
+      m_sysInfo(sysInfo),
+      m_downloader(this) {
+    connect(&m_downloader, &DownloadManager::logMessage, this, &MinecraftLauncherService::logMessage);
+
+    connect(&m_downloader, &DownloadManager::progressUpdated, this, [this](const DownloadBatchProgress& bp) {
+        if (m_phase != LaunchWorkflowPhase::Downloading && m_phase != LaunchWorkflowPhase::Verifying) return;
+        int pct = 0;
+        if (bp.totalBytes > 0) {
+            pct = qBound(0, static_cast<int>((bp.downloadedBytes * 100) / bp.totalBytes), 99);
+        } else if (bp.totalFiles > 0) {
+            pct = qBound(0, (bp.completedFiles * 100) / bp.totalFiles, 99);
+        }
+
+        m_progress.percent = pct;
+        m_progress.downloadedBytes = bp.downloadedBytes;
+        m_progress.totalBytes = bp.totalBytes;
+        m_progress.bytesPerSecond = bp.bytesPerSecond;
+        m_progress.etaSeconds = bp.etaSeconds;
+        m_progress.completedFiles = bp.completedFiles;
+        m_progress.totalFiles = bp.totalFiles;
+        m_progress.skippedValidFiles = bp.skippedValidFiles;
+
+        if (bp.queuedNetworkFiles == 0) {
+            m_progress.statusText = QString("Verified %1/%2 shared files").arg(bp.completedFiles).arg(bp.totalFiles);
+        } else {
+            const QString speedStr = bp.bytesPerSecond > 1024.0
+                                         ? QString(" • %1/s").arg(formatSizeShort(static_cast<qint64>(bp.bytesPerSecond)))
+                                         : QString();
+            m_progress.statusText = QString("Downloading (%1/%2 files • %3/%4%5)")
+                                        .arg(bp.completedFiles)
+                                        .arg(bp.totalFiles)
+                                        .arg(formatSizeShort(bp.downloadedBytes))
+                                        .arg(formatSizeShort(bp.totalBytes))
+                                        .arg(speedStr);
+        }
+        m_progress.detailText = bp.currentLabel;
+        emit progressChanged(m_progress);
+    });
+
+    connect(&m_downloader, &DownloadManager::batchFinished, this, [this](const DownloadBatchResult& res) {
+        if (m_phase != LaunchWorkflowPhase::Downloading && m_phase != LaunchWorkflowPhase::Verifying) return;
+
+        if (res.cancelled || m_cancelled) {
+            // Interrupted install MUST NOT be marked Installed (§10)
+            if (m_profiles && !m_activeProfileId.isEmpty()) {
+                const auto* cur = m_profiles->findById(m_activeProfileId);
+                if (cur && cur->installState != ProfileInstallState::Installed) {
+                    m_profiles->setProfileInstallState(m_activeProfileId, ProfileInstallState::Corrupted, true);
+                }
+            }
+            setPhase(LaunchWorkflowPhase::Idle, "Installation cancelled", 0);
+            emit logMessage(LogSeverity::Info, "Launcher",
+                            QString("Cancelled installation for '%1'. Valid downloaded files remain cached in shared storage.")
+                                .arg(m_activeProfileCopy.name));
+            return;
+        }
+
+        if (!res.ok) {
+            const QString firstErr = res.errors.isEmpty() ? "One or more required files failed verification." : res.errors.first();
+            const QString msg = QString("Failed to install %1 file(s) for Minecraft %2.\n\nFirst error:\n%3")
+                                    .arg(res.failedCount)
+                                    .arg(m_activeProfileCopy.mcVersion, firstErr);
+            failWorkflow("Minecraft Installation Failed", msg,
+                         res.downloadedCount > 0 || res.skippedValidCount > 0 ? ProfileInstallState::Corrupted
+                                                                              : ProfileInstallState::Failed);
+            if (!m_launchAfterInstall) {
+                emit repairFinished(m_activeProfileId, false, msg);
+            }
+            return;
+        }
+
+        // All required files are present and validated! Mark profile Installed honestly!
+        if (m_profiles) {
+            m_profiles->setProfileInstallState(m_activeProfileId, ProfileInstallState::Installed, true);
+        }
+
+        const double secs = m_installTimer.elapsed() / 1000.0;
+        const QString summary = QString("Minecraft %1 verified (%2 downloaded [%3], %4 reused from shared cache in %5s).")
+                                    .arg(m_activeProfileCopy.mcVersion)
+                                    .arg(res.downloadedCount)
+                                    .arg(formatSizeShort(res.totalDownloadedBytes))
+                                    .arg(res.skippedValidCount)
+                                    .arg(secs, 0, 'f', 1);
+        emit logMessage(LogSeverity::Info, "Launcher", summary);
+
+        if (!m_launchAfterInstall) {
+            setPhase(LaunchWorkflowPhase::Idle, "Files verified", 100, summary);
+            emit repairFinished(m_activeProfileId, true, summary);
+            return;
+        }
+
+        stepPrepareAndLaunch();
+    });
+
+    m_readinessFallbackTimer.setSingleShot(true);
+    m_readinessFallbackTimer.setInterval(12000);
+    connect(&m_readinessFallbackTimer, &QTimer::timeout, this, [this]() {
+        if (m_phase == LaunchWorkflowPhase::Launching && m_gameProcess &&
+            m_gameProcess->state() == QProcess::Running && m_seenLwjglOrUser) {
+            confirmGameReady();
+        }
+    });
+}
+
+MinecraftLauncherService::~MinecraftLauncherService() {
+    m_cancelled = true;
+    m_readinessFallbackTimer.stop();
+    if (m_metaReply) {
+        m_metaReply->abort();
+        m_metaReply = nullptr;
+    }
+    if (m_downloader.isRunning()) {
+        m_downloader.cancel();
+    }
+    if (m_gameProcess && m_gameProcess->state() != QProcess::NotRunning) {
+        const qint64 pid = m_gameProcess->processId();
+        if (pid > 0) {
+            QProcess::execute("pkill", {"-TERM", "-P", QString::number(pid)});
+        }
+        m_gameProcess->terminate();
+        if (!m_gameProcess->waitForFinished(2000)) {
+            if (pid > 0) {
+                QProcess::execute("pkill", {"-KILL", "-P", QString::number(pid)});
+            }
+            m_gameProcess->kill();
+            m_gameProcess->waitForFinished(1000);
+        }
+    }
+    closeGameLogFile();
+}
+
+const QVector<LogEntry>& MinecraftLauncherService::gameLogsForProfile(const QString& profileId) const {
+    const auto it = m_profileGameLogs.constFind(profileId);
+    return (it != m_profileGameLogs.constEnd()) ? it.value() : m_emptyLogs;
+}
+
+QString MinecraftLauncherService::latestLogPathForProfile(const QString& profileId) const {
+    if (!m_paths || profileId.isEmpty()) return {};
+    return m_paths->profileLogsDir(profileId) + "/latest.log";
+}
+
+QVector<DownloadRequest> MinecraftLauncherService::collectRequiredDownloads(const VersionPackageMetadata& meta,
+                                                                            const AssetIndexData& assetIndex,
+                                                                            const DataPaths& paths,
+                                                                            const PlatformRuleContext& ctx) {
+    QVector<DownloadRequest> list;
+
+    // 1. Client JAR
+    if (meta.clientJar.isValid()) {
+        DownloadRequest r;
+        r.url = meta.clientJar.url;
+        r.destPath = paths.sharedVersionJarPath(meta.id);
+        r.expectedSha1 = meta.clientJar.sha1;
+        r.expectedSize = meta.clientJar.size;
+        r.label = QString("Minecraft %1 client.jar").arg(meta.id);
+        list.push_back(r);
+    }
+
+    // 2. Logging client XML (optional)
+    if (meta.logging.present && !meta.logging.url.isEmpty() && !meta.logging.fileId.isEmpty()) {
+        DownloadRequest r;
+        r.url = meta.logging.url;
+        r.destPath = paths.sharedLogConfigsDir() + "/" + meta.logging.fileId;
+        r.expectedSha1 = meta.logging.sha1;
+        r.expectedSize = meta.logging.size;
+        r.label = "Logging config (" + meta.logging.fileId + ")";
+        list.push_back(r);
+    }
+
+    // 3. Platform-filtered libraries & legacy native classifiers
+    const auto libs = MinecraftMetadata::selectLibrariesForPlatform(meta, ctx);
+    for (const auto& lib : libs) {
+        if (lib.artifact.isValid()) {
+            DownloadRequest r;
+            r.url = lib.artifact.url;
+            r.destPath = paths.sharedLibrariesDir() + "/" + lib.artifact.path;
+            r.expectedSha1 = lib.artifact.sha1;
+            r.expectedSize = lib.artifact.size > 0 ? lib.artifact.size : -1;
+            r.label = lib.name;
+            list.push_back(r);
+        }
+        if (lib.hasNativeClassifier && lib.nativeArtifact.isValid()) {
+            DownloadRequest r;
+            r.url = lib.nativeArtifact.url;
+            r.destPath = paths.sharedLibrariesDir() + "/" + lib.nativeArtifact.path;
+            r.expectedSha1 = lib.nativeArtifact.sha1;
+            r.expectedSize = lib.nativeArtifact.size > 0 ? lib.nativeArtifact.size : -1;
+            r.label = lib.name + " (" + lib.nativeClassifierKey + ")";
+            list.push_back(r);
+        }
+    }
+
+    // 4. Official Asset objects (shared/assets/objects/<hh>/<hash>)
+    for (const auto& obj : assetIndex.objects) {
+        DownloadRequest r;
+        r.url = obj.downloadUrl();
+        r.destPath = paths.sharedAssetsObjectsDir() + "/" + obj.relativeObjectPath();
+        r.expectedSha1 = obj.hash;
+        r.expectedSize = obj.size;
+        r.label = obj.logicalPath;
+        list.push_back(r);
+    }
+
+    return list;
+}
+
+bool MinecraftLauncherService::startInstallAndPlay(const QString& profileId, QString* immediateError) {
+    return beginWorkflow(profileId, true, immediateError);
+}
+
+bool MinecraftLauncherService::startVerifyOrRepair(const QString& profileId, QString* immediateError) {
+    return beginWorkflow(profileId, false, immediateError);
+}
+
+bool MinecraftLauncherService::beginWorkflow(const QString& profileId, bool launchAfterInstall, QString* immediateError) {
+    if (isBusy()) {
+        const QString err = "Another Minecraft installation or game session is already active.";
+        if (immediateError) *immediateError = err;
+        return false;
+    }
+    if (!m_profiles || !m_paths || !m_versions || !m_javaService || !m_settings || !m_sysInfo) {
+        const QString err = "Launcher core services are not initialized.";
+        if (immediateError) *immediateError = err;
+        return false;
+    }
+
+    const auto* prof = m_profiles->findById(profileId);
+    if (!prof) {
+        const QString err = "Selected profile was not found.";
+        if (immediateError) *immediateError = err;
+        return false;
+    }
+
+    // Honest Milestone 2.2 boundary: Vanilla only (mod loaders are Milestone 2.3)
+    if (prof->loader != LoaderType::Vanilla) {
+        const QString err = QString("%1 mod loader installation and launching is scheduled for Milestone 2.3.\n\n"
+                                    "Milestone 2.2 supports installing and launching Vanilla Minecraft profiles.")
+                                .arg(loaderName(prof->loader));
+        if (immediateError) *immediateError = err;
+        return false;
+    }
+
+    if (!DataPaths::isValidVersionId(prof->mcVersion)) {
+        const QString err = "Profile has an invalid Minecraft version identifier: " + prof->mcVersion;
+        if (immediateError) *immediateError = err;
+        return false;
+    }
+
+    m_activeProfileId = profileId;
+    m_activeProfileCopy = *prof;
+    m_launchAfterInstall = launchAfterInstall;
+    m_cancelled = false;
+    m_stopRequested = false;
+    m_installTimer.start();
+
+    // Validate account early when launching
+    if (launchAfterInstall) {
+        const auto req = m_versions->javaRequirementForVersion(prof->mcVersion, prof->loader);
+        const auto eff = LaunchConfig::resolveEffectiveConfig(
+            *prof, *m_settings, *m_sysInfo,
+            m_accounts ? m_accounts->accounts() : QVector<Account>{},
+            m_accounts ? m_accounts->activeAccount() : nullptr,
+            m_javaService->runtimes(), req);
+        if (!eff.hasAccount) {
+            const QString err = "No account selected. Please create a local account in Settings → Accounts before launching Minecraft.";
+            if (immediateError) *immediateError = err;
+            return false;
+        }
+        if (eff.accountType == AccountType::Microsoft) {
+            const QString err = "Microsoft OAuth authentication is not yet implemented. Switch to a Local Account to launch.";
+            if (immediateError) *immediateError = err;
+            return false;
+        }
+        if (!eff.memoryValidation.valid) {
+            if (immediateError) *immediateError = eff.memoryValidation.message;
+            return false;
+        }
+    }
+
+    m_profiles->setProfileInstallState(profileId, ProfileInstallState::CheckingFiles, false);
+    setPhase(LaunchWorkflowPhase::Checking,
+             QString("Checking metadata for Minecraft %1...").arg(prof->mcVersion), 5);
+
+    stepLoadOrFetchVersionJson();
+    return true;
+}
+
+void MinecraftLauncherService::stepLoadOrFetchVersionJson() {
+    const QString verId = m_activeProfileCopy.mcVersion;
+    const QString jsonPath = m_paths->sharedVersionJsonPath(verId);
+    const auto* manifestEntry = m_versions->findVersion(verId);
+
+    // 1. Try existing validated cached version package JSON first
+    if (QFileInfo::exists(jsonPath)) {
+        const bool shaOk = (!manifestEntry || manifestEntry->sha1.isEmpty() ||
+                            DownloadManager::isFileValidOnDisk(jsonPath, manifestEntry->sha1));
+        QFile f(jsonPath);
+        if (shaOk && f.open(QIODevice::ReadOnly)) {
+            const QByteArray raw = f.readAll();
+            VersionPackageMetadata parsed;
+            if (MinecraftMetadata::parseVersionPackageJson(raw, &parsed)) {
+                m_activeVersionMeta = parsed;
+                m_versions->ingestVersionPackageJson(verId, raw, manifestEntry ? manifestEntry->sha1 : QString());
+                stepLoadOrFetchAssetIndex();
+                return;
+            }
+        }
+    }
+
+    if (m_offlineMode) {
+        failWorkflow("Missing Cached Version Metadata (Offline)",
+                     QString("Minecraft %1 package metadata (%2) is not cached locally and Offline Mode is enabled.\n"
+                             "Disable Offline Mode in Settings → Network to download required files.")
+                         .arg(verId, jsonPath),
+                     ProfileInstallState::NotInstalled);
+        return;
+    }
+
+    if (!manifestEntry || manifestEntry->url.isEmpty()) {
+        failWorkflow("Version Metadata Unavailable",
+                     QString("Official Mojang version manifest does not contain an entry for Minecraft '%1'.\n"
+                             "Try refreshing version metadata in Settings → Storage.")
+                         .arg(verId),
+                     ProfileInstallState::Failed);
+        return;
+    }
+
+    setPhase(LaunchWorkflowPhase::Checking, QString("Downloading Minecraft %1 version metadata...").arg(verId), 10);
+
+    QNetworkRequest req((QUrl(manifestEntry->url)));
+    req.setTransferTimeout(20000);
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.2.2");
+
+    const QString expectedSha1 = manifestEntry->sha1;
+    m_metaReply = m_nam.get(req);
+    connect(m_metaReply, &QNetworkReply::finished, this, [this, verId, jsonPath, expectedSha1]() {
+        QNetworkReply* reply = m_metaReply;
+        m_metaReply = nullptr;
+        if (!reply) return;
+
+        if (m_cancelled || reply->error() == QNetworkReply::OperationCanceledError) {
+            reply->deleteLater();
+            setPhase(LaunchWorkflowPhase::Idle, "Cancelled", 0);
+            return;
+        }
+        if (reply->error() != QNetworkReply::NoError) {
+            const QString err = "Failed to download Minecraft version metadata: " + reply->errorString();
+            reply->deleteLater();
+            failWorkflow("Metadata Download Failed", err, ProfileInstallState::Failed);
+            return;
+        }
+
+        const QByteArray payload = reply->readAll();
+        reply->deleteLater();
+
+        // Verify SHA-1 against version_manifest_v2 if available
+        if (!expectedSha1.isEmpty()) {
+            const QString actualSha = QString::fromLatin1(
+                QCryptographicHash::hash(payload, QCryptographicHash::Sha1).toHex()).toLower();
+            if (actualSha != expectedSha1.toLower()) {
+                failWorkflow("Metadata Integrity Error",
+                             QString("SHA-1 mismatch for %1.json (expected %2, got %3). Previous cache preserved.")
+                                 .arg(verId, expectedSha1.left(12), actualSha.left(12)),
+                             ProfileInstallState::Failed);
+                return;
+            }
+        }
+
+        VersionPackageMetadata parsed;
+        QString parseErr;
+        if (!MinecraftMetadata::parseVersionPackageJson(payload, &parsed, &parseErr)) {
+            failWorkflow("Invalid Version Metadata", parseErr, ProfileInstallState::Failed);
+            return;
+        }
+
+        // Atomic write via QSaveFile (never corrupts existing cache on partial write!)
+        QDir().mkpath(QFileInfo(jsonPath).absolutePath());
+        QSaveFile sf(jsonPath);
+        if (sf.open(QIODevice::WriteOnly)) {
+            sf.write(payload);
+            sf.commit();
+        }
+
+        m_activeVersionMeta = parsed;
+        m_versions->ingestVersionPackageJson(verId, payload, expectedSha1);
+        emit logMessage(LogSeverity::Info, "Metadata",
+                        QString("Cached official package metadata for Minecraft %1 (mainClass=%2, libraries=%3, Java %4).")
+                            .arg(verId, parsed.mainClass)
+                            .arg(parsed.libraries.size())
+                            .arg(parsed.javaRequirement.recommendedMajor));
+
+        stepLoadOrFetchAssetIndex();
+    });
+}
+
+void MinecraftLauncherService::stepLoadOrFetchAssetIndex() {
+    // Now that we have authoritative Java requirements from version JSON, validate Java BEFORE downloading 400+ MB!
+    if (m_launchAfterInstall) {
+        m_activeEffectiveConfig = LaunchConfig::resolveEffectiveConfig(
+            m_activeProfileCopy, *m_settings, *m_sysInfo,
+            m_accounts ? m_accounts->accounts() : QVector<Account>{},
+            m_accounts ? m_accounts->activeAccount() : nullptr,
+            m_javaService->runtimes(), m_activeVersionMeta.javaRequirement);
+
+        if (!m_activeEffectiveConfig.javaSelection.found || !m_activeEffectiveConfig.javaSelection.compatible) {
+            const int reqMajor = m_activeVersionMeta.javaRequirement.recommendedMajor;
+            const QString reason = m_activeEffectiveConfig.javaSelection.statusMessage;
+            const bool isAuto = (m_activeProfileCopy.javaOverrideMode == JavaOverrideMode::AutoForProfile) ||
+                                (m_activeProfileCopy.javaOverrideMode == JavaOverrideMode::InheritGlobal && m_settings->autoSelectJava);
+            if (isAuto && !m_activeEffectiveConfig.javaSelection.found) {
+                // Offer verified Java installation via explicit user confirmation (§11)
+                if (m_profiles) m_profiles->setProfileInstallState(m_activeProfileId, ProfileInstallState::WaitingForJava, false);
+                setPhase(LaunchWorkflowPhase::WaitingForJava,
+                         QString("Waiting for compatible Java %1...").arg(reqMajor), 0, reason);
+                emit javaInstallRequired(m_activeProfileId, reqMajor, reason);
+                setPhase(LaunchWorkflowPhase::Idle, "Ready", 0);
+                return;
+            }
+            failWorkflow("Incompatible Java Runtime", reason, m_activeProfileCopy.installState);
+            return;
+        }
+    }
+
+    const auto& ai = m_activeVersionMeta.assetIndex;
+    const QString indexPath = m_paths->sharedAssetsIndexesDir() + "/" + ai.id + ".json";
+
+    // Check cached asset index on disk
+    if (DownloadManager::isFileValidOnDisk(indexPath, ai.sha1, ai.size > 0 ? ai.size : -1)) {
+        QFile f(indexPath);
+        if (f.open(QIODevice::ReadOnly)) {
+            AssetIndexData parsedIdx;
+            if (MinecraftMetadata::parseAssetIndexJson(f.readAll(), ai.id, &parsedIdx)) {
+                m_activeAssetIndex = parsedIdx;
+                stepVerifyAndDownloadFiles();
+                return;
+            }
+        }
+    }
+
+    if (m_offlineMode) {
+        failWorkflow("Missing Asset Index (Offline)",
+                     QString("Asset index '%1' is not cached locally and Offline Mode is enabled.").arg(ai.id),
+                     ProfileInstallState::Corrupted);
+        return;
+    }
+
+    setPhase(LaunchWorkflowPhase::Checking, QString("Downloading asset index %1...").arg(ai.id), 15);
+
+    QNetworkRequest req((QUrl(ai.url)));
+    req.setTransferTimeout(20000);
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.2.2");
+
+    m_metaReply = m_nam.get(req);
+    connect(m_metaReply, &QNetworkReply::finished, this, [this, ai, indexPath]() {
+        QNetworkReply* reply = m_metaReply;
+        m_metaReply = nullptr;
+        if (!reply) return;
+
+        if (m_cancelled || reply->error() == QNetworkReply::OperationCanceledError) {
+            reply->deleteLater();
+            setPhase(LaunchWorkflowPhase::Idle, "Cancelled", 0);
+            return;
+        }
+        if (reply->error() != QNetworkReply::NoError) {
+            const QString err = "Failed to download asset index: " + reply->errorString();
+            reply->deleteLater();
+            failWorkflow("Asset Index Download Failed", err, ProfileInstallState::Failed);
+            return;
+        }
+
+        const QByteArray payload = reply->readAll();
+        reply->deleteLater();
+
+        if (!ai.sha1.isEmpty()) {
+            const QString actualSha = QString::fromLatin1(
+                QCryptographicHash::hash(payload, QCryptographicHash::Sha1).toHex()).toLower();
+            if (actualSha != ai.sha1.toLower()) {
+                failWorkflow("Asset Index Integrity Error",
+                             QString("SHA-1 mismatch for asset index %1.json.").arg(ai.id),
+                             ProfileInstallState::Failed);
+                return;
+            }
+        }
+
+        AssetIndexData parsedIdx;
+        QString parseErr;
+        if (!MinecraftMetadata::parseAssetIndexJson(payload, ai.id, &parsedIdx, &parseErr)) {
+            failWorkflow("Invalid Asset Index", parseErr, ProfileInstallState::Failed);
+            return;
+        }
+
+        QDir().mkpath(QFileInfo(indexPath).absolutePath());
+        QSaveFile sf(indexPath);
+        if (sf.open(QIODevice::WriteOnly)) {
+            sf.write(payload);
+            sf.commit();
+        }
+
+        m_activeAssetIndex = parsedIdx;
+        stepVerifyAndDownloadFiles();
+    });
+}
+
+void MinecraftLauncherService::stepVerifyAndDownloadFiles() {
+    const auto requests = collectRequiredDownloads(m_activeVersionMeta, m_activeAssetIndex, *m_paths);
+    if (requests.isEmpty()) {
+        failWorkflow("Nothing to Install", "No downloadable files were resolved from version metadata.", ProfileInstallState::Failed);
+        return;
+    }
+
+    m_downloader.setMaxConcurrent(m_settings ? m_settings->maxConcurrentDownloads : 4);
+    if (m_profiles) {
+        m_profiles->setProfileInstallState(m_activeProfileId,
+                                           m_launchAfterInstall ? ProfileInstallState::Installing : ProfileInstallState::Verifying,
+                                           false);
+    }
+    setPhase(LaunchWorkflowPhase::Downloading,
+             QString("Checking %1 required Minecraft files...").arg(requests.size()), 0);
+    m_downloader.startBatch(requests, m_offlineMode);
+}
+
+void MinecraftLauncherService::stepPrepareAndLaunch() {
+    setPhase(LaunchWorkflowPhase::Preparing, "Preparing natives and launch arguments...", 96);
+
+    const QString gameDir = m_activeProfileCopy.gameDir;
+    const QString nativesDir = m_paths->profileNativesDir(m_activeProfileId) + "/" + m_activeVersionMeta.id;
+    QDir().mkpath(gameDir);
+    QDir().mkpath(nativesDir);
+
+    // 1. Safely extract legacy native classifier JARs (e.g. LWJGL 2 natives-linux) into profile-isolated nativesDir
+    const auto platformCtx = PlatformRuleContext::currentLinux();
+    const auto libs = MinecraftMetadata::selectLibrariesForPlatform(m_activeVersionMeta, platformCtx);
+    for (const auto& lib : libs) {
+        if (lib.hasNativeClassifier && lib.nativeArtifact.isValid()) {
+            const QString jarPath = m_paths->sharedLibrariesDir() + "/" + lib.nativeArtifact.path;
+            QString extErr;
+            const QStringList excludes = lib.extractExcludes.isEmpty() ? QStringList{"META-INF/"} : lib.extractExcludes;
+            if (!ArchiveExtractor::extractNativeJarSafely(jarPath, nativesDir, excludes, &extErr)) {
+                failWorkflow("Native Library Extraction Failed", extErr, ProfileInstallState::Installed);
+                return;
+            }
+        }
+    }
+
+    // 2. Reconstruct legacy virtual / map_to_resources assets if required by historical asset index
+    QString gameAssetsDir = m_paths->sharedAssetsDir();
+    if (m_activeAssetIndex.isVirtual || m_activeAssetIndex.mapToResources) {
+        const QString targetDir = m_activeAssetIndex.mapToResources
+                                      ? (gameDir + "/resources")
+                                      : (m_paths->sharedAssetsVirtualDir() + "/" + m_activeAssetIndex.id);
+        QString assetErr;
+        if (!ArchiveExtractor::reconstructLegacyAssets(m_activeAssetIndex, m_paths->sharedAssetsObjectsDir(), targetDir, &assetErr)) {
+            failWorkflow("Legacy Asset Reconstruction Failed", assetErr, ProfileInstallState::Installed);
+            return;
+        }
+        gameAssetsDir = targetDir;
+    }
+
+    // 3. Re-resolve effective launch configuration right before building command
+    m_activeEffectiveConfig = LaunchConfig::resolveEffectiveConfig(
+        m_activeProfileCopy, *m_settings, *m_sysInfo,
+        m_accounts ? m_accounts->accounts() : QVector<Account>{},
+        m_accounts ? m_accounts->activeAccount() : nullptr,
+        m_javaService->runtimes(), m_activeVersionMeta.javaRequirement);
+
+    LaunchBuildInput buildIn;
+    buildIn.versionMeta = m_activeVersionMeta;
+    buildIn.effectiveConfig = m_activeEffectiveConfig;
+    buildIn.gameDirectory = gameDir;
+    buildIn.nativesDirectory = nativesDir;
+    buildIn.assetsRootDirectory = m_paths->sharedAssetsDir();
+    buildIn.gameAssetsDirectory = gameAssetsDir;
+    buildIn.librariesDirectory = m_paths->sharedLibrariesDir();
+    buildIn.clientJarPath = m_paths->sharedVersionJarPath(m_activeVersionMeta.id);
+    if (m_activeVersionMeta.logging.present && !m_activeVersionMeta.logging.fileId.isEmpty()) {
+        buildIn.logConfigFilePath = m_paths->sharedLogConfigsDir() + "/" + m_activeVersionMeta.logging.fileId;
+    }
+    buildIn.platform = platformCtx;
+
+    const BuiltLaunchCommand built = MinecraftLaunchBuilder::buildCommand(buildIn);
+    if (!built.ok) {
+        failWorkflow("Launch Configuration Error", built.errorMessage, ProfileInstallState::Installed);
+        return;
+    }
+
+    launchGameProcess(built);
+}
+
+void MinecraftLauncherService::launchGameProcess(const BuiltLaunchCommand& cmd) {
+    m_recentOutputLines.clear();
+    m_profileGameLogs[m_activeProfileId].clear();
+    m_readinessConfirmed = false;
+    m_seenLwjglOrUser = false;
+    m_stopRequested = false;
+    m_xmlEventLevel.clear();
+    m_xmlEventThread.clear();
+    m_inXmlCdata = false;
+    m_launchStartUtc = QDateTime::currentDateTimeUtc();
+
+    // Open per-profile latest.log cleanly
+    closeGameLogFile();
+    const QString logDir = m_paths->profileLogsDir(m_activeProfileId);
+    QDir().mkpath(logDir);
+    m_gameLogFile.setFileName(logDir + "/latest.log");
+    if (!m_gameLogFile.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+        emit logMessage(LogSeverity::Warning, "Minecraft", "Could not open latest.log for writing: " + m_gameLogFile.fileName());
+    }
+
+    appendGameOutputLine(QString("[hikoLauncher] Launching Minecraft %1 (%2) as %3 (Offline UUID: %4)")
+                             .arg(m_activeVersionMeta.id, m_activeProfileCopy.name,
+                                  m_activeEffectiveConfig.accountUsername, cmd.offlinePlayerUuid), false);
+    appendGameOutputLine(QString("[hikoLauncher] Java: %1 (%2)")
+                             .arg(m_activeEffectiveConfig.javaSelection.executablePath,
+                                  m_activeEffectiveConfig.javaSelection.version), false);
+    appendGameOutputLine(QString("[hikoLauncher] Game Directory: %1").arg(cmd.workingDirectory), false);
+    appendGameOutputLine(QString("[hikoLauncher] Command (redacted): %1").arg(cmd.redactedDisplaySummary), false);
+
+    m_gameProcess = new QProcess(this);
+    m_gameProcess->setProgram(cmd.program);
+    m_gameProcess->setArguments(cmd.arguments);
+    m_gameProcess->setWorkingDirectory(cmd.workingDirectory);
+    // Preserve full KohikoDE X11 / graphics / audio environment
+    m_gameProcess->setProcessEnvironment(QProcessEnvironment::systemEnvironment());
+
+    connect(m_gameProcess, &QProcess::readyReadStandardOutput, this, [this]() {
+        if (!m_gameProcess) return;
+        const QString text = QString::fromUtf8(m_gameProcess->readAllStandardOutput());
+        for (const QString& line : text.split('\n', Qt::SkipEmptyParts)) {
+            appendGameOutputLine(line.trimmed(), false);
+        }
+    });
+
+    connect(m_gameProcess, &QProcess::readyReadStandardError, this, [this]() {
+        if (!m_gameProcess) return;
+        const QString text = QString::fromUtf8(m_gameProcess->readAllStandardError());
+        for (const QString& line : text.split('\n', Qt::SkipEmptyParts)) {
+            appendGameOutputLine(line.trimmed(), true);
+        }
+    });
+
+    connect(m_gameProcess, &QProcess::errorOccurred, this, [this](QProcess::ProcessError err) {
+        if (err == QProcess::FailedToStart) {
+            m_readinessFallbackTimer.stop();
+            const QString msg = QString("Failed to start Minecraft Java process (%1): %2")
+                                    .arg(m_activeEffectiveConfig.javaSelection.executablePath,
+                                         m_gameProcess ? m_gameProcess->errorString() : "unknown error");
+            appendGameOutputLine("[hikoLauncher ERROR] " + msg, true);
+            closeGameLogFile();
+            if (m_gameProcess) {
+                m_gameProcess->deleteLater();
+                m_gameProcess = nullptr;
+            }
+            failWorkflow("Process Startup Failed", msg, ProfileInstallState::Installed);
+        }
+    });
+
+    connect(m_gameProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+            this, [this](int exitCode, QProcess::ExitStatus status) {
+        m_readinessFallbackTimer.stop();
+
+        // Drain any remaining stdout/stderr
+        if (m_gameProcess) {
+            const QString remOut = QString::fromUtf8(m_gameProcess->readAllStandardOutput());
+            for (const QString& l : remOut.split('\n', Qt::SkipEmptyParts)) appendGameOutputLine(l.trimmed(), false);
+            const QString remErr = QString::fromUtf8(m_gameProcess->readAllStandardError());
+            for (const QString& l : remErr.split('\n', Qt::SkipEmptyParts)) appendGameOutputLine(l.trimmed(), true);
+            m_gameProcess->deleteLater();
+            m_gameProcess = nullptr;
+        }
+
+        const bool crashedExit = (status == QProcess::CrashExit) || (exitCode != 0 && !m_stopRequested);
+        const auto report = analyzeFailureOutput(exitCode, crashedExit, m_recentOutputLines,
+                                                 m_activeProfileCopy.gameDir, m_launchStartUtc);
+
+        appendGameOutputLine(QString("[hikoLauncher] Minecraft process exited with code %1 (%2).")
+                                 .arg(exitCode)
+                                 .arg(report.crashed ? report.category : "Normal exit"),
+                             report.crashed);
+        closeGameLogFile();
+
+        const QString finishedProfileId = m_activeProfileId;
+        if (report.crashed) {
+            emit logMessage(LogSeverity::Error, "Minecraft",
+                            QString("Minecraft exited unexpectedly (code %1): %2 — %3")
+                                .arg(exitCode).arg(report.category, report.summary));
+            setPhase(LaunchWorkflowPhase::Error,
+                     QString("Exited with code %1 (%2)").arg(exitCode).arg(report.category), 0, report.summary);
+        } else {
+            emit logMessage(LogSeverity::Info, "Minecraft",
+                            QString("Minecraft (%1) exited cleanly with code %2.").arg(m_activeProfileCopy.name).arg(exitCode));
+            setPhase(LaunchWorkflowPhase::Idle, "Ready", 0);
+        }
+        emit gameExited(finishedProfileId, report);
+    });
+
+    setPhase(LaunchWorkflowPhase::Launching, QString("Launching Minecraft %1...").arg(m_activeVersionMeta.id), 100);
+    emit logMessage(LogSeverity::Info, "Minecraft",
+                    QString("Starting Minecraft %1 for profile '%2' using Java %3.")
+                        .arg(m_activeVersionMeta.id, m_activeProfileCopy.name,
+                             m_activeEffectiveConfig.javaSelection.version));
+
+    m_gameProcess->start();
+    m_readinessFallbackTimer.start();
+}
+
+void MinecraftLauncherService::appendGameOutputLine(const QString& rawLine, bool isStderr) {
+    if (rawLine.isEmpty()) return;
+
+    // Decode Mojang's Log4j2 XML output (from official client-1.21.2.xml) into crisp human-readable lines
+    QString line = rawLine;
+    QString xmlLevelOverride;
+    if (line.startsWith("<log4j:Event")) {
+        static const QRegularExpression rxLevel(QStringLiteral("level=\"([^\"]+)\""));
+        static const QRegularExpression rxThread(QStringLiteral("thread=\"([^\"]+)\""));
+        const auto ml = rxLevel.match(line);
+        const auto mt = rxThread.match(line);
+        m_xmlEventLevel = ml.hasMatch() ? ml.captured(1) : QString("INFO");
+        m_xmlEventThread = mt.hasMatch() ? mt.captured(1) : QString("main");
+        return;
+    }
+    if (line == "</log4j:Event>") {
+        m_xmlEventLevel.clear();
+        m_xmlEventThread.clear();
+        m_inXmlCdata = false;
+        return;
+    }
+    if (line == "</log4j:Message>" || line == "</log4j:Throwable>" || line == "]]></log4j:Message>" || line == "]]></log4j:Throwable>") {
+        m_inXmlCdata = false;
+        return;
+    }
+    if (line.contains("<log4j:Message><![CDATA[") || line.contains("<log4j:Throwable><![CDATA[")) {
+        const int idx = line.indexOf("<![CDATA[");
+        QString body = line.mid(idx + 9);
+        const int endIdx = body.indexOf("]]></log4j:");
+        if (endIdx >= 0) {
+            body = body.left(endIdx);
+            m_inXmlCdata = false;
+        } else {
+            m_inXmlCdata = true;
+        }
+        body = body.trimmed();
+        if (body.isEmpty()) return;
+        xmlLevelOverride = m_xmlEventLevel;
+        if (!m_xmlEventThread.isEmpty() && !m_xmlEventLevel.isEmpty()) {
+            line = QString("[%1/%2] %3").arg(m_xmlEventThread, m_xmlEventLevel, body);
+        } else {
+            line = body;
+        }
+    } else if (m_inXmlCdata) {
+        const int endIdx = line.indexOf("]]></log4j:");
+        if (endIdx >= 0) {
+            line = line.left(endIdx).trimmed();
+            m_inXmlCdata = false;
+        }
+        if (line.isEmpty()) return;
+        xmlLevelOverride = m_xmlEventLevel;
+    }
+
+    if (m_gameLogFile.isOpen()) {
+        m_gameLogFile.write((line + "\n").toUtf8());
+        m_gameLogFile.flush();
+    }
+
+    LogSeverity sev = isStderr ? LogSeverity::Warning : LogSeverity::Info;
+    if (xmlLevelOverride.compare("ERROR", Qt::CaseInsensitive) == 0 ||
+        xmlLevelOverride.compare("FATAL", Qt::CaseInsensitive) == 0 ||
+        line.contains("/ERROR]", Qt::CaseInsensitive) || line.contains("Exception", Qt::CaseInsensitive) ||
+        line.contains("FATAL", Qt::CaseInsensitive)) {
+        sev = LogSeverity::Error;
+    } else if (xmlLevelOverride.compare("WARN", Qt::CaseInsensitive) == 0 ||
+               line.contains("/WARN]", Qt::CaseInsensitive)) {
+        sev = LogSeverity::Warning;
+    }
+
+    LogEntry entry{nowTimeOnly(), sev, "Minecraft", line};
+    auto& buf = m_profileGameLogs[m_activeProfileId];
+    if (buf.size() >= 1500) buf.removeFirst();
+    buf.push_back(entry);
+
+    if (m_recentOutputLines.size() >= 250) m_recentOutputLines.removeFirst();
+    m_recentOutputLines.push_back(line);
+
+    emit gameLogAdded(m_activeProfileId, entry);
+
+    // Observe real Minecraft runtime readiness signals (never mark Running just because QProcess started!)
+    if (!m_readinessConfirmed && m_phase == LaunchWorkflowPhase::Launching) {
+        if (line.contains("LWJGL Version", Qt::CaseInsensitive) ||
+            line.contains("Setting user:", Qt::CaseInsensitive) ||
+            line.contains("Backend library: LWJGL", Qt::CaseInsensitive)) {
+            m_seenLwjglOrUser = true;
+        }
+        if (line.contains("OpenAL initialized", Qt::CaseInsensitive) ||
+            line.contains("Sound engine started", Qt::CaseInsensitive) ||
+            (line.contains("Created:", Qt::CaseInsensitive) && line.contains("atlas", Qt::CaseInsensitive))) {
+            confirmGameReady();
+        }
+    }
+}
+
+void MinecraftLauncherService::confirmGameReady() {
+    if (m_readinessConfirmed) return;
+    m_readinessConfirmed = true;
+    m_readinessFallbackTimer.stop();
+
+    // Update last_played_at ONLY after a real successful launch is confirmed (§15)
+    if (m_profiles && !m_activeProfileId.isEmpty()) {
+        m_profiles->markProfileLastPlayed(m_activeProfileId);
+    }
+
+    setPhase(LaunchWorkflowPhase::Running,
+             QString("Running Minecraft %1").arg(m_activeVersionMeta.id), 100);
+    emit logMessage(LogSeverity::Info, "Minecraft",
+                    QString("Minecraft %1 runtime initialized cleanly for '%2'.")
+                        .arg(m_activeVersionMeta.id, m_activeProfileCopy.name));
+    emit gameReadyConfirmed(m_activeProfileId);
+}
+
+void MinecraftLauncherService::cancelActiveOperation() {
+    if (!isBusy() && !m_metaReply && !m_downloader.isRunning()) return;
+    m_cancelled = true;
+    m_readinessFallbackTimer.stop();
+    if (m_metaReply) {
+        QNetworkReply* r = m_metaReply;
+        m_metaReply = nullptr;
+        r->abort();
+        r->deleteLater();
+    }
+    if (m_downloader.isRunning()) {
+        m_downloader.cancel();
+    }
+    if (m_phase != LaunchWorkflowPhase::Running && m_phase != LaunchWorkflowPhase::Launching) {
+        setPhase(LaunchWorkflowPhase::Idle, "Ready", 0);
+    }
+}
+
+void MinecraftLauncherService::stopRunningGame(bool forceKill) {
+    if (!m_gameProcess) return;
+    m_stopRequested = true;
+    const qint64 pid = m_gameProcess->processId();
+    if (forceKill) {
+        if (pid > 0) {
+            QProcess::execute("pkill", {"-KILL", "-P", QString::number(pid)});
+        }
+        m_gameProcess->kill();
+    } else {
+        // Also signal wrapped child processes (e.g. when launched via gamemoderun/mangohud)
+        if (pid > 0) {
+            QProcess::execute("pkill", {"-TERM", "-P", QString::number(pid)});
+        }
+        m_gameProcess->terminate();
+        QPointer<QProcess> proc = m_gameProcess;
+        QTimer::singleShot(4500, this, [proc, pid]() {
+            if (proc && proc->state() != QProcess::NotRunning) {
+                if (pid > 0) {
+                    QProcess::execute("pkill", {"-KILL", "-P", QString::number(pid)});
+                }
+                proc->kill();
+            }
+        });
+    }
+}
+
+void MinecraftLauncherService::setPhase(LaunchWorkflowPhase phase,
+                                        const QString& statusText,
+                                        int percent,
+                                        const QString& detail) {
+    m_phase = phase;
+    m_progress.phase = phase;
+    m_progress.profileId = m_activeProfileId;
+    m_progress.profileName = m_activeProfileCopy.name;
+    m_progress.statusText = statusText;
+    m_progress.percent = percent;
+    m_progress.detailText = detail;
+    emit progressChanged(m_progress);
+}
+
+void MinecraftLauncherService::failWorkflow(const QString& title,
+                                            const QString& message,
+                                            ProfileInstallState newState) {
+    if (m_profiles && !m_activeProfileId.isEmpty()) {
+        m_profiles->setProfileInstallState(m_activeProfileId, newState, true);
+    }
+    setPhase(LaunchWorkflowPhase::Error, title, 0, message);
+    emit logMessage(LogSeverity::Error, "Launcher", title + ": " + message);
+    emit operationFailed(m_activeProfileId, title, message);
+}
+
+void MinecraftLauncherService::closeGameLogFile() {
+    if (m_gameLogFile.isOpen()) {
+        m_gameLogFile.flush();
+        m_gameLogFile.close();
+    }
+}
+
+CrashDiagnosticReport MinecraftLauncherService::analyzeFailureOutput(int exitCode,
+                                                                     bool crashedExit,
+                                                                     const QStringList& recentLines,
+                                                                     const QString& gameDir,
+                                                                     const QDateTime& launchStartedUtc) {
+    CrashDiagnosticReport rep;
+    rep.exitCode = exitCode;
+    rep.crashed = crashedExit;
+
+    // Look for a newly created official Minecraft crash report in <gameDir>/crash-reports/
+    if (!gameDir.isEmpty()) {
+        QDir crDir(gameDir + "/crash-reports");
+        if (crDir.exists()) {
+            const auto files = crDir.entryInfoList(QDir::Files, QDir::Time);
+            if (!files.isEmpty()) {
+                const QFileInfo& newest = files.first();
+                if (!launchStartedUtc.isValid() || newest.lastModified().toUTC() >= launchStartedUtc.addSecs(-5)) {
+                    rep.crashReportPath = newest.absoluteFilePath();
+                }
+            }
+        }
+    }
+
+    if (!crashedExit) {
+        rep.category = "Normal Exit";
+        rep.summary = "Minecraft closed cleanly.";
+        return rep;
+    }
+
+    const QString joined = recentLines.join('\n');
+    const QString tail = recentLines.mid(qMax(0, recentLines.size() - 20)).join('\n');
+    rep.technicalDetails = tail;
+
+    if (joined.contains("UnsupportedClassVersionError", Qt::CaseInsensitive) ||
+        joined.contains("has been compiled by a more recent version of the Java Runtime", Qt::CaseInsensitive)) {
+        rep.category = "Incorrect Java Version";
+        rep.summary = "The selected Java runtime is too old or incompatible for this Minecraft version. "
+                      "Enable Automatic Java Selection or choose the required Java major version.";
+    } else if (joined.contains("Unrecognized VM option", Qt::CaseInsensitive) ||
+               joined.contains("Unrecognized option:", Qt::CaseInsensitive) ||
+               joined.contains("Could not create the Java Virtual Machine", Qt::CaseInsensitive)) {
+        rep.category = "Invalid JVM Arguments";
+        rep.summary = "Java rejected one or more configured JVM arguments. Check Global or Profile Launch Arguments.";
+    } else if (joined.contains("OutOfMemoryError", Qt::CaseInsensitive) ||
+               joined.contains("Could not reserve enough space", Qt::CaseInsensitive)) {
+        rep.category = "Insufficient Heap Allocation";
+        rep.summary = "Minecraft ran out of Java heap memory or the system could not allocate the configured -Xmx heap. "
+                      "Adjust Minimum/Maximum RAM in Profile Java & Memory settings.";
+    } else if (joined.contains("UnsatisfiedLinkError", Qt::CaseInsensitive) ||
+               joined.contains("Failed to locate library", Qt::CaseInsensitive)) {
+        rep.category = "Missing Native Libraries";
+        rep.summary = "Required native shared libraries (LWJGL/OpenAL/GLFW) could not be loaded. Run Verify / Repair Files.";
+    } else if (joined.contains("GLFW error", Qt::CaseInsensitive) ||
+               joined.contains("GLX", Qt::CaseInsensitive) ||
+               joined.contains("Unable to initialize OpenGL", Qt::CaseInsensitive) ||
+               joined.contains("Cannot open display", Qt::CaseInsensitive) ||
+               joined.contains("Failed to create window", Qt::CaseInsensitive)) {
+        rep.category = "Graphics Initialization Failure";
+        rep.summary = "Minecraft failed to initialize OpenGL / GLFW display context under the current graphical session.";
+    } else if (joined.contains("NoClassDefFoundError", Qt::CaseInsensitive) ||
+               joined.contains("ClassNotFoundException", Qt::CaseInsensitive)) {
+        rep.category = "Missing Libraries";
+        rep.summary = "A required Java library or class was missing from the classpath. Run Verify / Repair Files.";
+    } else if (joined.contains("ZipException", Qt::CaseInsensitive) ||
+               joined.contains("Invalid CEN header", Qt::CaseInsensitive) ||
+               joined.contains("VerifyError", Qt::CaseInsensitive)) {
+        rep.category = "Corrupted Game Files";
+        rep.summary = "A game JAR or library archive appears corrupted. Run Verify / Repair Files to re-download damaged files.";
+    } else if (joined.contains("UnknownHostException", Qt::CaseInsensitive) ||
+               joined.contains("ConnectException", Qt::CaseInsensitive)) {
+        rep.category = "Network Failure";
+        rep.summary = "A network error occurred during execution.";
+    } else {
+        rep.category = "Unexpected Process Exit";
+        rep.summary = QString("Minecraft terminated unexpectedly with exit code %1. Inspect Profile Logs%2 for technical details.")
+                          .arg(exitCode)
+                          .arg(rep.crashReportPath.isEmpty() ? "" : (" and crash report (" + QFileInfo(rep.crashReportPath).fileName() + ")"));
+    }
+    return rep;
+}
+
+} // namespace hiko

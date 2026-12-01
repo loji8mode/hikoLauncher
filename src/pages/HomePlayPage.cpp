@@ -496,6 +496,13 @@ void HomePlayPage::showProfileContextMenu(const QString& profileId, const QPoint
         }
     });
     menu.addAction("Open Profile Folder", [this, profileId]() { openProfileFolder(profileId); });
+    menu.addAction("Verify / Repair Minecraft Files", [this, profileId]() {
+        QString err;
+        if (!m_state->startVerifyOrRepair(profileId, &err)) {
+            QMessageBox::warning(this, "Verify / Repair", err);
+        }
+    });
+    menu.addAction("View Game Logs...", [this, profileId]() { openEditDialog(profileId, 10); });
     menu.addAction("Create Local Server...", [this, copy]() {
         CreateServerWizard wiz(m_state, 2, copy.name, this);
         wiz.exec();

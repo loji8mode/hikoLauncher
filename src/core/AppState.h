@@ -7,6 +7,7 @@
 #include "JavaInstallerService.h"
 #include "JavaRuntimeService.h"
 #include "LaunchConfig.h"
+#include "MinecraftLauncherService.h"
 #include "MinecraftVersionService.h"
 #include "Models.h"
 #include "ProfileRepository.h"
@@ -57,6 +58,9 @@ public:
 
     JavaInstallerService& javaInstaller() { return m_javaInstaller; }
     const JavaInstallerService& javaInstaller() const { return m_javaInstaller; }
+
+    MinecraftLauncherService& launcherService() { return m_launcherService; }
+    const MinecraftLauncherService& launcherService() const { return m_launcherService; }
 
     // System & Real Java Runtimes (Milestone 2.1)
     const SystemProbeInfo& systemInfo() const { return m_systemInfo; }
@@ -126,11 +130,13 @@ public:
     QString duplicateInstance(const QString& id, const QString& newName = QString(), QString* errorOut = nullptr);
     bool removeTarget(const QString& id, bool deleteLocalFiles = false, QString* errorOut = nullptr);
 
-    // Launch flow status (Honest Milestone 2.0: launching/installing not yet implemented)
+    // Real Vanilla Minecraft Installation & Launching (Milestone 2.2)
     LaunchPhase launchPhase() const { return m_launchPhase; }
     int launchProgress() const { return m_launchProgress; }
     QString launchStatusText() const { return m_launchStatusText; }
     QString launchErrorText() const { return m_launchErrorText; }
+    bool startInstallAndPlay(const QString& profileId, QString* errorOut = nullptr);
+    bool startVerifyOrRepair(const QString& profileId, QString* errorOut = nullptr);
     void cancelMockLaunch();
     void stopMockRunningGame();
 
@@ -224,6 +230,7 @@ private:
     MinecraftVersionService m_versionService;
     JavaRuntimeService m_javaService;
     JavaInstallerService m_javaInstaller;
+    MinecraftLauncherService m_launcherService;
 
     SystemProbeInfo m_systemInfo;
     GlobalSettings m_settings;

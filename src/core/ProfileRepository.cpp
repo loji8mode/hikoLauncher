@@ -706,4 +706,52 @@ int ProfileRepository::clearJavaPathReferences(const QString& executablePath, co
     return affected;
 }
 
+bool ProfileRepository::setProfileInstallState(const QString& id, ProfileInstallState state, bool persistToDb) {
+    auto* p = findById(id);
+    if (!p) return false;
+    if (p->installState == state && !persistToDb) return true;
+
+    p->installState = state;
+    p->installed = (state == ProfileInstallState::Installed);
+    p->sizeText = profileInstallStateName(state);
+
+    // Only persist stable states to SQLite (never persist transient Checking/Downloading/Verifying states)
+    const bool isStableState = (state == ProfileInstallState::NotInstalled ||
+                                state == ProfileInstallState::Installed ||
+                                state == ProfileInstallState::Corrupted ||
+                                state == ProfileInstallState::Failed);
+    if (persistToDb && isStableState && m_db && m_db->isOpen()) {
+        QSqlQuery q(m_db->connection());
+        q.prepare("UPDATE profiles SET install_state = ?, updated_at = ? WHERE id = ?");
+        q.addBindValue(static_cast<int>(state));
+        q.addBindValue(nowIsoUtc());
+        q.addBindValue(id);
+        q.exec();
+    }
+
+    emit profileUpdated(id);
+    emit profilesChanged();
+    return true;
+}
+
+bool ProfileRepository::markProfileLastPlayed(const QString& id, const QString& isoTimestamp) {
+    auto* p = findById(id);
+    if (!p) return false;
+    const QString ts = isoTimestamp.trimmed().isEmpty() ? nowIsoUtc() : isoTimestamp.trimmed();
+    p->lastPlayed = ts;
+    p->updatedAt = ts;
+
+    if (m_db && m_db->isOpen()) {
+        QSqlQuery q(m_db->connection());
+        q.prepare("UPDATE profiles SET last_played_at = ?, updated_at = ? WHERE id = ?");
+        q.addBindValue(ts);
+        q.addBindValue(ts);
+        q.addBindValue(id);
+        q.exec();
+    }
+    emit profileUpdated(id);
+    emit profilesChanged();
+    return true;
+}
+
 } // namespace hiko

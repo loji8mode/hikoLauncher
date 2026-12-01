@@ -156,17 +156,25 @@ inline QString profileOriginName(ProfileOrigin o) {
 
 enum class ProfileInstallState {
     NotInstalled = 0,
-    Installing = 1,
+    Installing = 1,       // Downloading required Minecraft files
     Installed = 2,
-    Corrupted = 3
+    Corrupted = 3,        // Incomplete / needs repair
+    CheckingFiles = 4,
+    WaitingForJava = 5,
+    Verifying = 6,
+    Failed = 7
 };
 
 inline QString profileInstallStateName(ProfileInstallState s) {
     switch (s) {
         case ProfileInstallState::NotInstalled: return "Not Installed";
-        case ProfileInstallState::Installing: return "Installing";
+        case ProfileInstallState::Installing: return "Downloading";
         case ProfileInstallState::Installed: return "Installed";
-        case ProfileInstallState::Corrupted: return "Needs Repair";
+        case ProfileInstallState::Corrupted: return "Incomplete";
+        case ProfileInstallState::CheckingFiles: return "Checking Files";
+        case ProfileInstallState::WaitingForJava: return "Waiting for Java";
+        case ProfileInstallState::Verifying: return "Verifying";
+        case ProfileInstallState::Failed: return "Install Failed";
     }
     return "Not Installed";
 }

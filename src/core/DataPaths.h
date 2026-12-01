@@ -18,10 +18,19 @@ public:
     QString profilesDir() const;
     QString profileRootDir(const QString& profileId) const;
     QString profileGameDir(const QString& profileId) const;
+    QString profileNativesDir(const QString& profileId) const;
+    QString profileLogsDir(const QString& profileId) const;
     QString sharedDir() const;
     QString sharedAssetsDir() const;
+    QString sharedAssetsIndexesDir() const;
+    QString sharedAssetsObjectsDir() const;
+    QString sharedAssetsVirtualDir() const;
     QString sharedLibrariesDir() const;
     QString sharedVersionsDir() const;
+    QString sharedVersionDir(const QString& versionId) const;
+    QString sharedVersionJsonPath(const QString& versionId) const;
+    QString sharedVersionJarPath(const QString& versionId) const;
+    QString sharedLogConfigsDir() const;
     QString sharedJavaDir() const;
     QString mediaDir() const;
     QString iconsDir() const;
@@ -39,6 +48,8 @@ public:
 
     // Security & path safety validators (§12)
     static bool isValidProfileId(const QString& profileId);
+    static bool isValidVersionId(const QString& versionId);
+    static bool isSafeRelativePath(const QString& relPath);
     static bool isPathStrictlyInside(const QString& parentDir, const QString& candidatePath);
     static bool safeRemoveDirectoryInside(const QString& expectedParentDir,
                                           const QString& targetDir,

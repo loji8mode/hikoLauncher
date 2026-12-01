@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 
+#include "../dialogs/JavaInstallDialog.h"
 #include "../dialogs/SecondaryManagerDialogs.h"
 #include "../dialogs/SystemDialogs.h"
 #include "../pages/ContentBrowserPage.h"
@@ -182,24 +183,71 @@ MainWindow::MainWindow(AppState* state, ThemeManager* themeManager, QWidget* par
     connect(m_downloadsBtn, &QPushButton::clicked, this, &MainWindow::openDownloadsManager);
     lbLay->addWidget(m_downloadsBtn);
 
-    // Main Play / Install Button (§4, §15 — honest Milestone 2.0 state, no fake install/launch)
+    // Main Play / Install & Play / Stop Button (Real Milestone 2.2 Vanilla Launch Pipeline)
     m_playBtn = new QPushButton("Play", launchBar);
     m_playBtn->setObjectName("PlayBtn");
     m_playBtn->setMinimumSize(148, 42);
     m_playBtn->setCursor(Qt::PointingHandCursor);
     connect(m_playBtn, &QPushButton::clicked, this, [this]() {
+        auto& ls = m_state->launcherService();
+        if (ls.isRunningGame()) {
+            if (QMessageBox::question(this, "Stop Minecraft",
+                                      "Terminate the running Minecraft process?") == QMessageBox::Yes) {
+                ls.stopRunningGame(false);
+            }
+            return;
+        }
+        if (ls.isBusy()) return;
+
         const auto* t = m_state->selectedTarget();
         if (!t) return;
-        QMessageBox::information(
-            this, "Minecraft Installation & Launching Not Yet Implemented",
-            QString("Profile '%1' (Minecraft %2 • %3) is saved persistently in SQLite with its own isolated game directory:\n%4\n\n"
-                    "Real Minecraft installation and launching will be implemented in Milestone 2.1.")
-                .arg(t->name, t->mcVersion, loaderName(t->loader), t->gameDir));
+
+        QString err;
+        if (!m_state->startInstallAndPlay(t->id, &err)) {
+            QMessageBox::warning(this, "Cannot Launch Profile", err);
+        }
     });
     lbLay->addWidget(m_playBtn);
 
     rootV->addWidget(launchBar);
     setCentralWidget(central);
+
+    // Real launcher service user notifications & Java install offer
+    connect(&m_state->launcherService(), &MinecraftLauncherService::javaInstallRequired,
+            this, [this](const QString& profileId, int recommendedMajor, const QString& reason) {
+        const auto ans = QMessageBox::question(
+            this, "Compatible Java Runtime Required",
+            QString("%1\n\nWould you like to open the Eclipse Adoptium Java %2 installer now?")
+                .arg(reason).arg(recommendedMajor),
+            QMessageBox::Yes | QMessageBox::No);
+        if (ans == QMessageBox::Yes) {
+            JavaInstallDialog dlg(m_state, recommendedMajor, this);
+            if (dlg.exec() == QDialog::Accepted) {
+                QString err;
+                if (!m_state->startInstallAndPlay(profileId, &err)) {
+                    QMessageBox::warning(this, "Cannot Launch Profile", err);
+                }
+            }
+        }
+    });
+    connect(&m_state->launcherService(), &MinecraftLauncherService::operationFailed,
+            this, [this](const QString&, const QString& title, const QString& msg) {
+        if (!m_suppressModalPopups) QMessageBox::warning(this, title, msg);
+    });
+    connect(&m_state->launcherService(), &MinecraftLauncherService::repairFinished,
+            this, [this](const QString&, bool ok, const QString& summary) {
+        if (ok && !m_suppressModalPopups) QMessageBox::information(this, "Files Verified", summary);
+    });
+    connect(&m_state->launcherService(), &MinecraftLauncherService::gameExited,
+            this, [this](const QString&, const CrashDiagnosticReport& rep) {
+        if (!rep.crashed || m_suppressModalPopups) return;
+        QString msg = QString("Category: %1\nExit Code: %2\n\n%3")
+                          .arg(rep.category).arg(rep.exitCode).arg(rep.summary);
+        if (!rep.crashReportPath.isEmpty()) {
+            msg += QString("\n\nCrash Report:\n%1").arg(rep.crashReportPath);
+        }
+        QMessageBox::warning(this, "Minecraft Exited Unexpectedly", msg);
+    });
 
     // Cross-page & dialog signals
     connect(m_serversPage, &LocalServersPage::openServerPolicySettingsRequested, this, [this]() {
@@ -333,20 +381,70 @@ void MainWindow::refreshChrome() {
         m_accountBtn->setText(" No Account\n Click to add");
     }
 
-    // 2. Selected Profile + Honest Install/Launch State in Bottom Launch Panel
-    m_launchBar->hide();
-    m_cancelLaunchBtn->hide();
+    // 2. Selected Profile + Real Install/Launch Progress in Bottom Launch Panel (§15)
+    const auto& lp = m_state->launcherService().progress();
+    const bool busy = m_state->launcherService().isBusy();
+    const bool running = m_state->launcherService().isRunningGame();
+
     if (const auto* t = m_state->selectedTarget()) {
         m_profileIconLbl->setPixmap(IconFactory::targetIcon(*t, 34));
         m_profileNameLbl->setText(t->name);
-        const QString loaderStr = t->loaderVersion.isEmpty()
-                                      ? loaderName(t->loader)
-                                      : QString("%1 %2").arg(loaderName(t->loader), t->loaderVersion);
-        m_profileMetaLbl->setText(QString("MC %1  •  %2  •  %3")
-                                      .arg(t->mcVersion, loaderStr, profileInstallStateName(t->installState)));
-        m_playBtn->setText(t->installed ? "Play (Planned)" : "Install (Planned)");
-        m_playBtn->setEnabled(true);
+
+        if (busy || running) {
+            m_profileMetaLbl->setText(lp.statusText);
+        } else {
+            const QString loaderStr = t->loaderVersion.isEmpty()
+                                          ? loaderName(t->loader)
+                                          : QString("%1 %2").arg(loaderName(t->loader), t->loaderVersion);
+            m_profileMetaLbl->setText(QString("MC %1  •  %2  •  %3")
+                                          .arg(t->mcVersion, loaderStr, profileInstallStateName(t->installState)));
+        }
+
+        const bool showProgress = (lp.phase == LaunchWorkflowPhase::Checking ||
+                                   lp.phase == LaunchWorkflowPhase::Downloading ||
+                                   lp.phase == LaunchWorkflowPhase::Verifying ||
+                                   lp.phase == LaunchWorkflowPhase::Preparing ||
+                                   lp.phase == LaunchWorkflowPhase::Launching);
+        m_launchBar->setVisible(showProgress);
+        if (showProgress) {
+            if (lp.phase == LaunchWorkflowPhase::Checking || lp.phase == LaunchWorkflowPhase::Launching) {
+                m_launchBar->setRange(0, 0);
+            } else {
+                m_launchBar->setRange(0, 100);
+                m_launchBar->setValue(lp.percent);
+            }
+        }
+        m_cancelLaunchBtn->setVisible(busy && !running);
+
+        if (lp.phase == LaunchWorkflowPhase::Running) {
+            m_playBtn->setText("Stop Game");
+            m_playBtn->setEnabled(true);
+        } else if (lp.phase == LaunchWorkflowPhase::Launching) {
+            m_playBtn->setText("Launching...");
+            m_playBtn->setEnabled(true);
+        } else if (lp.phase == LaunchWorkflowPhase::Checking) {
+            m_playBtn->setText("Checking...");
+            m_playBtn->setEnabled(false);
+        } else if (lp.phase == LaunchWorkflowPhase::Downloading) {
+            m_playBtn->setText(QString("Downloading %1%").arg(lp.percent));
+            m_playBtn->setEnabled(false);
+        } else if (lp.phase == LaunchWorkflowPhase::Verifying) {
+            m_playBtn->setText("Verifying...");
+            m_playBtn->setEnabled(false);
+        } else if (lp.phase == LaunchWorkflowPhase::Preparing) {
+            m_playBtn->setText("Preparing...");
+            m_playBtn->setEnabled(false);
+        } else {
+            if (t->loader != LoaderType::Vanilla) {
+                m_playBtn->setText("Loader (M2.3)");
+            } else {
+                m_playBtn->setText(t->installed ? "Play" : "Install && Play");
+            }
+            m_playBtn->setEnabled(true);
+        }
     } else {
+        m_launchBar->hide();
+        m_cancelLaunchBtn->hide();
         m_profileIconLbl->setPixmap(IconFactory::instanceEmblem("cube", 34));
         m_profileNameLbl->setText("No Profile Selected");
         m_profileMetaLbl->setText("Create a profile on Home / Play to get started");

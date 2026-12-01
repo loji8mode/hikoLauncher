@@ -299,7 +299,7 @@ QWidget* InstanceVersionEditorDialog::buildOverviewPage() {
 
     auto* actions = new QHBoxLayout();
     auto* openDir = new QPushButton("Open Game Folder", page);
-    auto* repairBtn = new QPushButton("Verify / Repair (Planned)", page);
+    auto* repairBtn = new QPushButton("Verify / Repair Files", page);
     auto* createSrvBtn = new QPushButton("Create Local Server...", page);
     createSrvBtn->setObjectName("PinkBtn");
     actions->addWidget(openDir);
@@ -317,8 +317,11 @@ QWidget* InstanceVersionEditorDialog::buildOverviewPage() {
         }
     });
     connect(repairBtn, &QPushButton::clicked, this, [this]() {
-        QMessageBox::information(this, "Verify / Repair (Planned)",
-                                 "Minecraft file installation and verification will be implemented in Milestone 2.2.");
+        commitTargetChanges();
+        QString err;
+        if (!m_state->startVerifyOrRepair(m_working.id, &err)) {
+            QMessageBox::warning(this, "Verify / Repair Files", err);
+        }
     });
     connect(createSrvBtn, &QPushButton::clicked, this, [this]() {
         CreateServerWizard wiz(m_state, 2, m_working.name, this);
@@ -1164,8 +1167,27 @@ QWidget* InstanceVersionEditorDialog::buildBackupsPage() {
 }
 
 QWidget* InstanceVersionEditorDialog::buildLogsPage() {
-    m_logsWidget = new LogViewerWidget("Minecraft", m_working.installPath + "/logs/latest.log", this);
-    m_logsWidget->setEntries(m_state->logs());
+    const QString logPath = m_state->launcherService().latestLogPathForProfile(m_working.id);
+    m_logsWidget = new LogViewerWidget("Minecraft", logPath.isEmpty() ? (m_working.installPath + "/logs/latest.log") : logPath, this);
+    const auto& profLogs = m_state->launcherService().gameLogsForProfile(m_working.id);
+    if (!profLogs.isEmpty()) {
+        m_logsWidget->setEntries(profLogs);
+    } else {
+        // If latest.log exists on disk from a previous run, load it cleanly
+        QFile lf(logPath);
+        if (lf.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            const QStringList lines = QString::fromUtf8(lf.readAll()).split('\n', Qt::SkipEmptyParts);
+            m_logsWidget->setRawLines(lines, "Minecraft");
+        } else {
+            m_logsWidget->setEntries(m_state->logs());
+        }
+    }
+    connect(&m_state->launcherService(), &MinecraftLauncherService::gameLogAdded,
+            this, [this](const QString& pid, const LogEntry& entry) {
+        if (pid == m_working.id && m_logsWidget) {
+            m_logsWidget->appendEntry(entry);
+        }
+    });
     return m_logsWidget;
 }
 

@@ -41,6 +41,10 @@ public:
     QStringList profileNamesReferencingJavaPath(const QString& executablePath, const QString& canonicalPath = QString()) const;
     int clearJavaPathReferences(const QString& executablePath, const QString& canonicalPath = QString());
 
+    // Real installation state & last-played updates (Milestone 2.2)
+    bool setProfileInstallState(const QString& id, ProfileInstallState state, bool persistToDb = true);
+    bool markProfileLastPlayed(const QString& id, const QString& isoTimestamp = QString());
+
     // Refresh real on-disk content listings (mods, saves, resourcepacks, shaderpacks, datapacks)
     void refreshDiskContent(const QString& id);
 

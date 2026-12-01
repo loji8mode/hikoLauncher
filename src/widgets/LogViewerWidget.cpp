@@ -1,9 +1,12 @@
 #include "LogViewerWidget.h"
+#include "../core/DirectoryOpener.h"
 
 #include <QApplication>
 #include <QClipboard>
+#include <QDir>
 #include <QFile>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QHBoxLayout>
 #include <QMessageBox>
 #include <QScrollBar>
@@ -46,8 +49,8 @@ LogViewerWidget::LogViewerWidget(const QString& sourceFilter,
 
     auto* copyBtn = new QPushButton("Copy", this);
     auto* exportBtn = new QPushButton("Save / Export", this);
-    auto* openBtn = new QPushButton("Open Log File", this);
-    openBtn->setToolTip("Mock path: " + m_logFilePath);
+    auto* openBtn = new QPushButton("Open Logs Folder", this);
+    openBtn->setToolTip("Open logs folder: " + QFileInfo(m_logFilePath).absolutePath());
 
     bar->addWidget(m_searchEdit, 1);
     bar->addWidget(m_severityCombo);
@@ -81,13 +84,25 @@ LogViewerWidget::LogViewerWidget(const QString& sourceFilter,
     connect(copyBtn, &QPushButton::clicked, this, &LogViewerWidget::copyAll);
     connect(exportBtn, &QPushButton::clicked, this, &LogViewerWidget::exportToFile);
     connect(openBtn, &QPushButton::clicked, this, [this]() {
-        QMessageBox::information(this, "Open Log File (Mock)",
-                                 QString("In the real backend, this opens the native log file:\n%1").arg(m_logFilePath));
+        QString targetDir = m_logFilePath;
+        if (targetDir.startsWith("~/")) targetDir = QDir::homePath() + targetDir.mid(1);
+        const QFileInfo fi(targetDir);
+        const QString dirPath = fi.isDir() ? fi.absoluteFilePath() : fi.absolutePath();
+        const auto res = DirectoryOpener::openDirectory(dirPath, true);
+        if (!res.ok) {
+            QMessageBox::warning(this, "Unable to Open Logs Folder", res.errorMessage);
+        }
     });
 }
 
 void LogViewerWidget::setEntries(const QVector<LogEntry>& entries) {
     m_entries = entries;
+    refreshDisplay();
+}
+
+void LogViewerWidget::appendEntry(const LogEntry& entry) {
+    if (m_entries.size() >= 1500) m_entries.removeFirst();
+    m_entries.push_back(entry);
     refreshDisplay();
 }
 
@@ -132,11 +147,33 @@ void LogViewerWidget::refreshDisplay() {
         out << formatted;
 
         if (deterministicHint.isEmpty()) {
-            if (e.message.contains("Missing required dependency", Qt::CaseInsensitive) ||
-                e.message.contains("requires Balm", Qt::CaseInsensitive)) {
-                deterministicHint = "Known Error Pattern (Deterministic): A required mod dependency is missing. Open the instance's Mods tab or Content Browser to install the missing library.";
+            if (e.message.contains("UnsupportedClassVersionError", Qt::CaseInsensitive) ||
+                e.message.contains("more recent version of the Java Runtime", Qt::CaseInsensitive)) {
+                deterministicHint = "Diagnostic Hint (Deterministic): Java version mismatch. Enable Automatic Java Selection or select the required Java major version in Profile → Java & Memory.";
+            } else if (e.message.contains("Unrecognized VM option", Qt::CaseInsensitive) ||
+                       e.message.contains("Could not create the Java Virtual Machine", Qt::CaseInsensitive)) {
+                deterministicHint = "Diagnostic Hint (Deterministic): Invalid JVM argument detected. Review Global or Profile Launch Arguments.";
+            } else if (e.message.contains("OutOfMemoryError", Qt::CaseInsensitive) ||
+                       e.message.contains("Could not reserve enough space", Qt::CaseInsensitive)) {
+                deterministicHint = "Diagnostic Hint (Deterministic): Insufficient heap memory (-Xmx). Adjust memory allocation in Profile → Java & Memory.";
+            } else if (e.message.contains("UnsatisfiedLinkError", Qt::CaseInsensitive) ||
+                       e.message.contains("Failed to locate library", Qt::CaseInsensitive)) {
+                deterministicHint = "Diagnostic Hint (Deterministic): Missing native library (LWJGL/GLFW/OpenAL). Run Verify / Repair Files on this profile.";
+            } else if (e.message.contains("GLFW error", Qt::CaseInsensitive) ||
+                       e.message.contains("Unable to initialize OpenGL", Qt::CaseInsensitive) ||
+                       e.message.contains("Cannot open display", Qt::CaseInsensitive)) {
+                deterministicHint = "Diagnostic Hint (Deterministic): OpenGL / X11 graphics initialization failure. Verify DISPLAY and GPU drivers.";
+            } else if (e.message.contains("ZipException", Qt::CaseInsensitive) ||
+                       e.message.contains("Invalid CEN header", Qt::CaseInsensitive)) {
+                deterministicHint = "Diagnostic Hint (Deterministic): Corrupted JAR/archive detected. Run Verify / Repair Files to re-download damaged files.";
+            } else if (e.message.contains("NoClassDefFoundError", Qt::CaseInsensitive) ||
+                       e.message.contains("ClassNotFoundException", Qt::CaseInsensitive)) {
+                deterministicHint = "Diagnostic Hint (Deterministic): Missing library class on classpath. Run Verify / Repair Files.";
+            } else if (e.message.contains("Missing required dependency", Qt::CaseInsensitive) ||
+                       e.message.contains("requires Balm", Qt::CaseInsensitive)) {
+                deterministicHint = "Diagnostic Hint (Deterministic): A required mod dependency is missing. Open the profile's Mods tab to review dependencies.";
             } else if (e.message.contains("API key", Qt::CaseInsensitive)) {
-                deterministicHint = "Known Error Pattern (Deterministic): Provider API key is missing. Configure credentials in Settings -> Content Sources or use Modrinth.";
+                deterministicHint = "Diagnostic Hint (Deterministic): Provider API key is missing. Configure credentials in Settings -> Content Sources.";
             }
         }
     }

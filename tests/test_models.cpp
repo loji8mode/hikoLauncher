@@ -1,16 +1,23 @@
 #include "core/AccountRepository.h"
 #include "core/AppState.h"
+#include "core/ArchiveExtractor.h"
 #include "core/DataPaths.h"
 #include "core/Database.h"
 #include "core/DirectoryOpener.h"
+#include "core/DownloadManager.h"
 #include "core/JavaInstallerService.h"
 #include "core/JavaRuntimeService.h"
 #include "core/LaunchConfig.h"
+#include "core/MinecraftLaunchBuilder.h"
+#include "core/MinecraftLauncherService.h"
+#include "core/MinecraftMetadata.h"
 #include "core/MinecraftVersionService.h"
 #include "core/ProfileRepository.h"
 #include "widgets/ProfileMediaManager.h"
 
+#include <QCryptographicHash>
 #include <QDir>
+#include <QUrl>
 #include <QEventLoop>
 #include <QFile>
 #include <QGuiApplication>
@@ -701,6 +708,387 @@ int main(int argc, char* argv[]) {
         CHECK(!prog.isEmpty() && args.size() == 1, "Parsed args must preserve single structured argument with spaces & Unicode");
     }
 
-    std::cout << "hiko_models_test PASSED (all 17 Milestone 2.0 + 2.1 persistence, migration, account, Java, launch config & directory safety suites verified)\n";
+    // =========================================================================
+    // MILESTONE 2.2 SUITES (18 - 23) — REAL VANILLA MINECRAFT INSTALL & LAUNCH
+    // =========================================================================
+
+    // 18. Modern & Legacy Minecraft metadata parsing, Linux x86_64 rules, native classifiers & asset index (§5, §8, §9, §20)
+    {
+        const QByteArray modernJson = R"({
+            "id": "1.21.4",
+            "type": "release",
+            "mainClass": "net.minecraft.client.main.Main",
+            "assets": "19",
+            "assetIndex": {
+                "id": "19",
+                "sha1": "6fc29083938965cb8374a1362f1d3be7c95b94c1",
+                "size": 464918,
+                "totalSize": 425712323,
+                "url": "https://piston-meta.mojang.com/v1/packages/6fc29083938965cb8374a1362f1d3be7c95b94c1/19.json"
+            },
+            "downloads": {
+                "client": {
+                    "sha1": "a7e5a6024bfd3cd614625aa05629adf760020304",
+                    "size": 28335587,
+                    "url": "https://piston-data.mojang.com/v1/objects/a7e5a6024bfd3cd614625aa05629adf760020304/client.jar"
+                }
+            },
+            "javaVersion": { "component": "java-runtime-delta", "majorVersion": 21 },
+            "logging": {
+                "client": {
+                    "argument": "-Dlog4j.configurationFile=${path}",
+                    "type": "log4j2-xml",
+                    "file": {
+                        "id": "client-1.21.2.xml",
+                        "sha1": "39384bd14c0606d812afec88d8aff595b2587dd9",
+                        "size": 1073,
+                        "url": "https://piston-data.mojang.com/v1/objects/39384bd14c0606d812afec88d8aff595b2587dd9/client-1.21.2.xml"
+                    }
+                }
+            },
+            "arguments": {
+                "jvm": [
+                    { "rules": [{ "action": "allow", "os": { "name": "osx" } }], "value": ["-XstartOnFirstThread"] },
+                    { "rules": [{ "action": "allow", "os": { "name": "windows" } }], "value": "-XX:HeapDumpPath=win" },
+                    "-Djava.library.path=${natives_directory}",
+                    "-Dminecraft.launcher.brand=${launcher_name}",
+                    "-cp", "${classpath}"
+                ],
+                "game": [
+                    "--username", "${auth_player_name}",
+                    "--version", "${version_name}",
+                    "--gameDir", "${game_directory}",
+                    "--assetsDir", "${assets_root}",
+                    "--assetIndex", "${assets_index_name}",
+                    "--uuid", "${auth_uuid}",
+                    "--accessToken", "${auth_access_token}",
+                    "--userType", "${user_type}",
+                    "--versionType", "${version_type}",
+                    { "rules": [{ "action": "allow", "features": { "has_custom_resolution": true } }], "value": ["--width", "${resolution_width}", "--height", "${resolution_height}"] }
+                ]
+            },
+            "libraries": [
+                {
+                    "name": "org.lwjgl:lwjgl:3.3.3",
+                    "downloads": { "artifact": { "path": "org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3.jar", "sha1": "1111111111111111111111111111111111111111", "size": 100, "url": "https://libraries.minecraft.net/org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3.jar" } }
+                },
+                {
+                    "name": "org.lwjgl:lwjgl:3.3.3:natives-linux",
+                    "rules": [{ "action": "allow", "os": { "name": "linux" } }],
+                    "downloads": { "artifact": { "path": "org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3-natives-linux.jar", "sha1": "2222222222222222222222222222222222222222", "size": 200, "url": "https://libraries.minecraft.net/org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3-natives-linux.jar" } }
+                },
+                {
+                    "name": "org.lwjgl:lwjgl:3.3.3:natives-linux-arm64",
+                    "rules": [{ "action": "allow", "os": { "name": "linux" } }],
+                    "downloads": { "artifact": { "path": "org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3-natives-linux-arm64.jar", "sha1": "3333333333333333333333333333333333333333", "size": 200, "url": "https://libraries.minecraft.net/org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3-natives-linux-arm64.jar" } }
+                },
+                {
+                    "name": "org.lwjgl:lwjgl:3.3.3:natives-windows",
+                    "rules": [{ "action": "allow", "os": { "name": "windows" } }],
+                    "downloads": { "artifact": { "path": "org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3-natives-windows.jar", "sha1": "4444444444444444444444444444444444444444", "size": 200, "url": "https://libraries.minecraft.net/org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3-natives-windows.jar" } }
+                }
+            ]
+        })";
+
+        hiko::PlatformRuleContext linuxX64;
+        linuxX64.osName = "linux";
+        linuxX64.osArch = "x86_64";
+
+        hiko::VersionPackageMetadata meta;
+        QString err;
+        CHECK(hiko::MinecraftMetadata::parseVersionPackageJson(modernJson, &meta, &err, linuxX64),
+              "Modern 1.21.4 metadata JSON must parse cleanly");
+        CHECK(meta.usesModernArguments && meta.javaRequirement.recommendedMajor == 21 && meta.logging.present,
+              "Modern metadata fields must populate accurately");
+
+        const auto selectedLibs = hiko::MinecraftMetadata::selectLibrariesForPlatform(meta, linuxX64);
+        CHECK(selectedLibs.size() == 2, "Linux x86_64 selection must keep lwjgl + natives-linux and exclude arm64 & windows");
+
+        // Legacy 1.12.2 format with minecraftArguments + downloads.classifiers["natives-linux"]
+        const QByteArray legacyJson = R"({
+            "id": "1.12.2",
+            "type": "release",
+            "mainClass": "net.minecraft.client.main.Main",
+            "assets": "1.12",
+            "assetIndex": {
+                "id": "1.12",
+                "sha1": "a21e1ded1a24ea1548dd8db0cf30b6acb02655a9",
+                "size": 143136,
+                "url": "https://piston-meta.mojang.com/v1/packages/a21e1ded1a24ea1548dd8db0cf30b6acb02655a9/1.12.json"
+            },
+            "downloads": {
+                "client": {
+                    "sha1": "0f275bc1547d01fa5f56ba34bdc87d981ee12daf",
+                    "size": 10180113,
+                    "url": "https://piston-data.mojang.com/v1/objects/0f275bc1547d01fa5f56ba34bdc87d981ee12daf/client.jar"
+                }
+            },
+            "minecraftArguments": "--username ${auth_player_name} --version ${version_name} --gameDir ${game_directory} --assetsDir ${assets_root} --assetIndex ${assets_index_name} --uuid ${auth_uuid} --accessToken ${auth_access_token} --userType ${user_type}",
+            "libraries": [
+                {
+                    "name": "org.lwjgl.lwjgl:lwjgl-platform:2.9.4",
+                    "natives": { "linux": "natives-linux", "windows": "natives-windows" },
+                    "extract": { "exclude": ["META-INF/"] },
+                    "downloads": {
+                        "classifiers": {
+                            "natives-linux": {
+                                "path": "org/lwjgl/lwjgl/lwjgl-platform/2.9.4/lwjgl-platform-2.9.4-natives-linux.jar",
+                                "sha1": "5555555555555555555555555555555555555555",
+                                "size": 500,
+                                "url": "https://libraries.minecraft.net/org/lwjgl/lwjgl/lwjgl-platform/2.9.4/lwjgl-platform-2.9.4-natives-linux.jar"
+                            }
+                        }
+                    }
+                }
+            ]
+        })";
+
+        hiko::VersionPackageMetadata legacyMeta;
+        CHECK(hiko::MinecraftMetadata::parseVersionPackageJson(legacyJson, &legacyMeta, &err, linuxX64),
+              "Legacy 1.12.2 metadata JSON must parse cleanly");
+        CHECK(!legacyMeta.usesModernArguments && legacyMeta.javaRequirement.recommendedMajor == 8,
+              "Legacy metadata must use minecraftArguments and Java 8 fallback");
+        const auto legacyLibs = hiko::MinecraftMetadata::selectLibrariesForPlatform(legacyMeta, linuxX64);
+        CHECK(legacyLibs.size() == 1 && legacyLibs.first().hasNativeClassifier &&
+                  legacyLibs.first().extractExcludes.contains("META-INF/"),
+              "Legacy native classifier and extract exclusions must parse accurately");
+
+        // Asset index parsing + path traversal blocking
+        const QByteArray goodAssets = R"({
+            "objects": {
+                "icons/icon_16x16.png": { "hash": "bdf48ef6b5d0d23bbb02e17d04865216179f510a", "size": 3665 }
+            }
+        })";
+        hiko::AssetIndexData aiData;
+        CHECK(hiko::MinecraftMetadata::parseAssetIndexJson(goodAssets, "19", &aiData, &err),
+              "Valid asset index JSON must parse");
+        CHECK(aiData.objects.size() == 1 &&
+                  aiData.objects.first().relativeObjectPath() == "bd/bdf48ef6b5d0d23bbb02e17d04865216179f510a",
+              "Asset object relative path must use 2-char hash prefix");
+
+        const QByteArray evilAssets = R"({
+            "objects": {
+                "../../etc/evil.txt": { "hash": "bdf48ef6b5d0d23bbb02e17d04865216179f510a", "size": 10 }
+            }
+        })";
+        CHECK(!hiko::MinecraftMetadata::parseAssetIndexJson(evilAssets, "19", &aiData, &err),
+              "Asset index containing path traversal must be rejected");
+    }
+
+    // 19. DownloadManager: queue, deduplication, SHA-1 validation, existing-valid reuse, corrupt protection & offline check (§7, §17)
+    {
+        QTemporaryDir dlTmp;
+        CHECK(dlTmp.isValid(), "Download temp dir");
+
+        const QByteArray payloadA = "hiko-minecraft-valid-library-bytes-A";
+        const QString shaA = QString::fromLatin1(QCryptographicHash::hash(payloadA, QCryptographicHash::Sha1).toHex()).toLower();
+        const QString srcA = dlTmp.filePath("srcA.jar");
+        {
+            QFile f(srcA);
+            CHECK(f.open(QIODevice::WriteOnly), "Write srcA");
+            f.write(payloadA);
+            f.close();
+        }
+        const QString dstA = dlTmp.filePath("shared/libraries/a.jar");
+
+        // Duplicate requests pointing to dstA must coalesce and download once
+        hiko::DownloadRequest reqA;
+        reqA.url = QUrl::fromLocalFile(srcA).toString();
+        reqA.destPath = dstA;
+        reqA.expectedSha1 = shaA;
+        reqA.expectedSize = payloadA.size();
+        reqA.label = "a.jar";
+
+        hiko::DownloadManager dm;
+        hiko::DownloadBatchResult res1;
+        bool finished1 = false;
+        QEventLoop loop1;
+        QObject::connect(&dm, &hiko::DownloadManager::batchFinished, [&](const hiko::DownloadBatchResult& r) {
+            res1 = r;
+            finished1 = true;
+            loop1.quit();
+        });
+        dm.startBatch({reqA, reqA}, false);
+        if (!finished1) loop1.exec();
+        CHECK(res1.ok && res1.downloadedCount == 1 && res1.skippedValidCount == 0 && QFile::exists(dstA),
+              "Duplicate concurrent requests must deduplicate and publish validated file");
+
+        // Second batch must skip already-valid file with ZERO network transfers (even in offline mode!)
+        hiko::DownloadBatchResult res2;
+        bool finished2 = false;
+        QEventLoop loop2;
+        QObject::disconnect(&dm, &hiko::DownloadManager::batchFinished, nullptr, nullptr);
+        QObject::connect(&dm, &hiko::DownloadManager::batchFinished, [&](const hiko::DownloadBatchResult& r) {
+            res2 = r;
+            finished2 = true;
+            loop2.quit();
+        });
+        dm.startBatch({reqA}, true);
+        if (!finished2) loop2.exec();
+        CHECK(res2.ok && res2.skippedValidCount == 1 && res2.downloadedCount == 0,
+              "Already-valid shared file must be reused offline with zero downloads");
+
+        // SHA-1 mismatch must FAIL and NEVER corrupt/overwrite an existing valid file!
+        hiko::DownloadRequest badReq = reqA;
+        badReq.expectedSha1 = "0000000000000000000000000000000000000000";
+        badReq.maxRetries = 0;
+        hiko::DownloadBatchResult res3;
+        bool finished3 = false;
+        QEventLoop loop3;
+        QObject::disconnect(&dm, &hiko::DownloadManager::batchFinished, nullptr, nullptr);
+        QObject::connect(&dm, &hiko::DownloadManager::batchFinished, [&](const hiko::DownloadBatchResult& r) {
+            res3 = r;
+            finished3 = true;
+            loop3.quit();
+        });
+        dm.startBatch({badReq}, false);
+        if (!finished3) loop3.exec();
+        CHECK(!res3.ok && res3.failedCount == 1, "SHA-1 mismatch must fail batch");
+        CHECK(hiko::DownloadManager::isFileValidOnDisk(dstA, shaA, payloadA.size()),
+              "Existing valid file must NEVER be replaced by a failed/corrupted download");
+    }
+
+    // 20. Safe ZIP native extraction validator & legacy virtual asset reconstruction (§8, §9)
+    {
+        QString entryPath, reason;
+        CHECK(hiko::ArchiveExtractor::validateZipEntry(
+                  "-rwxr-xr-x  2.0 unx    65536 b- defN 24-Jan-01 00:00 liblwjgl.so", &entryPath, &reason) &&
+                  entryPath == "liblwjgl.so",
+              "Safe native .so entry must pass");
+        CHECK(!hiko::ArchiveExtractor::validateZipEntry(
+                  "-rw-r--r--  2.0 unx       10 b- defN 24-Jan-01 00:00 ../../escape.so", &entryPath, &reason),
+              "Path-traversal ZIP entry must be blocked");
+        CHECK(!hiko::ArchiveExtractor::validateZipEntry(
+                  "lrwxrwxrwx  3.0 unx       12 t- stor 24-Jan-01 00:00 evil.so", &entryPath, &reason),
+              "Symlink ZIP entry must be blocked");
+
+        // Legacy virtual asset reconstruction
+        QTemporaryDir virtTmp;
+        const QString objsDir = virtTmp.filePath("objects");
+        const QString virtDir = virtTmp.filePath("virtual");
+        const QByteArray iconBytes = "PNG-TEST";
+        const QString h = QString::fromLatin1(QCryptographicHash::hash(iconBytes, QCryptographicHash::Sha1).toHex()).toLower();
+        QDir().mkpath(objsDir + "/" + h.left(2));
+        {
+            QFile f(objsDir + "/" + h.left(2) + "/" + h);
+            CHECK(f.open(QIODevice::WriteOnly), "Write asset object");
+            f.write(iconBytes);
+            f.close();
+        }
+        hiko::AssetIndexData idx;
+        idx.id = "legacy";
+        idx.isVirtual = true;
+        idx.objects.push_back({"icons/icon_16x16.png", h, iconBytes.size()});
+        QString recErr;
+        CHECK(hiko::ArchiveExtractor::reconstructLegacyAssets(idx, objsDir, virtDir, &recErr),
+              "Legacy virtual asset reconstruction must succeed");
+        CHECK(QFile::exists(virtDir + "/icons/icon_16x16.png"), "Virtual asset must exist at logical path");
+    }
+
+    // 21. Launch Argument Builder: modern + legacy, offline UUIDv3, spaces/Unicode paths, unresolved placeholder & redaction (§12, §13)
+    {
+        // Known RFC 4122 UUIDv3 for "OfflinePlayer:Notch" (deterministic 32-char lowercase hex)
+        const QString uuid1 = hiko::MinecraftLaunchBuilder::offlineUuidForUsername("Nelyvant");
+        const QString uuid2 = hiko::MinecraftLaunchBuilder::offlineUuidForUsername("Nelyvant");
+        CHECK(uuid1.size() == 32 && uuid1 == uuid2 && uuid1[12] == '3',
+              "Offline player UUID must be deterministic RFC 4122 UUIDv3");
+
+        hiko::LaunchBuildInput in;
+        in.versionMeta.id = "1.21.4";
+        in.versionMeta.type = "release";
+        in.versionMeta.mainClass = "net.minecraft.client.main.Main";
+        in.versionMeta.assetsId = "19";
+        in.versionMeta.usesModernArguments = true;
+        in.versionMeta.jvmArguments = {
+            {{}, {"-Djava.library.path=${natives_directory}"}},
+            {{}, {"-cp", "${classpath}"}}
+        };
+        in.versionMeta.gameArguments = {
+            {{}, {"--username", "${auth_player_name}", "--uuid", "${auth_uuid}", "--accessToken", "${auth_access_token}", "--gameDir", "${game_directory}"}}
+        };
+        in.effectiveConfig.hasAccount = true;
+        in.effectiveConfig.accountUsername = "Nelyvant";
+        in.effectiveConfig.accountType = hiko::AccountType::Local;
+        in.effectiveConfig.javaSelection.found = true;
+        in.effectiveConfig.javaSelection.compatible = true;
+        in.effectiveConfig.javaSelection.executablePath = "/usr/lib/jvm/java-21-openjdk/bin/java";
+        in.effectiveConfig.memoryValidation.valid = true;
+        in.effectiveConfig.minRamMb = 1024;
+        in.effectiveConfig.maxRamMb = 4096;
+        in.effectiveConfig.jvmArguments = {"-Xms1024M", "-Xmx4096M", "-XX:+UseG1GC"};
+        in.effectiveConfig.windowWidth = 1280;
+        in.effectiveConfig.windowHeight = 720;
+        in.gameDirectory = "/tmp/Space Dir — Сакура/game";
+        in.nativesDirectory = "/tmp/Space Dir — Сакура/natives";
+        in.assetsRootDirectory = "/tmp/Space Dir — Сакура/assets";
+        in.librariesDirectory = "/tmp/Space Dir — Сакура/libraries";
+        in.clientJarPath = "/tmp/Space Dir — Сакура/versions/1.21.4/1.21.4.jar";
+
+        const auto built = hiko::MinecraftLaunchBuilder::buildCommand(in);
+        CHECK(built.ok && built.program == "/usr/lib/jvm/java-21-openjdk/bin/java",
+              "Modern launch command build must succeed");
+        CHECK(built.arguments.contains("/tmp/Space Dir — Сакура/game"),
+              "Structured argument list must preserve spaces & Unicode without shell splitting");
+        CHECK(built.arguments.contains("net.minecraft.client.main.Main"), "Main class must be present");
+        CHECK(built.redactedDisplaySummary.contains("--accessToken [REDACTED]"),
+              "Redacted log summary must mask access token");
+
+        // Unresolved placeholder must be caught and rejected!
+        in.versionMeta.gameArguments.push_back({{}, {"--broken", "${unknown_placeholder}"}});
+        const auto badBuilt = hiko::MinecraftLaunchBuilder::buildCommand(in);
+        CHECK(!badBuilt.ok && badBuilt.unresolvedPlaceholders.contains("${unknown_placeholder}"),
+              "Unresolved placeholders must fail buildCommand cleanly");
+    }
+
+    // 22. Deterministic crash failure analysis (§16)
+    {
+        const auto javaErr = hiko::MinecraftLauncherService::analyzeFailureOutput(
+            1, true, {"java.lang.UnsupportedClassVersionError: class file version 65.0"}, "", QDateTime());
+        CHECK(javaErr.crashed && javaErr.category == "Incorrect Java Version", "Must classify Java version mismatch");
+
+        const auto oomErr = hiko::MinecraftLauncherService::analyzeFailureOutput(
+            1, true, {"java.lang.OutOfMemoryError: Java heap space"}, "", QDateTime());
+        CHECK(oomErr.crashed && oomErr.category == "Insufficient Heap Allocation", "Must classify OOM error");
+
+        const auto glErr = hiko::MinecraftLauncherService::analyzeFailureOutput(
+            1, true, {"GLFW error 65542: GLX: Failed to create context"}, "", QDateTime());
+        CHECK(glErr.crashed && glErr.category == "Graphics Initialization Failure", "Must classify GLFW/OpenGL failure");
+
+        const auto okExit = hiko::MinecraftLauncherService::analyzeFailureOutput(0, false, {"Stopping!"}, "", QDateTime());
+        CHECK(!okExit.crashed && okExit.category == "Normal Exit", "Exit code 0 must classify as Normal Exit");
+    }
+
+    // 23. Targeted Repair safety: preserves worlds/mods/config & honest offline missing-file error (§10, §17)
+    {
+        QTemporaryDir repDir;
+        hiko::AppState st(repDir.path(), false);
+        st.setOfflineMode(true);
+
+        hiko::GameProfile gp;
+        gp.name = "Repair Safety Profile";
+        gp.mcVersion = "1.21.4";
+        gp.loader = hiko::LoaderType::Vanilla;
+        const QString pid = st.addProfile(gp, true);
+        const QString worldFile = st.findTarget(pid)->gameDir + "/saves/MyWorld/level.dat";
+        QDir().mkpath(QFileInfo(worldFile).absolutePath());
+        {
+            QFile wf(worldFile);
+            CHECK(wf.open(QIODevice::WriteOnly), "Create disposable world file");
+            wf.write("precious-world-data");
+            wf.close();
+        }
+
+        // Offline repair without cached metadata must fail cleanly AND keep world data 100% untouched!
+        bool failedSignal = false;
+        QObject::connect(&st.launcherService(), &hiko::MinecraftLauncherService::operationFailed,
+                         [&](const QString&, const QString&, const QString&) { failedSignal = true; });
+        st.startVerifyOrRepair(pid);
+        CHECK(failedSignal, "Offline verify without cached metadata must report missing cache");
+        QFile checkWf(worldFile);
+        CHECK(checkWf.exists() && checkWf.open(QIODevice::ReadOnly) && checkWf.readAll() == "precious-world-data",
+              "Verify/Repair must NEVER delete or alter profile worlds or mutable files");
+    }
+
+    std::cout << "hiko_models_test PASSED (all 23 Milestone 2.0 + 2.1 + 2.2 persistence, Java, metadata, downloader, launch & safety suites verified)\n";
     return 0;
 }

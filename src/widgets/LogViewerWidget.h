@@ -20,6 +20,7 @@ public:
                              QWidget* parent = nullptr);
 
     void setEntries(const QVector<LogEntry>& entries);
+    void appendEntry(const LogEntry& entry);
     void setRawLines(const QStringList& lines, const QString& sourceName = "Console");
 
 private slots:

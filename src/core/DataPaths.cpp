@@ -38,10 +38,40 @@ QString DataPaths::profileGameDir(const QString& profileId) const {
     return root.isEmpty() ? QString() : (root + "/game");
 }
 
+QString DataPaths::profileNativesDir(const QString& profileId) const {
+    const QString root = profileRootDir(profileId);
+    return root.isEmpty() ? QString() : (root + "/natives");
+}
+
+QString DataPaths::profileLogsDir(const QString& profileId) const {
+    const QString root = profileRootDir(profileId);
+    return root.isEmpty() ? QString() : (root + "/logs");
+}
+
 QString DataPaths::sharedDir() const { return m_rootDir + "/shared"; }
 QString DataPaths::sharedAssetsDir() const { return sharedDir() + "/assets"; }
+QString DataPaths::sharedAssetsIndexesDir() const { return sharedAssetsDir() + "/indexes"; }
+QString DataPaths::sharedAssetsObjectsDir() const { return sharedAssetsDir() + "/objects"; }
+QString DataPaths::sharedAssetsVirtualDir() const { return sharedAssetsDir() + "/virtual"; }
 QString DataPaths::sharedLibrariesDir() const { return sharedDir() + "/libraries"; }
 QString DataPaths::sharedVersionsDir() const { return sharedDir() + "/versions"; }
+
+QString DataPaths::sharedVersionDir(const QString& versionId) const {
+    if (!isValidVersionId(versionId)) return {};
+    return sharedVersionsDir() + "/" + versionId;
+}
+
+QString DataPaths::sharedVersionJsonPath(const QString& versionId) const {
+    const QString dir = sharedVersionDir(versionId);
+    return dir.isEmpty() ? QString() : (dir + "/" + versionId + ".json");
+}
+
+QString DataPaths::sharedVersionJarPath(const QString& versionId) const {
+    const QString dir = sharedVersionDir(versionId);
+    return dir.isEmpty() ? QString() : (dir + "/" + versionId + ".jar");
+}
+
+QString DataPaths::sharedLogConfigsDir() const { return sharedAssetsDir() + "/log_configs"; }
 QString DataPaths::sharedJavaDir() const { return sharedDir() + "/java"; }
 QString DataPaths::mediaDir() const { return m_rootDir + "/media"; }
 QString DataPaths::iconsDir() const { return mediaDir() + "/icons"; }
@@ -71,6 +101,25 @@ bool DataPaths::isValidProfileId(const QString& profileId) {
     if (profileId.isEmpty() || profileId.size() > 64) return false;
     static const QRegularExpression re("^[A-Za-z0-9][A-Za-z0-9_-]{3,63}$");
     return re.match(profileId).hasMatch();
+}
+
+bool DataPaths::isValidVersionId(const QString& versionId) {
+    if (versionId.isEmpty() || versionId.size() > 96) return false;
+    if (versionId.contains("..") || versionId.contains('/') || versionId.contains('\\')) return false;
+    static const QRegularExpression rx("^[A-Za-z0-9._ +-]+$");
+    return rx.match(versionId).hasMatch();
+}
+
+bool DataPaths::isSafeRelativePath(const QString& relPath) {
+    if (relPath.isEmpty()) return false;
+    if (relPath.startsWith('/') || relPath.startsWith('\\')) return false;
+    if (relPath.contains('\\')) return false;
+    const QStringList parts = relPath.split('/', Qt::SkipEmptyParts);
+    if (parts.isEmpty()) return false;
+    for (const QString& p : parts) {
+        if (p == "." || p == "..") return false;
+    }
+    return true;
 }
 
 bool DataPaths::isPathStrictlyInside(const QString& parentDir, const QString& candidatePath) {

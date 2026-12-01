@@ -24,15 +24,17 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
       m_accountRepo(&m_database, &m_paths, this),
       m_versionService(&m_database, &m_paths, this),
       m_javaService(&m_database, &m_paths, this),
-      m_javaInstaller(&m_paths, &m_javaService, this) {
+      m_javaInstaller(&m_paths, &m_javaService, this),
+      m_launcherService(&m_paths, &m_profileRepo, &m_accountRepo, &m_versionService,
+                        &m_javaService, &m_settings, &m_systemInfo, this) {
     m_systemInfo = MockData::probeSystemReadOnly();
 
-    // Remaining Milestone 1.1 prototype mock subsystems (catalog, presets, servers, downloads, backups)
+    // Remaining prototype mock subsystems (catalog, presets, servers, backups)
+    // Note: m_tasks now reflects REAL active Minecraft downloads (starts honestly empty!)
     m_contentProjects = MockData::createContentProjects();
     m_providers = MockData::createProviders();
     m_templates = MockData::createTemplates();
     m_servers = MockData::createLocalServers();
-    m_tasks = MockData::createTasks();
     m_backups = MockData::createBackups();
     m_logs = MockData::createInitialLogs();
 
@@ -55,12 +57,97 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
     connect(&m_versionService, &MinecraftVersionService::logMessage, this, &AppState::addLog);
     connect(&m_javaService, &JavaRuntimeService::logMessage, this, &AppState::addLog);
     connect(&m_javaInstaller, &JavaInstallerService::logMessage, this, &AppState::addLog);
+    connect(&m_launcherService, &MinecraftLauncherService::logMessage, this, &AppState::addLog);
+    connect(&m_launcherService, &MinecraftLauncherService::gameLogAdded, this, [this](const QString&, const LogEntry& entry) {
+        if (m_logs.size() >= 2000) m_logs.removeFirst();
+        m_logs.push_back(entry);
+        emit logsChanged();
+    });
+    connect(&m_launcherService, &MinecraftLauncherService::progressChanged, this, [this](const LaunchProgressInfo& info) {
+        switch (info.phase) {
+            case LaunchWorkflowPhase::Idle: m_launchPhase = LaunchPhase::Idle; break;
+            case LaunchWorkflowPhase::Checking:
+            case LaunchWorkflowPhase::WaitingForJava:
+            case LaunchWorkflowPhase::Downloading:
+            case LaunchWorkflowPhase::Verifying:
+            case LaunchWorkflowPhase::Preparing: m_launchPhase = LaunchPhase::Preparing; break;
+            case LaunchWorkflowPhase::Launching: m_launchPhase = LaunchPhase::Launching; break;
+            case LaunchWorkflowPhase::Running: m_launchPhase = LaunchPhase::Running; break;
+            case LaunchWorkflowPhase::Error: m_launchPhase = LaunchPhase::Error; break;
+        }
+        m_launchProgress = info.percent;
+        m_launchStatusText = info.statusText;
+        m_launchErrorText = (info.phase == LaunchWorkflowPhase::Error) ? info.detailText : QString();
+
+        // Reflect active Minecraft downloads in the existing compact DownloadsManagerDialog task queue
+        auto upsertTask = [&](TaskState tState, const QString& errText = QString()) {
+            TaskItem* existing = nullptr;
+            for (auto& t : m_tasks) {
+                if (t.id == "task-mc-install") { existing = &t; break; }
+            }
+            if (!existing) {
+                TaskItem item;
+                item.id = "task-mc-install";
+                item.category = "Install";
+                m_tasks.prepend(item);
+                existing = &m_tasks.first();
+            }
+            existing->title = QString("Minecraft %1 Files").arg(info.profileName);
+            existing->targetName = info.profileName;
+            existing->state = tState;
+            existing->progress = info.percent;
+            existing->downloadedText = QString("%1 MB").arg(info.downloadedBytes / (1024.0 * 1024.0), 0, 'f', 1);
+            existing->totalText = info.totalBytes > 0
+                                      ? QString("%1 MB").arg(info.totalBytes / (1024.0 * 1024.0), 0, 'f', 1)
+                                      : QString("%1 files").arg(info.totalFiles);
+            existing->speedText = (tState == TaskState::Active && info.bytesPerSecond > 1024.0)
+                                      ? QString("%1 MB/s").arg(info.bytesPerSecond / (1024.0 * 1024.0), 0, 'f', 1)
+                                      : (tState == TaskState::Completed ? "Done" : "—");
+            if (tState == TaskState::Active && info.etaSeconds >= 0) {
+                const int m = info.etaSeconds / 60;
+                const int s = info.etaSeconds % 60;
+                existing->etaText = QString("%1:%2").arg(m, 2, 10, QChar('0')).arg(s, 2, 10, QChar('0'));
+            } else {
+                existing->etaText = (tState == TaskState::Completed) ? "00:00" : "—";
+            }
+            existing->errorDetails = errText;
+            emit tasksChanged();
+        };
+
+        if (info.phase == LaunchWorkflowPhase::Checking || info.phase == LaunchWorkflowPhase::Downloading ||
+            info.phase == LaunchWorkflowPhase::Verifying || info.phase == LaunchWorkflowPhase::Preparing) {
+            upsertTask(TaskState::Active);
+        } else if (info.phase == LaunchWorkflowPhase::Launching || info.phase == LaunchWorkflowPhase::Running) {
+            for (const auto& t : m_tasks) {
+                if (t.id == "task-mc-install" && t.state == TaskState::Active) {
+                    upsertTask(TaskState::Completed);
+                    break;
+                }
+            }
+        } else if (info.phase == LaunchWorkflowPhase::Error) {
+            for (const auto& t : m_tasks) {
+                if (t.id == "task-mc-install" && t.state == TaskState::Active) {
+                    upsertTask(TaskState::Failed, info.detailText);
+                    break;
+                }
+            }
+        } else if (info.phase == LaunchWorkflowPhase::Idle) {
+            for (const auto& t : m_tasks) {
+                if (t.id == "task-mc-install" && t.state == TaskState::Active) {
+                    upsertTask(info.percent >= 100 ? TaskState::Completed : TaskState::Cancelled);
+                    break;
+                }
+            }
+        }
+        emit launchStateChanged();
+    });
     connect(&m_profileRepo, &ProfileRepository::profilesChanged, this, &AppState::targetsChanged);
     connect(&m_accountRepo, &AccountRepository::accountsChanged, this, &AppState::accountsChanged);
     connect(&m_javaService, &JavaRuntimeService::runtimesChanged, this, &AppState::javaRuntimesChanged);
 
     // 1. Load UI & global launch preferences from QSettings (isolated when --data-dir is used)
     loadSettings();
+    m_launcherService.setOfflineMode(m_offlineMode);
 
     // 2. Open authoritative SQLite database (v1 -> v2 migration preserves all existing profiles!)
     if (!m_database.open(m_paths.databaseFilePath(), &m_databaseError)) {
@@ -305,9 +392,10 @@ void AppState::setOfflineMode(bool offline) {
     if (m_offlineMode == offline) return;
     m_offlineMode = offline;
     m_versionService.setOfflineState(offline);
+    m_launcherService.setOfflineMode(offline);
     saveSettings();
     addLog(LogSeverity::Info, "Network",
-           offline ? "Offline mode enabled. Version metadata will use local SQLite/file cache."
+           offline ? "Offline mode enabled. Version metadata and launches will use local cache only."
                    : "Offline mode disabled.");
     emit offlineModeChanged(offline);
 }
@@ -486,18 +574,20 @@ void AppState::reconcileSelectionsAfterProfileRemoval(const QString& removedId) 
     }
 }
 
+bool AppState::startInstallAndPlay(const QString& profileId, QString* errorOut) {
+    return m_launcherService.startInstallAndPlay(profileId, errorOut);
+}
+
+bool AppState::startVerifyOrRepair(const QString& profileId, QString* errorOut) {
+    return m_launcherService.startVerifyOrRepair(profileId, errorOut);
+}
+
 void AppState::cancelMockLaunch() {
-    m_launchPhase = LaunchPhase::Idle;
-    m_launchProgress = 0;
-    m_launchStatusText = "Ready";
-    emit launchStateChanged();
+    m_launcherService.cancelActiveOperation();
 }
 
 void AppState::stopMockRunningGame() {
-    m_launchPhase = LaunchPhase::Idle;
-    m_launchProgress = 0;
-    m_launchStatusText = "Ready";
-    emit launchStateChanged();
+    m_launcherService.stopRunningGame(false);
 }
 
 // ================= Browse Helpers (Remaining Mock Catalog) =================
@@ -810,6 +900,9 @@ void AppState::pauseOrResumeTask(const QString& id) {
 }
 
 void AppState::cancelTask(const QString& id) {
+    if (id == "task-mc-install") {
+        m_launcherService.cancelActiveOperation();
+    }
     for (auto& t : m_tasks) {
         if (t.id == id) { t.state = TaskState::Cancelled; t.speedText = "—"; t.etaText = "Cancelled"; emit tasksChanged(); return; }
     }

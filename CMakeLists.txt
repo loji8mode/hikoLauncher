@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(hikoLauncher VERSION 0.2.1 LANGUAGES CXX)
+project(hikoLauncher VERSION 0.2.2 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -24,6 +24,16 @@ set(HIKO_CORE_SOURCES
     src/core/AccountRepository.cpp
     src/core/MinecraftVersionService.h
     src/core/MinecraftVersionService.cpp
+    src/core/MinecraftMetadata.h
+    src/core/MinecraftMetadata.cpp
+    src/core/DownloadManager.h
+    src/core/DownloadManager.cpp
+    src/core/ArchiveExtractor.h
+    src/core/ArchiveExtractor.cpp
+    src/core/MinecraftLaunchBuilder.h
+    src/core/MinecraftLaunchBuilder.cpp
+    src/core/MinecraftLauncherService.h
+    src/core/MinecraftLauncherService.cpp
     src/core/JavaRuntimeService.h
     src/core/JavaRuntimeService.cpp
     src/core/JavaInstallerService.h
