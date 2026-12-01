@@ -12,6 +12,7 @@
 #include <QCloseEvent>
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QMessageBox>
 #include <QStyle>
 #include <QVBoxLayout>
 
@@ -181,17 +182,19 @@ MainWindow::MainWindow(AppState* state, ThemeManager* themeManager, QWidget* par
     connect(m_downloadsBtn, &QPushButton::clicked, this, &MainWindow::openDownloadsManager);
     lbLay->addWidget(m_downloadsBtn);
 
-    // Main Play Button (§4, §6)
+    // Main Play / Install Button (§4, §15 — honest Milestone 2.0 state, no fake install/launch)
     m_playBtn = new QPushButton("Play", launchBar);
     m_playBtn->setObjectName("PlayBtn");
     m_playBtn->setMinimumSize(148, 42);
     m_playBtn->setCursor(Qt::PointingHandCursor);
     connect(m_playBtn, &QPushButton::clicked, this, [this]() {
-        if (m_state->launchPhase() == LaunchPhase::Running) {
-            m_state->stopMockRunningGame();
-        } else {
-            m_state->startMockLaunch();
-        }
+        const auto* t = m_state->selectedTarget();
+        if (!t) return;
+        QMessageBox::information(
+            this, "Minecraft Installation & Launching Not Yet Implemented",
+            QString("Profile '%1' (Minecraft %2 • %3) is saved persistently in SQLite with its own isolated game directory:\n%4\n\n"
+                    "Real Minecraft installation and launching will be implemented in Milestone 2.1.")
+                .arg(t->name, t->mcVersion, loaderName(t->loader), t->gameDir));
     });
     lbLay->addWidget(m_playBtn);
 
@@ -331,39 +334,25 @@ void MainWindow::refreshChrome() {
         m_accountBtn->setText(" No Account\n Click to configure");
     }
 
-    // 2. Selected Profile + Launch State in Bottom Launch Panel
-    const auto phase = m_state->launchPhase();
+    // 2. Selected Profile + Honest Install/Launch State in Bottom Launch Panel
+    m_launchBar->hide();
+    m_cancelLaunchBtn->hide();
     if (const auto* t = m_state->selectedTarget()) {
         m_profileIconLbl->setPixmap(IconFactory::targetIcon(*t, 34));
         m_profileNameLbl->setText(t->name);
-
-        if (phase == LaunchPhase::Preparing || phase == LaunchPhase::Launching) {
-            m_profileMetaLbl->setText(m_state->launchStatusText());
-            m_launchBar->setValue(m_state->launchProgress());
-            m_launchBar->show();
-            m_cancelLaunchBtn->show();
-            m_playBtn->setText(phase == LaunchPhase::Launching ? "Launching..." : "Preparing...");
-            m_playBtn->setEnabled(false);
-        } else if (phase == LaunchPhase::Running) {
-            m_profileMetaLbl->setText(m_state->launchStatusText());
-            m_launchBar->hide();
-            m_cancelLaunchBtn->hide();
-            m_playBtn->setText("Running (Stop)");
-            m_playBtn->setEnabled(true);
-        } else {
-            m_launchBar->hide();
-            m_cancelLaunchBtn->hide();
-            const QString loaderStr = t->loaderVersion.isEmpty()
-                                          ? loaderName(t->loader)
-                                          : QString("%1 %2").arg(loaderName(t->loader), t->loaderVersion);
-            QString meta = QString("MC %1  •  %2").arg(t->mcVersion, loaderStr);
-            if (!t->mods.isEmpty()) meta += QString("  •  %1 mods").arg(t->mods.size());
-            if (phase == LaunchPhase::Error) meta = "Launch Error — " + m_state->launchErrorText().left(72);
-            m_profileMetaLbl->setText(meta);
-
-            m_playBtn->setText(t->installed ? "Play" : "Install");
-            m_playBtn->setEnabled(true);
-        }
+        const QString loaderStr = t->loaderVersion.isEmpty()
+                                      ? loaderName(t->loader)
+                                      : QString("%1 %2").arg(loaderName(t->loader), t->loaderVersion);
+        m_profileMetaLbl->setText(QString("MC %1  •  %2  •  %3")
+                                      .arg(t->mcVersion, loaderStr, profileInstallStateName(t->installState)));
+        m_playBtn->setText(t->installed ? "Play (Planned)" : "Install (Planned)");
+        m_playBtn->setEnabled(true);
+    } else {
+        m_profileIconLbl->setPixmap(IconFactory::instanceEmblem("cube", 34));
+        m_profileNameLbl->setText("No Profile Selected");
+        m_profileMetaLbl->setText("Create a profile on Home / Play to get started");
+        m_playBtn->setText("No Profile");
+        m_playBtn->setEnabled(false);
     }
 
     // 3. Running Server count badge on sidebar item

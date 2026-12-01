@@ -5,22 +5,25 @@ Use this document to resume development cleanly in any new conversation without 
 ## 1. Project Location & Artifacts
 
 - **Permanent Project Directory:** `/home/nelyvant/hikoLauncher`
-- **Git Branch & Checkpoints:** `main` — tags `milestone-1-gui` (`aabbf2a`) and `milestone-1.1-gui` (latest)
+- **Git Branch & Checkpoints:** `main` — tags `milestone-1-gui` (`aabbf2a`), `milestone-1.1-gui` (`1238d87`), and `milestone-2.0-profiles` (latest)
 - **Executable Path:** `/home/nelyvant/hikoLauncher/build/hikoLauncher`
+- **Isolated Dev Data Directory:** `~/.local/share/hikoLauncher-dev/` (SQLite DB at `database/hiko.sqlite`, schema v1; overridable with `--data-dir <path>`)
 - **Isolated Dev Settings Namespace:** `QSettings("hikoLauncher-dev", "hikoLauncher-gui")`
 - **Source Archives:**
-  - Milestone 1: `/home/nelyvant/hikoLauncher/archives/hikoLauncher-milestone1-gui-src.tar.gz`
+  - Milestone 1.0: `/home/nelyvant/hikoLauncher/archives/hikoLauncher-milestone1-gui-src.tar.gz`
   - Milestone 1.1: `/home/nelyvant/hikoLauncher/archives/hikoLauncher-milestone1.1-gui-src.tar.gz`
-- **Milestone 1.1 Verification Screenshots:** `/home/nelyvant/hikoLauncher/archives/screenshots-m1.1/`
+  - Milestone 2.0: `/home/nelyvant/hikoLauncher/archives/hikoLauncher-milestone2.0-src.tar.gz`
+- **Milestone 2.0 Verification Screenshots:** `/home/nelyvant/hikoLauncher/archives/screenshots-m2.0/`
 
 ## 2. Exact Current State
 
-- **Milestone 1.1 (Complete GUI & UX Redesign) is finished, compiled with zero warnings, unit-tested, and visually verified on Arch Linux / KohikoDE.**
-- The GUI uses **only four permanent main navigation tabs** (**Home / Play**, **Browse**, **Local Servers**, **Settings**) plus a persistent compact **Bottom Launch Panel** whose clickable account control navigates directly to **Settings → Accounts**.
-- All previously planned features (versions, instances, modpacks, presets, downloads, backups, accounts, diagnostics, server mod analysis, server mod import) are integrated cleanly without extra top-level tabs.
-- No real backend downloading, launching, authentication, API requests, or server processes have been started — wait for user review and approval before starting Milestone 2.
+- **Milestone 2.0 (Real Profile Management & Minecraft Version Metadata, `v0.2.0`) is complete, compiled with zero warnings, automated-tested (10 suites), live-network-verified (927 real Mojang versions), and visually verified on Arch Linux / KohikoDE.**
+- Real persistent unified profiles live in SQLite (`database/hiko.sqlite`, schema v1) with isolated per-profile mutable directories (`profiles/<uuid>/game/`) and validated managed custom icons/covers (`media/{icons,covers}/`).
+- Official Mojang Java Edition version metadata (`version_manifest_v2.json`) is fetched asynchronously via `Qt6::Network`, validated, cached in SQLite + `cache/mojang_version_manifest_v2.json`, and supports offline fallback and cache preservation on network/parse error.
+- Home launch target (`selected_launch_profile_id`) and Browse destination (`selected_browse_profile_id`) persist independently in SQLite `app_relations`.
+- Real Minecraft installation/downloading, mod loader version metadata, real launching, authentication, live content provider APIs, and real local server processes remain intentionally deferred until Milestone 2.0 is reviewed and approved.
 
-## 3. Quick Build & Test Commands
+## 3. Quick Build, Test & Run Commands
 
 ```bash
 cd /home/nelyvant/hikoLauncher
@@ -30,16 +33,19 @@ ctest --test-dir /home/nelyvant/hikoLauncher/build --output-on-failure
 /home/nelyvant/hikoLauncher/build/hikoLauncher
 ```
 
-## 4. Recommended Next Development Phases (After User Approves Milestone 1.1)
+Optional test flags:
+- `--data-dir <path>` — Launch against an isolated custom data directory.
+- `--screenshot-tour <dir>` — Run the automated Milestone 2.0 visual verification tour.
+- `--preview-startup-update` — Preview the startup update dialog.
 
-1. **Phase 2A — Core Persistence & Prism Launcher Foundation:**
-   - Initialize SQLite schema in `hiko_core` (`Qt6::Sql`) inside `~/.local/share/hikoLauncher/`.
-   - Integrate selected Prism Launcher backend modules (`GPL-3.0-only`) for Mojang metadata, shared immutable libraries/assets, Java discovery/Adoptium installation, mod loaders, and launching.
-   - Wire Local offline launching first, then Microsoft OAuth device-code authentication.
-2. **Phase 2B — Real Unified Profiles, Multi-Source Browse & Deterministic Updates:**
-   - Bind unified profiles (`HomePlayPage` + `InstanceVersionEditorDialog`) to isolated per-profile mutable directories (`mods/`, `saves/`, `config/`, `resourcepacks/`, `shaderpacks/`).
-   - Implement real `ResourceProvider` plugins (Modrinth, GitHub, GitLab, Hangar, optional user-key CurseForge), canonical matching, version/loader-preserving updates, and preset export/import.
-3. **Phase 2C — Real Local Dedicated Server Hosting:**
-   - Implement `QProcess` server supervisor, real per-server CPU/RAM metrics feeding `ServerResourceGraphWidget`, live console I/O, safe world copy, JAR-based Server Mod Analyzer, LAN/ZeroTier networking, and resource protection enforcement.
-4. **Phase 2D — Backups, CLI (`hiko-cli`), and In-Place Updater:**
-   - Real archive backups/restores with rollback snapshots, headless CLI subcommands, and signed atomic startup updates.
+## 4. Recommended Next Milestone (After User Approves Milestone 2.0)
+
+1. **Milestone 2.1 — Real Vanilla & Loader Installation, Shared Assets/Libraries & Launching (Prism Launcher Backend Integration):**
+   - Integrate selected GPL-3.0-only Prism Launcher backend modules/patterns cleanly behind `hiko_core`.
+   - Download per-version package metadata (`mc_versions.url` + SHA-1 verification), shared assets, shared libraries, and native LWJGL libraries into `<dataRoot>/shared/`.
+   - Add real Fabric Meta / Forge / NeoForge loader metadata services (replacing Milestone 2.0's pending placeholder).
+   - Transition profile `install_state` honestly (`NotInstalled` → `Installing` → `Installed` / `NeedsRepair` / `Error`) and implement real Minecraft process launching (local offline accounts first, then Microsoft OAuth device-code auth without reusing Prism branding or secrets) + real `last_played_at` persistence and live Minecraft stdout/stderr log capture.
+2. **Milestone 2.2 — Real Multi-Source Content Providers & Deterministic Updates:**
+   - Implement real Modrinth, GitHub, GitLab, Hangar, and optional user-key CurseForge providers targeting `browseTargetProfileId`, plus real preset export/import.
+3. **Milestone 2.3 — Real Local Dedicated Server Hosting:**
+   - Implement `QProcess` server supervisor, real per-server CPU/RAM sampling feeding `ServerResourceGraphWidget`, JAR-based Server Mod Analyzer, safe world copies, and resource protection enforcement.

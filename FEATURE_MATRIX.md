@@ -1,32 +1,32 @@
 # hikoLauncher — Feature Status Matrix (`FEATURE_MATRIX.md`)
 
-Honest classification of every feature at the end of **Milestone 1.1 (Complete GUI & UX Redesign, `v0.1.1-gui`)**.
+Honest classification of every feature at the end of **Milestone 2.0 — Real Profile Management & Minecraft Version Metadata (`v0.2.0`)**.
 
 Legend:
-- **Implemented and working** — Real functional behavior working today on Arch Linux / Qt 6.
-- **Interactive mock** — Complete, interactive GUI + in-memory prototype model with clear mock labeling; no real Minecraft/network/process backend yet.
-- **Visual placeholder** — Present visually as a placeholder awaiting real assets or backend data.
-- **Planned backend functionality** — Scheduled for future milestones (Prism Launcher integration / SQLite / Local Server engine).
+- **Implemented and working** — Real persistent/networked/filesystem behavior verified on Arch Linux / Qt 6.
+- **Interactive mock** — Interactive GUI prototype retained from Milestone 1.1; no real backend execution yet.
+- **Visual placeholder** — Placeholder asset awaiting final art or provider media.
+- **Planned backend functionality** — Scheduled for Milestone 2.1+ (Prism Launcher backend integration, real downloads, launching, providers, server engine).
 - **Deferred functionality** — Intentionally postponed past early backend milestones.
 
 | Area | Feature | Status | Notes |
 |---|---|---|---|
-| Core App | Native C++20 / Qt 6 Widgets executable + CMake/Ninja build | **Implemented and working** | Zero errors, zero warnings (`-Wall -Wextra`); `hiko_core` widget-free |
-| Core App | Isolated local settings persistence (`QSettings`) | **Implemented and working** | Persists theme, accent, scale, compact mode, selected profile, active account, server policy under `hikoLauncher-dev` |
-| Core App | Read-only Linux system & JVM probing | **Implemented and working** | Reads `/proc/meminfo`, `/proc/cpuinfo`, `/usr/lib/jvm`, `gamemoderun`, `mangohud`, `zerotier-cli` |
-| Visual System | Dark (default), Light, System themes; Mint Green primary + Sakura Pink accent | **Implemented and working** | Live switching in Settings → Appearance; verified in Dark & Light |
-| Visual System | hikoLauncher Logo & Curated Procedural Profile Covers | **Visual placeholder** (logo & default covers) / **Implemented and working** (custom local cover image loading) | Replaceable SVG logo + custom image picker works on real local image files |
-| Global Layout | 4-Tab permanent sidebar + persistent Bottom Launch Panel + Account → Settings→Accounts navigation | **Implemented and working** | Verified at `1280×720`, `1366×768`, `1600×900`, `1920×1080` on Arch Linux / KohikoDE |
-| Home / Play | Unified Profile Library (All/Versions/Custom/Modpacks filters, search, context menu, cover preview, Edit) | **Interactive mock** | Profile selection, cover switching, renaming, duplicating, deleting, icon/cover edits all work live in memory |
-| Launch Flow | Play / Install / Preparing / Launching / Running / Cancel states in Bottom Launch Panel | **Interactive mock** | Simulates full launch progression; real Minecraft launching is **Planned backend functionality** |
-| Profile Creation & Editor | Unified Profile Creation (5 modes + Cover picker) & shared 12-section Profile Editor | **Interactive mock** | Edits name, icon, cover, MC version, loader, mods, packs, worlds, Java/RAM, args, backups, logs |
-| Browse & Installed Panel | Top target profile selector, `+ New Profile`, 4 main categories + `More`, filters, simultaneous right Installed Content panel with independent categories | **Interactive mock** | Installing content updates target profile live; installing Modpacks creates a new independent Home profile |
-| Compatible Updates | Individual & bulk compatible updates + version switcher strictly preserving MC version & loader | **Interactive mock** | Real deterministic dependency & update solver is **Planned backend functionality** |
-| Presets | Integrated Browse Preset selector, Create, Create from Profile/Selection, Edit, Rename, Duplicate, Import, Export, Apply Preview, Delete | **Interactive mock** | Real portable preset file export/import is **Planned backend functionality** |
-| Content Providers | 10-provider config table (Modrinth, CurseForge, GitHub, GitLab, Hangar, Local, Direct URLs, honest Not Implemented/Unavailable entries) & canonical identity UI | **Interactive mock** | Zero live API requests in Milestone 1.1; real provider plugins are **Planned backend functionality** |
-| Local Servers | Creation controls, live **Minecraft Servers Usage** graph (green CPU, pink RAM), compact server list, Start/Stop/Restart/Edit/Context menu | **Interactive mock** | Graph shows simulated Minecraft server-only resource history; real `QProcess` hosting is **Planned backend functionality** |
-| Server Creation & Mod Import | 3-step Wizard (explicit unchecked EULA), `ServerModImportDialog` (from profile all/individual, preset, local JARs), `ServerModAnalysisDialog`, comprehensive 10-tab Server Editor | **Interactive mock** | Preserves client profile safety and explicit EULA requirement |
-| Settings | Two-pane 15-category Settings including Language & inline Accounts management | **Implemented and working** (UI/persistence) / **Interactive mock** (accounts, auto-install Java, backups, updates) | Clicking bottom account control navigates directly to Settings → Accounts |
-| Downloads & Backups | Popup `DownloadsManagerDialog` + `BackupManagerDialog` + contextual controls | **Interactive mock** | Real downloader and backup archiver are **Planned backend functionality** |
-| Background & Tray | Close-window dialog with running-server notice + `QSystemTrayIcon` menu | **Implemented and working** | Tray menu opens launcher/servers, stops mock servers, or exits cleanly |
-| Updates & Diagnostics | Startup/manual `UpdateDialog`, `DiagnosticsDialog`, `LogViewerWidget` | **Implemented and working** (UI/log export) / **Interactive mock** (updater) | Real signed atomic self-updater is **Deferred functionality** |
+| Core App | Native C++20 / Qt 6 Widgets executable + widget-free `hiko_core` (`Core`, `Sql`, `Network`) | **Implemented and working** | Zero errors, zero warnings (`-Wall -Wextra`); `--data-dir` override supported |
+| Persistent Storage | Versioned SQLite database (`hiko.sqlite`, schema v1, WAL, `PRAGMA quick_check`, corrupt-DB preservation) | **Implemented and working** | Authoritative for profiles, cached Mojang versions, metadata state, and selection relations |
+| Data Isolation | Linux XDG isolated data layout (`~/.local/share/hikoLauncher-dev/`) + path/symlink safety | **Implemented and working** | Never touches `~/.minecraft`, `~/.tlauncher`, or Prism Launcher data |
+| App Preferences | Isolated `QSettings("hikoLauncher-dev", "hikoLauncher-gui")` | **Implemented and working** | Theme, accent, UI scale, compact mode, offline mode, download concurrency, retention, server policy |
+| Minecraft Version Metadata | Real async Mojang `version_manifest_v2.json` fetch, validation, SQLite + JSON caching, offline fallback | **Implemented and working** | Live-verified 927 official Java Edition versions; preserves valid cache on network or malformed payload errors |
+| Unified Profiles | Real persistent Create, Read, Edit, Rename, Duplicate (isolated file copy), Safe Delete (record-only vs local files), Open Folder, Search/Filter/Sort | **Implemented and working** | Stable UUIDs; supports multiple profiles on identical MC version; starts honestly empty on first run; read-only on-disk `mods/`/`saves/`/`resourcepacks/`/`shaderpacks/` scan |
+| Custom Profile Media | Validated custom Icon & Cover image import, safe downscaling, managed PNG copy (`media/icons/`, `media/covers/`), reset to default | **Implemented and working** | Rejects corrupt/oversized files cleanly; survives deletion of original source file |
+| Shared Selection | Independent Home launch target vs Browse destination persisted in SQLite (`app_relations`) | **Implemented and working** | Creating/selecting profiles in Browse does not overwrite Home's selected launch target |
+| Loader Version Metadata | Fabric / Forge / NeoForge loader version retrieval & installation | **Planned backend functionality** | Loader choice persists per profile; loader version field honestly marked pending Milestone 2.1 (no fabricated versions) |
+| Minecraft Installation & Launching | Shared asset/library download, Java runtime install, real Minecraft process launch | **Planned backend functionality** | Profiles honestly display `Not Installed` and `Install (Planned)`; zero fake install/launch completion |
+| Visual System | Dark (default), Light, System themes; White / Mint Green / Sakura Pink palette | **Implemented and working** | Live switching in Settings → Appearance; verified in Dark & Light |
+| Visual Assets | Default SVG logo & procedural fallback covers | **Visual placeholder** | Replaceable SVG logo; custom local images fully supported |
+| Read-Only System Probes | Linux `/proc/meminfo`, `/proc/cpuinfo`, `/usr/lib/jvm`, `gamemoderun`, `mangohud`, `zerotier-cli` | **Implemented and working** | Read-only host inspection |
+| Browse Catalog & Presets | Multi-source content catalog UI, Presets UI, Installed Content panel | **Interactive mock** (catalog & presets) / **Implemented and working** (real target profile selector & on-disk content scan) | Install/Update/Preset-Apply buttons show honest Milestone 2.0 planned notice without faking mutations on real profiles |
+| Local Servers | Server list, live usage graph, 3-step Wizard (real profile & Mojang version list), Server Editor, Mod Analysis/Import dialogs | **Interactive mock** | Real `QProcess` hosting, real server metrics, and real mod JAR inspection are **Planned backend functionality** |
+| Accounts | Inline Accounts UI in Settings → Accounts | **Interactive mock** | Real local/Microsoft OAuth device-code auth is **Planned backend functionality** |
+| Downloads & Backups | Popup `DownloadsManagerDialog` + `BackupManagerDialog` | **Interactive mock** | Real download engine and backup archiver are **Planned backend functionality** |
+| Background & Tray | Close-window dialog + `QSystemTrayIcon` menu | **Implemented and working** | Functional Qt tray integration |
+| Updates & Diagnostics | `DiagnosticsDialog`, `LogViewerWidget` (real live metadata/profile logs) / `UpdateDialog` | **Implemented and working** (logs/export) / **Deferred functionality** (real signed atomic self-updater) | Real profile/DB/metadata operations log directly into Launcher Logs |

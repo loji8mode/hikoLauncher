@@ -55,12 +55,13 @@ CreateServerWizard::CreateServerWizard(AppState* state,
 
     m_sourceInstanceCombo = new QComboBox(p1);
     for (const auto& t : m_state->targets()) {
-        if (t.installed) {
-            m_sourceInstanceCombo->addItem(QString("%1  [%2 • %3 • %4 mods]")
-                                               .arg(t.name, t.mcVersion, loaderName(t.loader))
-                                               .arg(t.mods.size()),
-                                           t.id);
-        }
+        m_sourceInstanceCombo->addItem(QString("%1  [%2 • %3 • %4 mods]")
+                                           .arg(t.name, t.mcVersion, loaderName(t.loader))
+                                           .arg(t.mods.size()),
+                                       t.id);
+    }
+    if (m_sourceInstanceCombo->count() == 0) {
+        m_sourceInstanceCombo->addItem("No profiles created yet", "");
     }
     if (!presetInstanceOrWorld.isEmpty()) {
         const int idx = m_sourceInstanceCombo->findText(presetInstanceOrWorld, Qt::MatchContains);
@@ -68,11 +69,14 @@ CreateServerWizard::CreateServerWizard(AppState* state,
     }
 
     m_sourceWorldCombo = new QComboBox(p1);
-    m_sourceWorldCombo->addItems({
-        "Sakura Valley (Sakura Survival 1.21.4) — Safe Copy",
-        "Redstone Workshop (Sakura Survival 1.21.4) — Safe Copy",
-        "Autumn Homestead (1.20.4) — Safe Copy"
-    });
+    for (const auto& t : m_state->targets()) {
+        for (const auto& w : t.worlds) {
+            m_sourceWorldCombo->addItem(QString("%1 (%2 • %3) — Safe Copy").arg(w.name, t.name, t.mcVersion));
+        }
+    }
+    if (m_sourceWorldCombo->count() == 0) {
+        m_sourceWorldCombo->addItem("No local worlds found in profiles yet");
+    }
 
     auto* impRow = new QHBoxLayout();
     m_importDirEdit = new QLineEdit(p1);
@@ -86,13 +90,36 @@ CreateServerWizard::CreateServerWizard(AppState* state,
     });
 
     m_mcVersionCombo = new QComboBox(p1);
-    m_mcVersionCombo->addItems({"1.21.4", "1.21.1", "1.20.4", "1.20.1", "1.19.4", "1.16.5", "1.12.2"});
+    int addedReleases = 0;
+    for (const auto& v : m_state->versionService().versions()) {
+        if (v.category == VersionCategory::Release) {
+            m_mcVersionCombo->addItem(v.id);
+            if (++addedReleases >= 25) break;
+        }
+    }
+    if (m_mcVersionCombo->count() == 0) {
+        m_mcVersionCombo->addItems({"1.21.4", "1.21.1", "1.20.4", "1.20.1"});
+    }
 
     m_loaderCombo = new QComboBox(p1);
     m_loaderCombo->addItems({"Vanilla", "Fabric", "Forge", "NeoForge"});
     if (initialSourceIndex == 1 || initialSourceIndex == 2) m_loaderCombo->setCurrentIndex(1);
 
-    m_loaderVerEdit = new QLineEdit("0.16.10", p1);
+    auto syncFromProfile = [this]() {
+        const QString pid = m_sourceInstanceCombo->currentData().toString();
+        if (const auto* prof = m_state->findTarget(pid)) {
+            if (m_mcVersionCombo->findText(prof->mcVersion) < 0) {
+                m_mcVersionCombo->insertItem(0, prof->mcVersion);
+            }
+            m_mcVersionCombo->setCurrentText(prof->mcVersion);
+            m_loaderCombo->setCurrentText(loaderName(prof->loader));
+        }
+    };
+    connect(m_sourceInstanceCombo, &QComboBox::currentIndexChanged, this, [syncFromProfile](int) { syncFromProfile(); });
+    syncFromProfile();
+
+    m_loaderVerEdit = new QLineEdit("", p1);
+    m_loaderVerEdit->setPlaceholderText("Pending real loader metadata (Milestone 2.1)");
 
     auto* analysisRow = new QHBoxLayout();
     auto* importModsBtn = new QPushButton("Import Mods (Profile / Preset / Local JARs)...", p1);

@@ -1,0 +1,188 @@
+#include "DataPaths.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QRegularExpression>
+#include <QStandardPaths>
+
+namespace hiko {
+
+DataPaths::DataPaths(const QString& customRootDir) {
+    if (!customRootDir.trimmed().isEmpty()) {
+        m_rootDir = QDir::cleanPath(QDir(customRootDir.trimmed()).absolutePath());
+    } else {
+        m_rootDir = defaultDevDataRoot();
+    }
+}
+
+QString DataPaths::defaultDevDataRoot() {
+    QString base = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+    if (base.isEmpty()) {
+        base = QDir::homePath() + "/.local/share";
+    }
+    return QDir::cleanPath(base + "/hikoLauncher-dev");
+}
+
+QString DataPaths::databaseDir() const { return m_rootDir + "/database"; }
+QString DataPaths::databaseFilePath() const { return databaseDir() + "/hiko.sqlite"; }
+QString DataPaths::profilesDir() const { return m_rootDir + "/profiles"; }
+
+QString DataPaths::profileRootDir(const QString& profileId) const {
+    if (!isValidProfileId(profileId)) return {};
+    return profilesDir() + "/" + profileId;
+}
+
+QString DataPaths::profileGameDir(const QString& profileId) const {
+    const QString root = profileRootDir(profileId);
+    return root.isEmpty() ? QString() : (root + "/game");
+}
+
+QString DataPaths::sharedDir() const { return m_rootDir + "/shared"; }
+QString DataPaths::sharedAssetsDir() const { return sharedDir() + "/assets"; }
+QString DataPaths::sharedLibrariesDir() const { return sharedDir() + "/libraries"; }
+QString DataPaths::sharedVersionsDir() const { return sharedDir() + "/versions"; }
+QString DataPaths::sharedJavaDir() const { return sharedDir() + "/java"; }
+QString DataPaths::mediaDir() const { return m_rootDir + "/media"; }
+QString DataPaths::iconsDir() const { return mediaDir() + "/icons"; }
+QString DataPaths::coversDir() const { return mediaDir() + "/covers"; }
+QString DataPaths::cacheDir() const { return m_rootDir + "/cache"; }
+QString DataPaths::manifestCacheFilePath() const { return cacheDir() + "/mojang_version_manifest_v2.json"; }
+QString DataPaths::logsDir() const { return m_rootDir + "/logs"; }
+QString DataPaths::serversDir() const { return m_rootDir + "/servers"; }
+QString DataPaths::backupsDir() const { return m_rootDir + "/backups"; }
+
+QString DataPaths::resolveManagedPath(const QString& storedPath) const {
+    const QString trimmed = storedPath.trimmed();
+    if (trimmed.isEmpty()) return {};
+    if (QDir::isAbsolutePath(trimmed)) return QDir::cleanPath(trimmed);
+    return QDir::cleanPath(m_rootDir + "/" + trimmed);
+}
+
+QString DataPaths::toRelativePath(const QString& absolutePath) const {
+    if (absolutePath.trimmed().isEmpty()) return {};
+    const QDir root(m_rootDir);
+    const QString rel = root.relativeFilePath(QDir::cleanPath(absolutePath));
+    if (rel.startsWith("..")) return QDir::cleanPath(absolutePath);
+    return rel;
+}
+
+bool DataPaths::isValidProfileId(const QString& profileId) {
+    if (profileId.isEmpty() || profileId.size() > 64) return false;
+    static const QRegularExpression re("^[A-Za-z0-9][A-Za-z0-9_-]{3,63}$");
+    return re.match(profileId).hasMatch();
+}
+
+bool DataPaths::isPathStrictlyInside(const QString& parentDir, const QString& candidatePath) {
+    if (parentDir.isEmpty() || candidatePath.isEmpty()) return false;
+
+    QFileInfo parentInfo(parentDir);
+    QFileInfo candInfo(candidatePath);
+
+    // Reject symlinks on the target path itself to prevent symlink deletion escapes
+    if (candInfo.isSymLink()) return false;
+
+    const QString parentCanon = parentInfo.exists() ? parentInfo.canonicalFilePath()
+                                                    : QDir::cleanPath(parentInfo.absoluteFilePath());
+    if (parentCanon.isEmpty()) return false;
+
+    QString candCheck;
+    if (candInfo.exists()) {
+        candCheck = candInfo.canonicalFilePath();
+    } else {
+        // Check parent of non-existent candidate
+        QFileInfo candParent(candInfo.absolutePath());
+        const QString pCanon = candParent.exists() ? candParent.canonicalFilePath()
+                                                   : QDir::cleanPath(candParent.absoluteFilePath());
+        candCheck = QDir::cleanPath(pCanon + "/" + candInfo.fileName());
+    }
+    if (candCheck.isEmpty()) return false;
+
+    const QString prefix = parentCanon.endsWith('/') ? parentCanon : (parentCanon + "/");
+    return candCheck.startsWith(prefix) && candCheck.size() > prefix.size();
+}
+
+static bool removeDirWithoutFollowingSymlinks(const QString& dirPath, QString* errorOut) {
+    QFileInfo info(dirPath);
+    if (!info.exists() && !info.isSymLink()) return true;
+    if (info.isSymLink()) {
+        // Remove the symlink itself without recursing into its target
+        if (!QFile::remove(dirPath)) {
+            if (errorOut) *errorOut = "Failed to remove symbolic link: " + dirPath;
+            return false;
+        }
+        return true;
+    }
+    if (!info.isDir()) {
+        if (!QFile::remove(dirPath)) {
+            if (errorOut) *errorOut = "Failed to remove file: " + dirPath;
+            return false;
+        }
+        return true;
+    }
+
+    QDir dir(dirPath);
+    const auto entries = dir.entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+    for (const auto& entry : entries) {
+        if (!removeDirWithoutFollowingSymlinks(entry.absoluteFilePath(), errorOut)) {
+            return false;
+        }
+    }
+    if (!dir.rmdir(dirPath)) {
+        if (errorOut) *errorOut = "Failed to remove directory: " + dirPath;
+        return false;
+    }
+    return true;
+}
+
+bool DataPaths::safeRemoveDirectoryInside(const QString& expectedParentDir,
+                                          const QString& targetDir,
+                                          QString* errorOut) {
+    if (!isPathStrictlyInside(expectedParentDir, targetDir)) {
+        if (errorOut) *errorOut = "Refused to delete path outside expected managed directory: " + targetDir;
+        return false;
+    }
+    QFileInfo targetInfo(targetDir);
+    if (targetInfo.isSymLink()) {
+        if (errorOut) *errorOut = "Refused to delete symbolic link profile directory: " + targetDir;
+        return false;
+    }
+    if (!targetInfo.exists()) return true;
+    return removeDirWithoutFollowingSymlinks(targetInfo.canonicalFilePath(), errorOut);
+}
+
+bool DataPaths::safeCopyDirectoryNoSymlinks(const QString& sourceDir,
+                                            const QString& destinationDir,
+                                            QString* errorOut) {
+    QFileInfo srcInfo(sourceDir);
+    if (!srcInfo.exists() || !srcInfo.isDir() || srcInfo.isSymLink()) {
+        return true; // Nothing to copy or symlink refused safely
+    }
+    QDir dstDir(destinationDir);
+    if (!dstDir.exists() && !QDir().mkpath(destinationDir)) {
+        if (errorOut) *errorOut = "Failed to create destination directory: " + destinationDir;
+        return false;
+    }
+
+    QDir src(sourceDir);
+    const auto entries = src.entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot);
+    for (const auto& entry : entries) {
+        // Never follow symbolic links during duplication to prevent copying external files
+        if (entry.isSymLink()) continue;
+        const QString destPath = destinationDir + "/" + entry.fileName();
+        if (entry.isDir()) {
+            if (!safeCopyDirectoryNoSymlinks(entry.absoluteFilePath(), destPath, errorOut)) {
+                return false;
+            }
+        } else if (entry.isFile()) {
+            if (QFile::exists(destPath)) QFile::remove(destPath);
+            if (!QFile::copy(entry.absoluteFilePath(), destPath)) {
+                if (errorOut) *errorOut = "Failed to copy file: " + entry.fileName();
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+} // namespace hiko

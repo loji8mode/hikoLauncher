@@ -3,7 +3,10 @@
 #include "SystemDialogs.h"
 #include "../widgets/Badge.h"
 #include "../widgets/IconFactory.h"
+#include "../widgets/ProfileMediaManager.h"
 
+#include <QDesktopServices>
+#include <QDir>
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QFrame>
@@ -12,6 +15,7 @@
 #include <QInputDialog>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QUrl>
 #include <QVBoxLayout>
 #include <algorithm>
 
@@ -51,18 +55,18 @@ InstanceVersionEditorDialog::InstanceVersionEditorDialog(AppState* state,
     hl->setContentsMargins(12, 10, 12, 10);
     hl->setSpacing(12);
 
-    auto* iconLbl = new QLabel(hdr);
-    iconLbl->setPixmap(IconFactory::targetIcon(m_working, 40));
-    hl->addWidget(iconLbl);
+    m_headerIconLbl = new QLabel(hdr);
+    m_headerIconLbl->setPixmap(IconFactory::targetIcon(m_working, 40));
+    hl->addWidget(m_headerIconLbl);
 
     auto* titleCol = new QVBoxLayout();
     auto* nameLbl = new QLabel(m_working.name, hdr);
     nameLbl->setObjectName("PageTitle");
     auto* metaLbl = new QLabel(
-        QString("Minecraft %1  •  %2%3  •  %4  •  %5")
+        QString("Minecraft %1  •  %2%3  •  %4")
             .arg(m_working.mcVersion, loaderName(m_working.loader),
                  m_working.loaderVersion.isEmpty() ? "" : (" " + m_working.loaderVersion),
-                 m_working.sizeText, m_working.installPath),
+                 m_working.gameDir.isEmpty() ? m_working.installPath : m_working.gameDir),
         hdr);
     metaLbl->setObjectName("SecondaryText");
     titleCol->addWidget(nameLbl);
@@ -71,18 +75,17 @@ InstanceVersionEditorDialog::InstanceVersionEditorDialog(AppState* state,
 
     hl->addWidget(new Badge(profileOriginName(m_working.origin),
                             m_working.origin == ProfileOrigin::StandardVersion ? BadgeTone::Info : BadgeTone::Pink, hdr));
-    hl->addWidget(new Badge(m_working.installed ? "Installed" : "Not Installed",
+    hl->addWidget(new Badge(profileInstallStateName(m_working.installState),
                             m_working.installed ? BadgeTone::Green : BadgeTone::Warning, hdr));
 
-    auto* launchBtn = new QPushButton("Select && Play", hdr);
-    launchBtn->setObjectName("PrimaryBtn");
-    connect(launchBtn, &QPushButton::clicked, this, [this]() {
+    auto* selBtn = new QPushButton("Select on Home", hdr);
+    selBtn->setObjectName("PrimaryBtn");
+    connect(selBtn, &QPushButton::clicked, this, [this]() {
         commitTargetChanges();
         m_state->setSelectedTarget(m_working.id);
-        m_state->startMockLaunch();
         accept();
     });
-    hl->addWidget(launchBtn);
+    hl->addWidget(selBtn);
     root->addWidget(hdr);
 
     // Main split: left section nav + right stacked content
@@ -161,9 +164,18 @@ QWidget* InstanceVersionEditorDialog::buildOverviewPage() {
     fl->setSpacing(9);
 
     m_nameEdit = new QLineEdit(m_working.name, card);
+
+    auto* iconRow = new QHBoxLayout();
     m_iconCombo = new QComboBox(card);
     m_iconCombo->addItems({"sakura", "emerald", "cube", "fabric", "forge", "neoforge", "vanilla"});
     m_iconCombo->setCurrentText(m_working.iconKey.isEmpty() ? "cube" : m_working.iconKey);
+    auto* browseIconBtn = new QPushButton("Choose Image...", card);
+    auto* resetIconBtn = new QPushButton("Default", card);
+    m_iconPathEdit = new QLineEdit(m_working.customIconPath, card);
+    m_iconPathEdit->setVisible(false);
+    iconRow->addWidget(m_iconCombo, 1);
+    iconRow->addWidget(browseIconBtn);
+    iconRow->addWidget(resetIconBtn);
 
     auto* coverRow = new QHBoxLayout();
     m_coverCombo = new QComboBox(card);
@@ -179,8 +191,16 @@ QWidget* InstanceVersionEditorDialog::buildOverviewPage() {
     coverRow->addWidget(browseCovBtn);
 
     m_mcVerCombo = new QComboBox(card);
-    m_mcVerCombo->setEditable(true);
-    m_mcVerCombo->addItems({"1.21.4", "1.21.3", "1.21.1", "1.20.4", "1.20.1", "1.19.4", "1.18.2", "1.16.5", "1.12.2", "1.8.9", "25w10a", "b1.7.3"});
+    m_mcVerCombo->setEditable(false);
+    const auto& realVersions = m_state->versionService().versions();
+    bool hasCurrentVer = false;
+    for (const auto& v : realVersions) {
+        m_mcVerCombo->addItem(v.id);
+        if (v.id == m_working.mcVersion) hasCurrentVer = true;
+    }
+    if (!hasCurrentVer && !m_working.mcVersion.isEmpty()) {
+        m_mcVerCombo->insertItem(0, m_working.mcVersion);
+    }
     m_mcVerCombo->setCurrentText(m_working.mcVersion);
 
     auto* loaderRow = new QHBoxLayout();
@@ -188,17 +208,19 @@ QWidget* InstanceVersionEditorDialog::buildOverviewPage() {
     m_loaderCombo->addItems({"Vanilla", "Fabric", "Forge", "NeoForge"});
     m_loaderCombo->setCurrentIndex(static_cast<int>(m_working.loader));
     m_loaderVerEdit = new QLineEdit(m_working.loaderVersion, card);
-    m_loaderVerEdit->setPlaceholderText("Loader version (e.g., 0.16.10)");
+    m_loaderVerEdit->setPlaceholderText("Loader version metadata pending (Milestone 2.1)");
+    m_loaderVerEdit->setEnabled(false);
     loaderRow->addWidget(m_loaderCombo);
     loaderRow->addWidget(m_loaderVerEdit, 1);
 
     fl->addRow("Profile Name:", m_nameEdit);
-    fl->addRow("Icon:", m_iconCombo);
+    fl->addRow("Icon:", iconRow);
     fl->addRow("Cover Image:", coverRow);
     fl->addRow("Minecraft Version:", m_mcVerCombo);
     fl->addRow("Loader:", loaderRow);
     fl->addRow("Origin / Source:", new QLabel(m_working.sourceMetadata.isEmpty() ? profileOriginName(m_working.origin) : m_working.sourceMetadata, card));
-    fl->addRow("Content Summary:", new QLabel(
+    fl->addRow("Game Directory:", new QLabel(m_working.gameDir.isEmpty() ? m_working.installPath : m_working.gameDir, card));
+    fl->addRow("Local Disk Content:", new QLabel(
         QString("%1 mods  •  %2 shaders  •  %3 resource packs  •  %4 worlds")
             .arg(m_working.mods.size()).arg(m_working.shaderPacks.size())
             .arg(m_working.resourcePacks.size()).arg(m_working.worlds.size()), card));
@@ -214,7 +236,7 @@ QWidget* InstanceVersionEditorDialog::buildOverviewPage() {
     covTitle->setObjectName("SectionTitle");
     m_coverPreviewLbl = new QLabel(covCard);
     m_coverPreviewLbl->setFixedSize(228, 134);
-    auto* resetCovBtn = new QPushButton("Reset to Theme Cover", covCard);
+    auto* resetCovBtn = new QPushButton("Restore Default Cover", covCard);
     cvl->addWidget(covTitle);
     cvl->addWidget(m_coverPreviewLbl);
     cvl->addWidget(resetCovBtn);
@@ -223,32 +245,60 @@ QWidget* InstanceVersionEditorDialog::buildOverviewPage() {
 
     lay->addLayout(topSplit);
 
-    auto updateCov = [this]() {
+    auto updateVisuals = [this]() {
         LaunchTarget tmp = m_working;
+        tmp.iconKey = m_iconCombo->currentText();
+        tmp.customIconPath = m_iconPathEdit->text().trimmed();
         tmp.coverKey = m_coverCombo->currentData().toString();
         tmp.coverImagePath = m_coverPathEdit->text().trimmed();
+        if (m_headerIconLbl) m_headerIconLbl->setPixmap(IconFactory::targetIcon(tmp, 40));
         m_coverPreviewLbl->setPixmap(IconFactory::profileCoverPixmap(tmp, m_coverPreviewLbl->size()));
     };
-    connect(m_coverCombo, &QComboBox::currentIndexChanged, this, [this, updateCov]() {
-        m_coverPathEdit->clear();
-        updateCov();
+    connect(m_iconCombo, &QComboBox::currentIndexChanged, this, [this, updateVisuals]() {
+        m_iconPathEdit->clear();
+        updateVisuals();
     });
-    connect(browseCovBtn, &QPushButton::clicked, this, [this, updateCov]() {
-        const QString img = QFileDialog::getOpenFileName(this, "Choose Profile Cover Image", "", "Images (*.png *.jpg *.jpeg *.webp)");
-        if (!img.isEmpty()) {
-            m_coverPathEdit->setText(img);
-            updateCov();
+    connect(browseIconBtn, &QPushButton::clicked, this, [this, updateVisuals]() {
+        const QString img = QFileDialog::getOpenFileName(this, "Choose Profile Icon", "", "Images (*.png *.jpg *.jpeg *.webp *.bmp)");
+        if (img.isEmpty()) return;
+        QString err;
+        const QString managed = ProfileMediaManager::importIconImage(m_state->dataPaths(), m_working.id, img, &err);
+        if (managed.isEmpty()) {
+            QMessageBox::warning(this, "Invalid Icon Image", err);
+            return;
         }
+        m_iconPathEdit->setText(managed);
+        updateVisuals();
     });
-    connect(resetCovBtn, &QPushButton::clicked, this, [this, updateCov]() {
+    connect(resetIconBtn, &QPushButton::clicked, this, [this, updateVisuals]() {
+        m_iconPathEdit->clear();
+        updateVisuals();
+    });
+    connect(m_coverCombo, &QComboBox::currentIndexChanged, this, [this, updateVisuals]() {
         m_coverPathEdit->clear();
-        updateCov();
+        updateVisuals();
     });
-    updateCov();
+    connect(browseCovBtn, &QPushButton::clicked, this, [this, updateVisuals]() {
+        const QString img = QFileDialog::getOpenFileName(this, "Choose Profile Cover Image", "", "Images (*.png *.jpg *.jpeg *.webp *.bmp)");
+        if (img.isEmpty()) return;
+        QString err;
+        const QString managed = ProfileMediaManager::importCoverImage(m_state->dataPaths(), m_working.id, img, &err);
+        if (managed.isEmpty()) {
+            QMessageBox::warning(this, "Invalid Cover Image", err);
+            return;
+        }
+        m_coverPathEdit->setText(managed);
+        updateVisuals();
+    });
+    connect(resetCovBtn, &QPushButton::clicked, this, [this, updateVisuals]() {
+        m_coverPathEdit->clear();
+        updateVisuals();
+    });
+    updateVisuals();
 
     auto* actions = new QHBoxLayout();
-    auto* openDir = new QPushButton("Open Folder", page);
-    auto* repairBtn = new QPushButton("Verify / Repair Files", page);
+    auto* openDir = new QPushButton("Open Game Folder", page);
+    auto* repairBtn = new QPushButton("Verify / Repair (Planned)", page);
     auto* createSrvBtn = new QPushButton("Create Local Server...", page);
     createSrvBtn->setObjectName("PinkBtn");
     actions->addWidget(openDir);
@@ -259,11 +309,15 @@ QWidget* InstanceVersionEditorDialog::buildOverviewPage() {
     lay->addStretch();
 
     connect(openDir, &QPushButton::clicked, this, [this]() {
-        QMessageBox::information(this, "Open Folder (Mock)", "Profile folder path:\n" + m_working.installPath);
+        const QString targetDir = m_working.gameDir.isEmpty() ? m_working.installPath : m_working.gameDir;
+        QDir().mkpath(targetDir);
+        if (!QDesktopServices::openUrl(QUrl::fromLocalFile(targetDir))) {
+            QMessageBox::information(this, "Profile Game Directory", "Game directory:\n" + targetDir);
+        }
     });
     connect(repairBtn, &QPushButton::clicked, this, [this]() {
-        m_state->addLog(LogSeverity::Info, "Launcher", QString("[MOCK] Verified files for '%1' — no corruption found.").arg(m_working.name));
-        QMessageBox::information(this, "Repair (Mock)", "Simulated verification completed with 0 missing files.");
+        QMessageBox::information(this, "Verify / Repair (Planned)",
+                                 "Minecraft file installation and verification will be implemented in Milestone 2.1.");
     });
     connect(createSrvBtn, &QPushButton::clicked, this, [this]() {
         CreateServerWizard wiz(m_state, 2, m_working.name, this);
@@ -812,6 +866,7 @@ void InstanceVersionEditorDialog::commitTargetChanges() {
         m_working.name = m_nameEdit->text().trimmed();
     }
     if (m_iconCombo) m_working.iconKey = m_iconCombo->currentText();
+    if (m_iconPathEdit) m_working.customIconPath = m_iconPathEdit->text().trimmed();
     if (m_coverCombo) m_working.coverKey = m_coverCombo->currentData().toString();
     if (m_coverPathEdit) m_working.coverImagePath = m_coverPathEdit->text().trimmed();
     if (m_mcVerCombo && !m_mcVerCombo->currentText().trimmed().isEmpty()) {

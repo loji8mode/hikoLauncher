@@ -7,33 +7,44 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QPushButton>
 #include <QSpinBox>
 
 namespace hiko {
 
-// Unified Profile Creation Dialog (§7: Standard Version, Custom, Duplicate, Import, From Preset)
+// Real Persistent Profile Creation Dialog (§8, §10, §11, §14)
 class CreateInstanceDialog : public QDialog {
     Q_OBJECT
 public:
     explicit CreateInstanceDialog(AppState* state,
                                   const QString& presetTemplateId = QString(),
+                                  bool selectAsLaunchTarget = true,
                                   QWidget* parent = nullptr);
     QString createdInstanceId() const { return m_createdId; }
 
 private slots:
     void rebuildVersions();
+    void updateMetadataStatus();
     void updateLoaderVersions();
-    void refreshCoverPreview();
+    void refreshVisualPreviews();
 
 private:
     AppState* m_state = nullptr;
+    bool m_selectAsLaunchTarget = true;
+
     QComboBox* m_modeCombo = nullptr;
     QLineEdit* m_nameEdit = nullptr;
     QComboBox* m_iconCombo = nullptr;
+    QString m_customIconSourcePath;
+    QLabel* m_iconPreview = nullptr;
+
     QComboBox* m_coverCombo = nullptr;
-    QLineEdit* m_customCoverEdit = nullptr;
+    QString m_customCoverSourcePath;
     QLabel* m_coverPreview = nullptr;
 
+    // Real Mojang Version Metadata Controls
+    QLabel* m_metaStatusLbl = nullptr;
+    QPushButton* m_refreshMetaBtn = nullptr;
     QLineEdit* m_versionSearch = nullptr;
     QCheckBox* m_chkRelease = nullptr;
     QCheckBox* m_chkSnapshot = nullptr;
@@ -43,8 +54,6 @@ private:
     QComboBox* m_loaderCombo = nullptr;
     QComboBox* m_loaderVersionCombo = nullptr;
     QComboBox* m_duplicateCombo = nullptr;
-    QComboBox* m_templateCombo = nullptr;
-    QLineEdit* m_importPathEdit = nullptr;
 
     QCheckBox* m_globalJavaCheck = nullptr;
     QComboBox* m_javaCombo = nullptr;

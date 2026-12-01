@@ -198,18 +198,12 @@ ContentDetailDialog::ContentDetailDialog(const ContentProject& project,
         const auto* target = m_state->findTarget(m_targetProfileId);
         DependencyDialog dlg(m_project, target, this);
         if (dlg.exec() == QDialog::Accepted) {
-            const QString resId = m_state->installContentToProfile(
-                m_targetProfileId, m_project, m_sourceCombo->currentText(), dlg.selectedVersion());
-            if (m_project.type == ContentType::Modpack && !resId.isEmpty()) {
-                QMessageBox::information(this, "Modpack Installed (Mock)",
-                                         QString("Created new independent profile '%1' in your Home / Play library.")
-                                             .arg(m_project.name));
-            } else {
-                QMessageBox::information(this, "Installed (Mock)",
-                                         QString("Installed '%1' from %2 into '%3'.")
-                                             .arg(m_project.name, m_sourceCombo->currentText(),
-                                                  target ? target->name : "Selected Profile"));
-            }
+            QMessageBox::information(
+                this, "Content Installation (Planned)",
+                QString("Real content provider downloads for '%1' via %2 are planned for a future milestone.\n"
+                        "Target profile '%3' was not modified.")
+                    .arg(m_project.name, m_sourceCombo->currentText(),
+                         target ? target->name : "(none)"));
             accept();
         }
     });

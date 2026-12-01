@@ -326,12 +326,14 @@ ServerModImportDialog::ServerModImportDialog(AppState* state,
     int selectIdx = 0;
     for (int i = 0; i < m_state->targets().size(); ++i) {
         const auto& t = m_state->targets()[i];
-        if (t.mods.isEmpty()) continue;
         m_profileCombo->addItem(
             QIcon(IconFactory::targetIcon(t, 20)),
             QString("%1  [%2 • %3 • %4 mods]").arg(t.name, t.mcVersion, loaderName(t.loader)).arg(t.mods.size()),
             t.id);
         if (!presetProfileId.isEmpty() && t.id == presetProfileId) selectIdx = m_profileCombo->count() - 1;
+    }
+    if (m_profileCombo->count() == 0) {
+        m_profileCombo->addItem("No profiles created yet", "");
     }
     if (m_profileCombo->count() > 0) m_profileCombo->setCurrentIndex(selectIdx);
 

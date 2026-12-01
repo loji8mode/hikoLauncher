@@ -22,7 +22,7 @@
 namespace hiko {
 
 ContentBrowserPage::ContentBrowserPage(AppState* state, QWidget* parent)
-    : QWidget(parent), m_state(state), m_targetProfileId(state->selectedTargetId()) {
+    : QWidget(parent), m_state(state), m_targetProfileId(state->browseTargetProfileId()) {
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(16, 14, 16, 12);
     root->setSpacing(10);
@@ -241,35 +241,42 @@ ContentBrowserPage::ContentBrowserPage(AppState* state, QWidget* parent)
     connect(m_profileCombo, &QComboBox::currentIndexChanged, this, [this](int idx) {
         if (idx < 0) return;
         m_targetProfileId = m_profileCombo->itemData(idx).toString();
+        m_state->setBrowseTargetProfileId(m_targetProfileId);
         m_filterMcVer = "Profile Default";
         m_filterLoader = "Profile Default";
         if (const auto* prof = targetProfile()) {
             static_cast<Badge*>(m_profileCompatBadge)->setBadge(
                 QString("%1 • %2").arg(prof->mcVersion, loaderName(prof->loader)), BadgeTone::Green);
+        } else {
+            static_cast<Badge*>(m_profileCompatBadge)->setBadge("No Target", BadgeTone::Neutral);
         }
         rebuildAvailableList();
         rebuildInstalledPanel();
     });
 
     connect(newProfBtn, &QPushButton::clicked, this, [this]() {
-        CreateInstanceDialog dlg(m_state, "", this);
+        // Create profile from Browse without unexpectedly changing Home's active launch target (§13)
+        CreateInstanceDialog dlg(m_state, "", false, this);
         if (dlg.exec() == QDialog::Accepted && !dlg.createdInstanceId().isEmpty()) {
             m_targetProfileId = dlg.createdInstanceId();
+            m_state->setBrowseTargetProfileId(m_targetProfileId);
             rebuildProfileSelector();
+            rebuildAvailableList();
+            rebuildInstalledPanel();
         }
     });
 
-    // Preset Actions (§10, §15)
+    // Preset Actions (§10, §15 — honest Milestone 2.0 notice: real mod downloads pending)
     connect(m_applyPresetBtn, &QPushButton::clicked, this, [this]() {
         const QString pid = m_presetCombo->currentData().toString();
         for (const auto& tpl : m_state->templates()) {
             if (tpl.id == pid) {
                 ApplyTemplatePreviewDialog dlg(tpl, m_state, m_targetProfileId, this);
                 if (dlg.exec() == QDialog::Accepted) {
-                    const int added = m_state->applyPresetToProfileMock(tpl.id, dlg.selectedTargetId());
-                    QMessageBox::information(this, "Preset Applied (Mock)",
-                                             QString("Applied preset '%1' to %2 (+%3 new compatible item(s)).")
-                                                 .arg(tpl.name, dlg.selectedTargetName()).arg(added));
+                    QMessageBox::information(
+                        this, "Preset Application (Planned)",
+                        QString("Preset '%1' preview confirmed for %2.\nReal content downloads and dependency resolution are planned for a future milestone.")
+                            .arg(tpl.name, dlg.selectedTargetName()));
                 }
                 return;
             }
@@ -424,13 +431,10 @@ ContentBrowserPage::ContentBrowserPage(AppState* state, QWidget* parent)
     connect(m_updateAllBtn, &QPushButton::clicked, this, [this]() {
         const auto* prof = targetProfile();
         if (!prof) return;
-        const int updated = m_state->updateAllCompatibleContentMock(prof->id, m_installedCategory);
         QMessageBox::information(
-            this, "Bulk Update Complete (Mock)",
-            updated > 0
-                ? QString("Updated %1 compatible item(s) for Minecraft %2 (%3).\nMinecraft version and loader were strictly preserved.")
-                      .arg(updated).arg(prof->mcVersion, loaderName(prof->loader))
-                : "All compatible items in this category are already up to date.");
+            this, "Bulk Updates (Planned)",
+            QString("Compatible mod/pack updates for '%1' (%2 • %3) require live provider APIs and will be implemented in a future milestone.")
+                .arg(prof->name, prof->mcVersion, loaderName(prof->loader)));
     });
 
     connect(bulkMenuBtn, &QPushButton::clicked, this, [this, bulkMenuBtn]() {
@@ -440,47 +444,13 @@ ContentBrowserPage::ContentBrowserPage(AppState* state, QWidget* parent)
             for (auto* it : m_installedList->selectedItems()) ids << it->data(Qt::UserRole).toString();
             return ids;
         };
-        menu.addAction("Enable Selected", [this, selectedIds]() {
-            auto* prof = targetProfile();
-            if (!prof) return;
-            for (const QString& id : selectedIds()) {
-                if (m_installedCategory == ContentType::Mod) {
-                    for (auto& m : prof->mods) if (m.id == id) m.enabled = true;
-                } else {
-                    auto* list = (m_installedCategory == ContentType::ShaderPack) ? &prof->shaderPacks
-                               : (m_installedCategory == ContentType::ResourcePack) ? &prof->resourcePacks
-                               : (m_installedCategory == ContentType::DataPack) ? &prof->dataPacks
-                               : &prof->texturePacks;
-                    for (auto& x : *list) if (x.id == id) x.enabled = true;
-                }
-            }
-            m_state->updateTarget(*prof);
-        });
-        menu.addAction("Disable Selected", [this, selectedIds]() {
-            auto* prof = targetProfile();
-            if (!prof) return;
-            for (const QString& id : selectedIds()) {
-                if (m_installedCategory == ContentType::Mod) {
-                    for (auto& m : prof->mods) if (m.id == id) m.enabled = false;
-                } else {
-                    auto* list = (m_installedCategory == ContentType::ShaderPack) ? &prof->shaderPacks
-                               : (m_installedCategory == ContentType::ResourcePack) ? &prof->resourcePacks
-                               : (m_installedCategory == ContentType::DataPack) ? &prof->dataPacks
-                               : &prof->texturePacks;
-                    for (auto& x : *list) if (x.id == id) x.enabled = false;
-                }
-            }
-            m_state->updateTarget(*prof);
-        });
-        menu.addAction("Remove Selected", [this, selectedIds]() {
-            const auto ids = selectedIds();
-            if (ids.isEmpty()) return;
-            if (QMessageBox::question(this, "Remove Selected", QString("Remove %1 selected item(s)?").arg(ids.size())) == QMessageBox::Yes) {
-                for (const QString& id : ids) m_state->removeInstalledContent(m_targetProfileId, m_installedCategory, id);
+        menu.addAction("Refresh Disk Content", [this]() {
+            if (auto* prof = targetProfile()) {
+                m_state->profileRepository().refreshDiskContent(prof->id);
+                rebuildInstalledPanel();
             }
         });
-        menu.addSeparator();
-        menu.addAction("Create Preset from Selected...", [this, selectedIds]() {
+        menu.addAction("Create Preset from Profile...", [this, selectedIds]() {
             const auto* prof = targetProfile();
             if (!prof) return;
             bool ok = false;
@@ -499,6 +469,13 @@ ContentBrowserPage::ContentBrowserPage(AppState* state, QWidget* parent)
     });
 
     connect(m_state, &AppState::targetsChanged, this, [this]() {
+        m_targetProfileId = m_state->browseTargetProfileId();
+        rebuildProfileSelector();
+        rebuildAvailableList();
+        rebuildInstalledPanel();
+    });
+    connect(m_state, &AppState::browseTargetChanged, this, [this](const QString& pid) {
+        m_targetProfileId = pid;
         rebuildProfileSelector();
         rebuildAvailableList();
         rebuildInstalledPanel();
@@ -514,7 +491,7 @@ ContentBrowserPage::ContentBrowserPage(AppState* state, QWidget* parent)
 
 LaunchTarget* ContentBrowserPage::targetProfile() const {
     if (auto* p = m_state->findTarget(m_targetProfileId)) return p;
-    return m_state->selectedTarget();
+    return m_state->browseTargetProfile();
 }
 
 void ContentBrowserPage::setBrowseCategory(ContentType type) {
@@ -532,6 +509,14 @@ void ContentBrowserPage::rebuildProfileSelector() {
     m_profileCombo->blockSignals(true);
     m_profileCombo->clear();
 
+    if (m_state->targets().isEmpty()) {
+        m_profileCombo->addItem("No profiles yet — click + New Profile", "");
+        m_targetProfileId.clear();
+        static_cast<Badge*>(m_profileCompatBadge)->setBadge("No Target", BadgeTone::Neutral);
+        m_profileCombo->blockSignals(false);
+        return;
+    }
+
     int matchIdx = 0;
     for (int i = 0; i < m_state->targets().size(); ++i) {
         const auto& t = m_state->targets()[i];
@@ -541,13 +526,12 @@ void ContentBrowserPage::rebuildProfileSelector() {
             t.id);
         if (t.id == m_targetProfileId) matchIdx = i;
     }
-    if (m_profileCombo->count() > 0) {
-        m_profileCombo->setCurrentIndex(matchIdx);
-        m_targetProfileId = m_profileCombo->currentData().toString();
-        if (const auto* prof = targetProfile()) {
-            static_cast<Badge*>(m_profileCompatBadge)->setBadge(
-                QString("%1 • %2").arg(prof->mcVersion, loaderName(prof->loader)), BadgeTone::Green);
-        }
+    m_profileCombo->setCurrentIndex(matchIdx);
+    m_targetProfileId = m_profileCombo->currentData().toString();
+    m_state->setBrowseTargetProfileId(m_targetProfileId);
+    if (const auto* prof = targetProfile()) {
+        static_cast<Badge*>(m_profileCompatBadge)->setBadge(
+            QString("%1 • %2").arg(prof->mcVersion, loaderName(prof->loader)), BadgeTone::Green);
     }
     m_profileCombo->blockSignals(false);
 }
@@ -620,7 +604,11 @@ void ContentBrowserPage::updateAdvancedFilterMenu() {
 
 void ContentBrowserPage::rebuildAvailableList() {
     while (QLayoutItem* it = m_cardsLay->takeAt(0)) {
-        if (QWidget* w = it->widget()) w->deleteLater();
+        if (QWidget* w = it->widget()) {
+            w->hide();
+            w->setParent(nullptr);
+            w->deleteLater();
+        }
         delete it;
     }
 
@@ -749,11 +737,14 @@ void ContentBrowserPage::rebuildAvailableList() {
     }
 
     if (filtered.isEmpty()) {
-        m_cardsLay->addWidget(new StatePlaceholderWidget(
+        auto* emptyBox = new StatePlaceholderWidget(
             StatePlaceholderWidget::Kind::Empty,
             "No Matching Content",
             "Try clearing search terms or toggling off the Compatible filter to browse all versions.",
-            "", this));
+            "", this);
+        emptyBox->setMinimumHeight(140);
+        m_cardsLay->addWidget(emptyBox);
+        m_cardsLay->addStretch();
     }
 
     m_statusLabel->setText(QString("%1 result%2").arg(filtered.size()).arg(filtered.size() == 1 ? "" : "s"));
@@ -763,14 +754,11 @@ void ContentBrowserPage::installProject(const ContentProject& proj) {
     const auto* prof = targetProfile();
     DependencyDialog dlg(proj, prof, this);
     if (dlg.exec() == QDialog::Accepted) {
-        const QString createdOrTargetId = m_state->installContentToProfile(
-            m_targetProfileId, proj, proj.primarySource, dlg.selectedVersion());
-        if (proj.type == ContentType::Modpack && !createdOrTargetId.isEmpty()) {
-            QMessageBox::information(
-                this, "Modpack Profile Created (Mock)",
-                QString("'%1' was installed as a new independent profile and added to your Home / Play library.")
-                    .arg(proj.name));
-        }
+        QMessageBox::information(
+            this, "Content Installation Not Yet Implemented",
+            QString("Real content provider downloads for '%1' are not yet implemented in Milestone 2.0.\n"
+                    "Target profile '%2' was left untouched.")
+                .arg(proj.name, prof ? prof->name : "(none)"));
     }
 }
 
@@ -782,7 +770,13 @@ void ContentBrowserPage::openProjectDetails(const ContentProject& proj) {
 void ContentBrowserPage::rebuildInstalledPanel() {
     m_installedList->clear();
     const auto* prof = targetProfile();
-    if (!prof) return;
+    if (!prof) {
+        m_installedTitleLbl->setText(QString("Installed %1 (0)").arg(contentTypeName(m_installedCategory)));
+        m_updateAllBtn->setText("Update All");
+        m_updateAllBtn->setEnabled(false);
+        m_installedLockLbl->setText("Create or select a target profile above to inspect its installed local content.");
+        return;
+    }
 
     int totalCount = 0;
     int updateCount = 0;
@@ -835,8 +829,9 @@ void ContentBrowserPage::rebuildInstalledPanel() {
             auto* updBtn = new QPushButton("Update", row);
             updBtn->setObjectName("MiniPrimaryBtn");
             updBtn->setFixedSize(58, 24);
-            connect(updBtn, &QPushButton::clicked, this, [this, itemId]() {
-                m_state->updateInstalledContentMock(m_targetProfileId, m_installedCategory, itemId);
+            connect(updBtn, &QPushButton::clicked, this, [this]() {
+                QMessageBox::information(this, "Updates (Planned)",
+                                         "Live mod/pack updates require content provider APIs (planned after Milestone 2.0).");
             });
             rl->addWidget(updBtn);
             ++updateCount;
@@ -845,9 +840,10 @@ void ContentBrowserPage::rebuildInstalledPanel() {
             auto* togBtn = new QPushButton(enabled ? "On" : "Off", row);
             togBtn->setObjectName("MiniBtn");
             togBtn->setFixedSize(38, 24);
-            togBtn->setToolTip("Enable / Disable");
-            connect(togBtn, &QPushButton::clicked, this, [this, itemId]() {
-                m_state->toggleInstalledContent(m_targetProfileId, m_installedCategory, itemId);
+            togBtn->setToolTip("Local file toggle planned for content management milestone");
+            connect(togBtn, &QPushButton::clicked, this, [this]() {
+                QMessageBox::information(this, "Enable / Disable (Planned)",
+                                         "Toggling on-disk mod/pack files will be wired with content management.");
             });
             rl->addWidget(togBtn);
         }
@@ -950,19 +946,14 @@ void ContentBrowserPage::showInstalledItemMenu(const QString& itemId, const QPoi
 
     QMenu menu(this);
     if (hasUpdate) {
-        menu.addAction(QString("Update to %1 (Preserve %2 %3)").arg(latest, prof->mcVersion, loaderName(prof->loader)), [this, itemId]() {
-            m_state->updateInstalledContentMock(m_targetProfileId, m_installedCategory, itemId);
+        menu.addAction(QString("Update to %1 (Planned)").arg(latest), [this]() {
+            QMessageBox::information(this, "Updates (Planned)", "Live content updates will be implemented with provider APIs.");
         });
     }
     if (canToggle) {
-        menu.addAction("Select Compatible Version...", [this, itemId, name, version, latest, prof]() {
+        menu.addAction("Select Compatible Version (Planned)...", [this, name, version, latest, prof]() {
             SelectContentVersionDialog dlg(name, version, latest, prof->mcVersion, loaderName(prof->loader), this);
-            if (dlg.exec() == QDialog::Accepted && !dlg.selectedVersion().isEmpty()) {
-                m_state->changeInstalledContentVersionMock(m_targetProfileId, m_installedCategory, itemId, dlg.selectedVersion());
-            }
-        });
-        menu.addAction("Enable / Disable", [this, itemId]() {
-            m_state->toggleInstalledContent(m_targetProfileId, m_installedCategory, itemId);
+            dlg.exec();
         });
     }
     menu.addAction("View Details", [this, name, details]() {
@@ -970,12 +961,6 @@ void ContentBrowserPage::showInstalledItemMenu(const QString& itemId, const QPoi
     });
     menu.addAction("View Dependencies", [this, name, deps]() {
         QMessageBox::information(this, "Dependencies — " + name, deps);
-    });
-    menu.addSeparator();
-    menu.addAction("Remove", [this, itemId, name]() {
-        if (QMessageBox::question(this, "Remove Content", QString("Remove '%1' from this profile?").arg(name)) == QMessageBox::Yes) {
-            m_state->removeInstalledContent(m_targetProfileId, m_installedCategory, itemId);
-        }
     });
 
     menu.exec(globalPos);

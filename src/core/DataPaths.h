@@ -1,0 +1,54 @@
+#pragma once
+
+#include <QString>
+
+namespace hiko {
+
+// Authoritative Linux XDG directory layout & path-safety utilities for hikoLauncher.
+// Strictly isolated from ~/.minecraft, ~/.tlauncher, and Prism Launcher data.
+class DataPaths {
+public:
+    explicit DataPaths(const QString& customRootDir = QString());
+
+    static QString defaultDevDataRoot();
+
+    QString rootDir() const { return m_rootDir; }
+    QString databaseDir() const;
+    QString databaseFilePath() const;
+    QString profilesDir() const;
+    QString profileRootDir(const QString& profileId) const;
+    QString profileGameDir(const QString& profileId) const;
+    QString sharedDir() const;
+    QString sharedAssetsDir() const;
+    QString sharedLibrariesDir() const;
+    QString sharedVersionsDir() const;
+    QString sharedJavaDir() const;
+    QString mediaDir() const;
+    QString iconsDir() const;
+    QString coversDir() const;
+    QString cacheDir() const;
+    QString manifestCacheFilePath() const;
+    QString logsDir() const;
+    QString serversDir() const;
+    QString backupsDir() const;
+
+    // Resolve a relative path stored in SQLite (e.g., "media/covers/<id>.png") to absolute path
+    QString resolveManagedPath(const QString& storedPath) const;
+    // Convert an absolute path inside rootDir() into a portable relative path
+    QString toRelativePath(const QString& absolutePath) const;
+
+    // Security & path safety validators (§12)
+    static bool isValidProfileId(const QString& profileId);
+    static bool isPathStrictlyInside(const QString& parentDir, const QString& candidatePath);
+    static bool safeRemoveDirectoryInside(const QString& expectedParentDir,
+                                          const QString& targetDir,
+                                          QString* errorOut = nullptr);
+    static bool safeCopyDirectoryNoSymlinks(const QString& sourceDir,
+                                            const QString& destinationDir,
+                                            QString* errorOut = nullptr);
+
+private:
+    QString m_rootDir;
+};
+
+} // namespace hiko

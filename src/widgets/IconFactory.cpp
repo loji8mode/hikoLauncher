@@ -1,6 +1,7 @@
 #include "IconFactory.h"
 
 #include <QFile>
+#include <QImageReader>
 #include <QLinearGradient>
 #include <QPainter>
 #include <QPainterPath>
@@ -173,9 +174,42 @@ QPixmap IconFactory::instanceEmblem(const QString& iconKey, int size) {
 }
 
 QPixmap IconFactory::targetIcon(const LaunchTarget& target, int size) {
-    QPixmap base = target.isInstance ? instanceEmblem(target.iconKey, size)
-                                     : loaderBadge(target.loader, size);
-    // Overlay subtle installed indicator dot or custom instance tag
+    QPixmap base;
+    if (!target.customIconPath.isEmpty() && QFile::exists(target.customIconPath)) {
+        QImageReader reader(target.customIconPath);
+        reader.setAutoTransform(true);
+        const QSize orig = reader.size();
+        if (orig.isValid() && (orig.width() > size * 2 || orig.height() > size * 2)) {
+            QSize sc = orig;
+            sc.scale(size * 2, size * 2, Qt::KeepAspectRatioByExpanding);
+            reader.setScaledSize(sc);
+        }
+        const QImage img = reader.read();
+        if (!img.isNull()) {
+            base = makeCanvas(size);
+            QPainter ip(&base);
+            ip.setRenderHint(QPainter::Antialiasing);
+            ip.setRenderHint(QPainter::SmoothPixmapTransform);
+            QPainterPath clip;
+            clip.addRoundedRect(QRectF(1.0, 1.0, size - 2.0, size - 2.0), size * 0.22, size * 0.22);
+            ip.setClipPath(clip);
+            const QPixmap scaled = QPixmap::fromImage(img).scaled(size, size, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+            const int sx = (scaled.width() - size) / 2;
+            const int sy = (scaled.height() - size) / 2;
+            ip.drawPixmap(0, 0, scaled, sx, sy, size, size);
+            ip.setClipping(false);
+            ip.setBrush(Qt::NoBrush);
+            ip.setPen(QPen(QColor(255, 255, 255, 40), 1.0));
+            ip.drawRoundedRect(QRectF(1.0, 1.0, size - 2.0, size - 2.0), size * 0.22, size * 0.22);
+        }
+    }
+
+    if (base.isNull()) {
+        base = target.isInstance ? instanceEmblem(target.iconKey, size)
+                                 : loaderBadge(target.loader, size);
+    }
+
+    // Subtle status indicator dot (installed = green, running = pink, not installed = muted gray)
     QPainter p(&base);
     p.setRenderHint(QPainter::Antialiasing);
     const int dot = qMax(8, size / 4);
@@ -233,11 +267,19 @@ QPixmap IconFactory::profileCoverPixmap(const LaunchTarget& target, const QSize&
     clip.addRoundedRect(QRectF(0, 0, w, h), 10.0, 10.0);
     p.setClipPath(clip);
 
-    // 1. Custom local image file if supplied and valid
+    // 1. Custom local image file if supplied and valid (downscaled via QImageReader for low RAM)
     if (!target.coverImagePath.isEmpty() && QFile::exists(target.coverImagePath)) {
-        QPixmap custom(target.coverImagePath);
-        if (!custom.isNull()) {
-            QPixmap scaled = custom.scaled(w, h, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+        QImageReader reader(target.coverImagePath);
+        reader.setAutoTransform(true);
+        const QSize orig = reader.size();
+        if (orig.isValid() && (orig.width() > w * 2 || orig.height() > h * 2)) {
+            QSize sc = orig;
+            sc.scale(w * 2, h * 2, Qt::KeepAspectRatioByExpanding);
+            reader.setScaledSize(sc);
+        }
+        const QImage customImg = reader.read();
+        if (!customImg.isNull()) {
+            const QPixmap scaled = QPixmap::fromImage(customImg).scaled(w, h, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
             const int sx = (scaled.width() - w) / 2;
             const int sy = (scaled.height() - h) / 2;
             p.drawPixmap(0, 0, scaled, sx, sy, w, h);

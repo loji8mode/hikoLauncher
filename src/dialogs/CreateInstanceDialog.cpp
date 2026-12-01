@@ -1,11 +1,13 @@
 #include "CreateInstanceDialog.h"
 #include "../widgets/IconFactory.h"
+#include "../widgets/ProfileMediaManager.h"
 
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QTabWidget>
 #include <QVBoxLayout>
@@ -13,102 +15,139 @@
 namespace hiko {
 
 CreateInstanceDialog::CreateInstanceDialog(AppState* state,
-                                           const QString& presetTemplateId,
+                                           const QString& /*presetTemplateId*/,
+                                           bool selectAsLaunchTarget,
                                            QWidget* parent)
-    : QDialog(parent), m_state(state) {
+    : QDialog(parent), m_state(state), m_selectAsLaunchTarget(selectAsLaunchTarget) {
     setWindowTitle("Create Minecraft Profile — hikoLauncher");
-    resize(780, 620);
+    resize(800, 640);
 
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(16, 16, 16, 16);
     root->setSpacing(12);
 
-    // Top Identity + Cover Preview Card
+    // ================= Top Identity + Visuals Card =================
     auto* topCard = new QFrame(this);
     topCard->setObjectName("Card");
     auto* topLay = new QHBoxLayout(topCard);
     topLay->setContentsMargins(12, 10, 12, 10);
     topLay->setSpacing(12);
 
-    auto* iconPreview = new QLabel(topCard);
-    iconPreview->setPixmap(IconFactory::instanceEmblem("sakura", 48));
-    topLay->addWidget(iconPreview, 0, Qt::AlignTop);
+    m_iconPreview = new QLabel(topCard);
+    m_iconPreview->setFixedSize(52, 52);
+    topLay->addWidget(m_iconPreview, 0, Qt::AlignTop);
 
     auto* form = new QFormLayout();
     form->setSpacing(7);
 
     m_modeCombo = new QComboBox(topCard);
     m_modeCombo->addItems({
+        "Standard Minecraft Version",
         "Custom Profile",
-        "Install Standard Minecraft Version",
-        "Duplicate Existing Profile",
-        "Import Profile / Modpack (.mrpack / .zip)",
-        "Create from Saved Preset"
+        "Modpack Profile",
+        "Duplicate Existing Profile"
     });
-    if (!presetTemplateId.isEmpty()) m_modeCombo->setCurrentIndex(4);
+    m_modeCombo->setCurrentIndex(0);
 
     m_nameEdit = new QLineEdit(topCard);
-    m_nameEdit->setPlaceholderText("e.g., Cozy Fabric 1.21.4 (leave blank to auto-name)");
+    m_nameEdit->setPlaceholderText("Enter profile name (or leave blank to name after Minecraft version)");
 
-    auto* appearRow = new QHBoxLayout();
+    auto* iconRow = new QHBoxLayout();
     m_iconCombo = new QComboBox(topCard);
-    m_iconCombo->addItems({"sakura", "emerald", "cube", "fabric", "forge", "neoforge", "vanilla"});
+    m_iconCombo->addItems({"vanilla", "sakura", "emerald", "cube", "fabric", "forge", "neoforge"});
+    auto* pickIconBtn = new QPushButton("Custom Icon...", topCard);
+    auto* resetIconBtn = new QPushButton("Reset", topCard);
+    iconRow->addWidget(m_iconCombo, 1);
+    iconRow->addWidget(pickIconBtn);
+    iconRow->addWidget(resetIconBtn);
 
+    auto* coverRow = new QHBoxLayout();
     m_coverCombo = new QComboBox(topCard);
     for (const QString& k : IconFactory::availableCoverKeys()) {
         m_coverCombo->addItem(IconFactory::coverDisplayName(k), k);
     }
-    auto* browseCoverBtn = new QPushButton("Image...", topCard);
-    m_customCoverEdit = new QLineEdit(topCard);
-    m_customCoverEdit->setPlaceholderText("Optional custom cover image");
-    m_customCoverEdit->setVisible(false);
+    m_coverCombo->setCurrentIndex(3); // Overworld Plains default
+    auto* pickCoverBtn = new QPushButton("Custom Cover...", topCard);
+    auto* resetCoverBtn = new QPushButton("Reset", topCard);
+    coverRow->addWidget(m_coverCombo, 1);
+    coverRow->addWidget(pickCoverBtn);
+    coverRow->addWidget(resetCoverBtn);
 
-    appearRow->addWidget(new QLabel("Icon:", topCard));
-    appearRow->addWidget(m_iconCombo);
-    appearRow->addSpacing(6);
-    appearRow->addWidget(new QLabel("Cover:", topCard));
-    appearRow->addWidget(m_coverCombo, 1);
-    appearRow->addWidget(browseCoverBtn);
-
-    form->addRow("Creation Mode:", m_modeCombo);
+    form->addRow("Profile Type:", m_modeCombo);
     form->addRow("Profile Name:", m_nameEdit);
-    form->addRow("Visuals:", appearRow);
+    form->addRow("Icon:", iconRow);
+    form->addRow("Cover:", coverRow);
     topLay->addLayout(form, 1);
 
     m_coverPreview = new QLabel(topCard);
-    m_coverPreview->setFixedSize(168, 96);
+    m_coverPreview->setFixedSize(172, 98);
     topLay->addWidget(m_coverPreview, 0, Qt::AlignVCenter);
     root->addWidget(topCard);
 
-    connect(m_iconCombo, &QComboBox::currentTextChanged, this, [iconPreview](const QString& key) {
-        iconPreview->setPixmap(IconFactory::instanceEmblem(key, 48));
+    connect(m_iconCombo, &QComboBox::currentTextChanged, this, [this]() {
+        m_customIconSourcePath.clear();
+        refreshVisualPreviews();
     });
-    connect(m_coverCombo, &QComboBox::currentIndexChanged, this, [this]() {
-        m_customCoverEdit->clear();
-        refreshCoverPreview();
-    });
-    connect(browseCoverBtn, &QPushButton::clicked, this, [this]() {
-        const QString img = QFileDialog::getOpenFileName(this, "Choose Profile Cover Image", "", "Images (*.png *.jpg *.jpeg *.webp)");
-        if (!img.isEmpty()) {
-            m_customCoverEdit->setText(img);
-            refreshCoverPreview();
+    connect(pickIconBtn, &QPushButton::clicked, this, [this]() {
+        const QString img = QFileDialog::getOpenFileName(this, "Choose Profile Icon", "", "Images (*.png *.jpg *.jpeg *.webp *.bmp)");
+        if (img.isEmpty()) return;
+        QString err;
+        if (!ProfileMediaManager::validateImageFile(img, &err)) {
+            QMessageBox::warning(this, "Invalid Image", err);
+            return;
         }
+        m_customIconSourcePath = img;
+        refreshVisualPreviews();
+    });
+    connect(resetIconBtn, &QPushButton::clicked, this, [this]() {
+        m_customIconSourcePath.clear();
+        refreshVisualPreviews();
     });
 
-    // Main Tabs
+    connect(m_coverCombo, &QComboBox::currentIndexChanged, this, [this]() {
+        m_customCoverSourcePath.clear();
+        refreshVisualPreviews();
+    });
+    connect(pickCoverBtn, &QPushButton::clicked, this, [this]() {
+        const QString img = QFileDialog::getOpenFileName(this, "Choose Profile Cover Image", "", "Images (*.png *.jpg *.jpeg *.webp *.bmp)");
+        if (img.isEmpty()) return;
+        QString err;
+        if (!ProfileMediaManager::validateImageFile(img, &err)) {
+            QMessageBox::warning(this, "Invalid Image", err);
+            return;
+        }
+        m_customCoverSourcePath = img;
+        refreshVisualPreviews();
+    });
+    connect(resetCoverBtn, &QPushButton::clicked, this, [this]() {
+        m_customCoverSourcePath.clear();
+        refreshVisualPreviews();
+    });
+
+    // ================= Main Tabs =================
     auto* tabs = new QTabWidget(this);
 
-    // Tab 1: Version & Mod Loader
+    // Tab 1: Real Minecraft Version Metadata & Mod Loader
     auto* verTab = new QWidget(tabs);
     auto* vl = new QVBoxLayout(verTab);
-    vl->setSpacing(9);
+    vl->setSpacing(8);
+
+    // Metadata status + Refresh bar (§8, §9)
+    auto* metaRow = new QHBoxLayout();
+    m_metaStatusLbl = new QLabel(verTab);
+    m_metaStatusLbl->setObjectName("SecondaryText");
+    m_refreshMetaBtn = new QPushButton("Refresh Versions", verTab);
+    metaRow->addWidget(m_metaStatusLbl, 1);
+    metaRow->addWidget(m_refreshMetaBtn);
+    vl->addLayout(metaRow);
 
     auto* filterRow = new QHBoxLayout();
     m_versionSearch = new QLineEdit(verTab);
-    m_versionSearch->setPlaceholderText("Search Minecraft version (1.21.4, 1.20.1, 25w10a, b1.7.3)...");
+    m_versionSearch->setPlaceholderText("Search official Minecraft Java Edition versions...");
+    m_versionSearch->setClearButtonEnabled(true);
     m_chkRelease = new QCheckBox("Releases", verTab); m_chkRelease->setChecked(true);
-    m_chkSnapshot = new QCheckBox("Snapshots", verTab); m_chkSnapshot->setChecked(true);
-    m_chkHistorical = new QCheckBox("Historical", verTab);
+    m_chkSnapshot = new QCheckBox("Snapshots", verTab); m_chkSnapshot->setChecked(false);
+    m_chkHistorical = new QCheckBox("Historical", verTab); m_chkHistorical->setChecked(false);
     filterRow->addWidget(m_versionSearch, 1);
     filterRow->addWidget(m_chkRelease);
     filterRow->addWidget(m_chkSnapshot);
@@ -124,68 +163,44 @@ CreateInstanceDialog::CreateInstanceDialog(AppState* state,
     m_loaderCombo->addItem(IconFactory::loaderIcon(LoaderType::Fabric, 18), "Fabric", static_cast<int>(LoaderType::Fabric));
     m_loaderCombo->addItem(IconFactory::loaderIcon(LoaderType::Forge, 18), "Forge", static_cast<int>(LoaderType::Forge));
     m_loaderCombo->addItem(IconFactory::loaderIcon(LoaderType::NeoForge, 18), "NeoForge", static_cast<int>(LoaderType::NeoForge));
-    m_loaderCombo->setCurrentIndex(1);
+    m_loaderCombo->setCurrentIndex(0);
 
     m_loaderVersionCombo = new QComboBox(verTab);
     loaderRow->addWidget(new QLabel("Loader:", verTab));
     loaderRow->addWidget(m_loaderCombo);
-    loaderRow->addSpacing(12);
+    loaderRow->addSpacing(10);
     loaderRow->addWidget(new QLabel("Loader Version:", verTab));
     loaderRow->addWidget(m_loaderVersionCombo, 1);
     vl->addLayout(loaderRow);
 
-    tabs->addTab(verTab, "Version && Loader");
+    tabs->addTab(verTab, "Minecraft Version && Loader");
 
-    // Tab 2: Preset, Duplicate, or Import
-    auto* srcTab = new QWidget(tabs);
-    auto* sl = new QFormLayout(srcTab);
-    sl->setSpacing(11);
-
-    m_templateCombo = new QComboBox(srcTab);
-    m_templateCombo->addItem("None (Start Clean)", "");
-    for (const auto& t : m_state->templates()) {
-        m_templateCombo->addItem(QString("%1 (%2 %3 • %4 mods)")
-                                     .arg(t.name, t.targetMcVersion, loaderName(t.loader))
-                                     .arg(t.includedMods.size()),
-                                 t.id);
-    }
-    if (!presetTemplateId.isEmpty()) {
-        const int idx = m_templateCombo->findData(presetTemplateId);
-        if (idx >= 0) m_templateCombo->setCurrentIndex(idx);
-    }
-
-    m_duplicateCombo = new QComboBox(srcTab);
+    // Tab 2: Duplicate Existing Profile
+    auto* dupTab = new QWidget(tabs);
+    auto* dl = new QFormLayout(dupTab);
+    dl->setSpacing(10);
+    m_duplicateCombo = new QComboBox(dupTab);
     for (const auto& t : m_state->targets()) {
-        m_duplicateCombo->addItem(QIcon(IconFactory::targetIcon(t, 18)),
-                                  QString("%1  [%2 • %3]").arg(t.name, t.mcVersion, loaderName(t.loader)),
-                                  t.id);
+        m_duplicateCombo->addItem(
+            QIcon(IconFactory::targetIcon(t, 18)),
+            QString("%1  [%2 • %3]").arg(t.name, t.mcVersion, loaderName(t.loader)),
+            t.id);
     }
+    if (m_duplicateCombo->count() == 0) {
+        m_duplicateCombo->addItem("No existing profiles to duplicate", "");
+        m_duplicateCombo->setEnabled(false);
+    }
+    dl->addRow("Source Profile to Duplicate:", m_duplicateCombo);
+    auto* dupNote = new QLabel(
+        "Duplicating creates a brand-new profile identifier and an independent copy of the profile's mutable game directory. "
+        "Symbolic links are skipped for safety.",
+        dupTab);
+    dupNote->setObjectName("MutedText");
+    dupNote->setWordWrap(true);
+    dl->addRow(dupNote);
+    tabs->addTab(dupTab, "Duplicate Profile");
 
-    auto* impRow = new QHBoxLayout();
-    m_importPathEdit = new QLineEdit(srcTab);
-    m_importPathEdit->setPlaceholderText("Select .mrpack, CurseForge .zip, or Prism/MultiMC export archive...");
-    auto* browseBtn = new QPushButton("Browse...", srcTab);
-    impRow->addWidget(m_importPathEdit, 1);
-    impRow->addWidget(browseBtn);
-    connect(browseBtn, &QPushButton::clicked, this, [this]() {
-        const QString p = QFileDialog::getOpenFileName(this, "Import Profile / Modpack Archive (Mock)", "", "Modpacks & Archives (*.mrpack *.zip)");
-        if (!p.isEmpty()) m_importPathEdit->setText(p);
-    });
-
-    sl->addRow("Apply Saved Preset:", m_templateCombo);
-    sl->addRow("Duplicate Profile:", m_duplicateCombo);
-    sl->addRow("Import Archive:", impRow);
-
-    auto* note = new QLabel(
-        "Standard versions, custom profiles, and imported modpacks share the same unified profile system. "
-        "Immutable version/asset files are shared safely while mods, saves, shaders, and configs stay isolated per profile.",
-        srcTab);
-    note->setObjectName("MutedText");
-    note->setWordWrap(true);
-    sl->addRow(note);
-    tabs->addTab(srcTab, "Preset / Duplicate / Import");
-
-    // Tab 3: Java & Memory
+    // Tab 3: Java & Memory Defaults
     auto* jmTab = new QWidget(tabs);
     auto* jml = new QFormLayout(jmTab);
     jml->setSpacing(10);
@@ -218,22 +233,31 @@ CreateInstanceDialog::CreateInstanceDialog(AppState* state,
     root->addWidget(tabs, 1);
 
     connect(m_modeCombo, &QComboBox::currentIndexChanged, this, [tabs](int mode) {
-        if (mode >= 2) tabs->setCurrentIndex(1);
+        if (mode == 3) tabs->setCurrentIndex(1);
         else tabs->setCurrentIndex(0);
     });
 
     // Footer
     auto* footer = new QHBoxLayout();
-    auto* mockLbl = new QLabel("Creates an interactive mock profile (no real game files downloaded yet).", this);
-    mockLbl->setObjectName("MutedText");
+    auto* statusHint = new QLabel("Creates a persistent configured profile (status: Not Installed — game binaries are not downloaded yet).", this);
+    statusHint->setObjectName("MutedText");
     auto* cancelBtn = new QPushButton("Cancel", this);
     auto* createBtn = new QPushButton("Create Profile", this);
     createBtn->setObjectName("PrimaryBtn");
-    footer->addWidget(mockLbl);
-    footer->addStretch();
+    footer->addWidget(statusHint, 1);
     footer->addWidget(cancelBtn);
     footer->addWidget(createBtn);
     root->addLayout(footer);
+
+    // Connections
+    connect(m_refreshMetaBtn, &QPushButton::clicked, this, [this]() {
+        m_state->versionService().refresh(m_state->isOfflineMode(), true);
+    });
+    connect(&m_state->versionService(), &MinecraftVersionService::versionsChanged, this, &CreateInstanceDialog::rebuildVersions);
+    connect(&m_state->versionService(), &MinecraftVersionService::stateChanged, this, [this]() {
+        updateMetadataStatus();
+        rebuildVersions();
+    });
 
     connect(m_versionSearch, &QLineEdit::textChanged, this, &CreateInstanceDialog::rebuildVersions);
     connect(m_chkRelease, &QCheckBox::toggled, this, &CreateInstanceDialog::rebuildVersions);
@@ -245,148 +269,195 @@ CreateInstanceDialog::CreateInstanceDialog(AppState* state,
     connect(createBtn, &QPushButton::clicked, this, [this]() {
         const int mode = m_modeCombo->currentIndex();
 
-        // Duplicate existing profile mode
-        if (mode == 2) {
+        // Duplicate mode
+        if (mode == 3) {
             const QString srcId = m_duplicateCombo->currentData().toString();
-            if (const auto* orig = m_state->findTarget(srcId)) {
-                LaunchTarget copy = *orig;
-                copy.id.clear();
-                copy.isInstance = true;
-                copy.origin = (orig->origin == ProfileOrigin::Modpack) ? ProfileOrigin::Modpack : ProfileOrigin::CustomProfile;
-                copy.name = m_nameEdit->text().trimmed().isEmpty() ? (orig->name + " (Copy)") : m_nameEdit->text().trimmed();
-                copy.iconKey = m_iconCombo->currentText();
-                copy.coverKey = m_coverCombo->currentData().toString();
-                copy.coverImagePath = m_customCoverEdit->text().trimmed();
-                copy.running = false;
-                copy.lastPlayed = "Never";
-                copy.sourceMetadata = "Duplicated from " + orig->name;
-                m_createdId = m_state->addProfile(copy);
-                accept();
+            if (srcId.isEmpty()) {
+                QMessageBox::warning(this, "No Source Profile", "There is no existing profile selected to duplicate.");
                 return;
             }
+            QString err;
+            const QString newId = m_state->duplicateInstance(srcId, m_nameEdit->text().trimmed(), &err);
+            if (newId.isEmpty()) {
+                QMessageBox::warning(this, "Duplication Failed", err);
+                return;
+            }
+            if (!m_customIconSourcePath.isEmpty()) {
+                QString imgErr;
+                const QString managed = ProfileMediaManager::importIconImage(m_state->dataPaths(), newId, m_customIconSourcePath, &imgErr);
+                if (!managed.isEmpty()) m_state->setTargetIcon(newId, m_iconCombo->currentText(), managed);
+            }
+            if (!m_customCoverSourcePath.isEmpty()) {
+                QString imgErr;
+                const QString managed = ProfileMediaManager::importCoverImage(m_state->dataPaths(), newId, m_customCoverSourcePath, &imgErr);
+                if (!managed.isEmpty()) m_state->setTargetCover(newId, m_coverCombo->currentData().toString(), managed);
+            }
+            if (m_selectAsLaunchTarget) m_state->setSelectedTarget(newId);
+            m_createdId = newId;
+            accept();
+            return;
         }
 
-        LaunchTarget prof;
-        const QString selVer = m_versionList->currentItem() ? m_versionList->currentItem()->data(Qt::UserRole).toString() : "1.21.4";
+        // Standard / Custom / Modpack creation from real Minecraft version metadata
+        auto* selItem = m_versionList->currentItem();
+        if (!selItem || selItem->data(Qt::UserRole).toString().isEmpty()) {
+            QMessageBox::warning(this, "Select Minecraft Version",
+                                 "Please select an official Minecraft version from the list (use Refresh Versions if metadata is not yet loaded).");
+            return;
+        }
+
+        const QString selVer = selItem->data(Qt::UserRole).toString();
+        const auto verCat = static_cast<VersionCategory>(selItem->data(Qt::UserRole + 1).toInt());
         const auto loader = static_cast<LoaderType>(m_loaderCombo->currentData().toInt());
 
+        GameProfile prof;
         prof.mcVersion = selVer;
+        prof.category = verCat;
         prof.loader = loader;
-        prof.loaderVersion = (loader == LoaderType::Vanilla) ? "" : m_loaderVersionCombo->currentText().section(' ', 0, 0);
+        prof.loaderVersion.clear(); // Honest: no fabricated loader versions in Milestone 2.0
         prof.iconKey = m_iconCombo->currentText();
         prof.coverKey = m_coverCombo->currentData().toString();
-        prof.coverImagePath = m_customCoverEdit->text().trimmed();
-        prof.category = (loader == LoaderType::Vanilla) ? VersionCategory::Release : VersionCategory::Modded;
-        prof.installed = true;
-        prof.sizeText = "340 MB (Mock)";
-        prof.lastPlayed = "Never";
+        prof.installState = ProfileInstallState::NotInstalled;
+        prof.installed = false;
         prof.useGlobalJava = m_globalJavaCheck->isChecked();
         prof.javaPath = m_javaCombo->currentData().toString();
         prof.useGlobalMemory = m_globalMemCheck->isChecked();
         prof.minRamMb = m_minRamSpin->value();
         prof.maxRamMb = m_maxRamSpin->value();
 
-        if (mode == 1) {
-            prof.isInstance = false;
+        if (mode == 0) {
             prof.origin = ProfileOrigin::StandardVersion;
-            prof.sourceMetadata = "Standard Minecraft Installation";
-            prof.name = m_nameEdit->text().trimmed().isEmpty()
-                            ? (loader == LoaderType::Vanilla ? ("Minecraft " + selVer) : (loaderName(loader) + " " + selVer))
-                            : m_nameEdit->text().trimmed();
-        } else if (mode == 3) {
-            prof.isInstance = true;
+            prof.sourceMetadata = "Mojang Official Metadata";
+        } else if (mode == 2) {
             prof.origin = ProfileOrigin::Modpack;
-            const QString fname = m_importPathEdit->text().section('/', -1);
-            prof.sourceMetadata = fname.isEmpty() ? "Imported Modpack" : ("Imported: " + fname);
-            prof.name = m_nameEdit->text().trimmed().isEmpty()
-                            ? (fname.isEmpty() ? QString("Imported Pack %1").arg(selVer) : fname.section('.', 0, 0))
-                            : m_nameEdit->text().trimmed();
+            prof.sourceMetadata = "Modpack Profile (Configured)";
         } else {
-            prof.isInstance = true;
             prof.origin = ProfileOrigin::CustomProfile;
-            prof.sourceMetadata = (mode == 4) ? "Created from Preset" : "Custom Profile";
-            prof.name = m_nameEdit->text().trimmed().isEmpty()
-                            ? QString("%1 %2").arg(loaderName(loader), selVer)
-                            : m_nameEdit->text().trimmed();
+            prof.sourceMetadata = "Custom Profile";
         }
-        prof.installPath = "~/.local/share/hikoLauncher-dev/instances/" + prof.name.toLower().replace(' ', '-');
 
-        const QString tplId = m_templateCombo->currentData().toString();
-        if (!tplId.isEmpty()) {
-            for (const auto& t : m_state->templates()) {
-                if (t.id == tplId) {
-                    if (mode == 4) {
-                        prof.mcVersion = t.targetMcVersion;
-                        prof.loader = t.loader;
-                    }
-                    for (const auto& m : t.includedMods) {
-                        prof.mods.push_back({"pre-m-" + m, m, m.toLower().replace(' ', '-') + ".jar",
-                                             "Preset", "Preset", "Preset", "Added from preset " + t.name,
-                                             "Preset", true, ModSide::Both, CompatState::Compatible, {}, "", "1.1 MB", "#72D6A0"});
-                    }
-                    for (const auto& rp : t.resourcePacks) {
-                        prof.resourcePacks.push_back({"pre-rp-" + rp, rp, "Preset", "Preset", "Preset",
-                                                      "ResourcePack", "Preset", true, CompatState::Compatible, "1.5 MB", prof.mcVersion});
-                    }
-                    for (const auto& sp : t.shaderPacks) {
-                        prof.shaderPacks.push_back({"pre-sp-" + sp, sp, "Preset", "Preset", "Preset",
-                                                    "ShaderPack", "Preset", true, CompatState::Compatible, "600 KB", "Iris"});
-                    }
-                    break;
-                }
+        prof.name = m_nameEdit->text().trimmed().isEmpty()
+                        ? (loader == LoaderType::Vanilla
+                               ? QString("Minecraft %1").arg(selVer)
+                               : QString("%1 %2").arg(loaderName(loader), selVer))
+                        : m_nameEdit->text().trimmed();
+
+        QString err;
+        const QString newId = m_state->addProfile(prof, m_selectAsLaunchTarget, &err);
+        if (newId.isEmpty()) {
+            QMessageBox::warning(this, "Could Not Create Profile", err);
+            return;
+        }
+
+        // Copy & attach any selected custom icon/cover into launcher-managed storage (§14)
+        if (!m_customIconSourcePath.isEmpty()) {
+            QString imgErr;
+            const QString managed = ProfileMediaManager::importIconImage(m_state->dataPaths(), newId, m_customIconSourcePath, &imgErr);
+            if (!managed.isEmpty()) {
+                m_state->setTargetIcon(newId, prof.iconKey, managed);
+            } else {
+                QMessageBox::warning(this, "Icon Import Warning", imgErr);
+            }
+        }
+        if (!m_customCoverSourcePath.isEmpty()) {
+            QString imgErr;
+            const QString managed = ProfileMediaManager::importCoverImage(m_state->dataPaths(), newId, m_customCoverSourcePath, &imgErr);
+            if (!managed.isEmpty()) {
+                m_state->setTargetCover(newId, prof.coverKey, managed);
+            } else {
+                QMessageBox::warning(this, "Cover Import Warning", imgErr);
             }
         }
 
-        m_createdId = m_state->addProfile(prof);
+        m_createdId = newId;
         accept();
     });
 
+    // If cache is empty and online, kick off async fetch automatically
+    if (!m_state->versionService().hasCachedData() && !m_state->isOfflineMode() &&
+        m_state->versionService().state() != MetadataFetchState::Loading) {
+        m_state->versionService().refresh(false, false);
+    }
+
+    updateMetadataStatus();
     rebuildVersions();
     updateLoaderVersions();
-    refreshCoverPreview();
+    refreshVisualPreviews();
 }
 
-void CreateInstanceDialog::refreshCoverPreview() {
-    LaunchTarget tmp;
+void CreateInstanceDialog::refreshVisualPreviews() {
+    GameProfile tmp;
+    tmp.isInstance = true;
+    tmp.iconKey = m_iconCombo->currentText();
+    tmp.customIconPath = m_customIconSourcePath;
     tmp.coverKey = m_coverCombo->currentData().toString();
-    tmp.coverImagePath = m_customCoverEdit->text().trimmed();
+    tmp.coverImagePath = m_customCoverSourcePath;
+    m_iconPreview->setPixmap(IconFactory::targetIcon(tmp, 48));
     m_coverPreview->setPixmap(IconFactory::profileCoverPixmap(tmp, m_coverPreview->size()));
 }
 
+void CreateInstanceDialog::updateMetadataStatus() {
+    const auto& svc = m_state->versionService();
+    const auto st = svc.state();
+    m_metaStatusLbl->setText(svc.statusSummary());
+    m_refreshMetaBtn->setEnabled(st != MetadataFetchState::Loading && !m_state->isOfflineMode());
+
+    if (st == MetadataFetchState::ErrorNoCache || st == MetadataFetchState::OfflineNoCache) {
+        m_metaStatusLbl->setStyleSheet("color: #E57373; font-weight: 600;");
+    } else if (st == MetadataFetchState::ErrorWithCache) {
+        m_metaStatusLbl->setStyleSheet("color: #E6B86A; font-weight: 600;");
+    } else if (st == MetadataFetchState::ReadyLive) {
+        m_metaStatusLbl->setStyleSheet("color: #72D6A0;");
+    } else {
+        m_metaStatusLbl->setStyleSheet("");
+    }
+}
+
 void CreateInstanceDialog::rebuildVersions() {
+    const QString prevId = m_versionList->currentItem() ? m_versionList->currentItem()->data(Qt::UserRole).toString() : QString();
     m_versionList->clear();
-    struct V { QString ver; VersionCategory cat; QString date; };
-    const QVector<V> catalog = {
-        {"1.21.4", VersionCategory::Release, "2024-12-03"},
-        {"1.21.3", VersionCategory::Release, "2024-10-23"},
-        {"1.21.1", VersionCategory::Release, "2024-08-08"},
-        {"1.20.6", VersionCategory::Release, "2024-04-29"},
-        {"1.20.4", VersionCategory::Release, "2023-12-07"},
-        {"1.20.1", VersionCategory::Release, "2023-06-12"},
-        {"1.19.4", VersionCategory::Release, "2023-03-14"},
-        {"1.18.2", VersionCategory::Release, "2022-02-28"},
-        {"1.16.5", VersionCategory::Release, "2021-01-15"},
-        {"1.12.2", VersionCategory::Release, "2017-09-18"},
-        {"1.8.9",  VersionCategory::Release, "2015-12-09"},
-        {"25w10a", VersionCategory::Snapshot, "2025-03-05"},
-        {"25w08a", VersionCategory::Snapshot, "2025-02-19"},
-        {"b1.7.3", VersionCategory::Historical, "2011-07-08"},
-        {"rd-132211", VersionCategory::Historical, "2009-05-13"}
-    };
+
+    const auto& allVersions = m_state->versionService().versions();
+    if (allVersions.isEmpty()) {
+        const auto st = m_state->versionService().state();
+        QString msg = "No Minecraft version metadata cached yet.";
+        if (st == MetadataFetchState::Loading) msg = "Loading official Minecraft Java Edition version manifest...";
+        else if (st == MetadataFetchState::ErrorNoCache) msg = "Network error: " + m_state->versionService().lastError();
+        else if (st == MetadataFetchState::OfflineNoCache) msg = "Offline mode active and no cached version metadata is available.";
+        auto* placeholder = new QListWidgetItem(msg, m_versionList);
+        placeholder->setFlags(Qt::NoItemFlags);
+        return;
+    }
 
     const QString q = m_versionSearch->text().trimmed();
-    for (const auto& v : catalog) {
-        if (v.cat == VersionCategory::Release && !m_chkRelease->isChecked()) continue;
-        if (v.cat == VersionCategory::Snapshot && !m_chkSnapshot->isChecked()) continue;
-        if (v.cat == VersionCategory::Historical && !m_chkHistorical->isChecked()) continue;
-        if (!q.isEmpty() && !v.ver.contains(q, Qt::CaseInsensitive)) continue;
+    int restoreRow = -1;
+    int shown = 0;
+
+    for (const auto& v : allVersions) {
+        if (v.category == VersionCategory::Release && !m_chkRelease->isChecked()) continue;
+        if (v.category == VersionCategory::Snapshot && !m_chkSnapshot->isChecked()) continue;
+        if (v.category == VersionCategory::Historical && !m_chkHistorical->isChecked()) continue;
+        if (!q.isEmpty() && !v.id.contains(q, Qt::CaseInsensitive) && !v.type.contains(q, Qt::CaseInsensitive)) continue;
+
+        const QString typeLabel = (v.type == "release") ? "Release"
+                                : (v.type == "snapshot") ? "Snapshot"
+                                : (v.type == "old_beta") ? "Old Beta" : "Old Alpha";
 
         auto* item = new QListWidgetItem(
-            QString("Minecraft %1   •   %2   •   Released %3").arg(v.ver, versionCategoryName(v.cat), v.date),
+            QString("Minecraft %1   •   %2   •   %3").arg(v.id, typeLabel, v.releaseDateShort),
             m_versionList);
-        item->setData(Qt::UserRole, v.ver);
+        item->setData(Qt::UserRole, v.id);
+        item->setData(Qt::UserRole + 1, static_cast<int>(v.category));
+        if (!prevId.isEmpty() && v.id == prevId) restoreRow = shown;
+        ++shown;
     }
-    if (m_versionList->count() > 0) m_versionList->setCurrentRow(0);
+
+    if (shown == 0) {
+        auto* none = new QListWidgetItem("No Minecraft versions match your search/filters.", m_versionList);
+        none->setFlags(Qt::NoItemFlags);
+    } else {
+        m_versionList->setCurrentRow(restoreRow >= 0 ? restoreRow : 0);
+    }
 }
 
 void CreateInstanceDialog::updateLoaderVersions() {
@@ -395,15 +466,10 @@ void CreateInstanceDialog::updateLoaderVersions() {
     if (loader == LoaderType::Vanilla) {
         m_loaderVersionCombo->addItem("None (Pure Vanilla)");
         m_loaderVersionCombo->setEnabled(false);
-    } else if (loader == LoaderType::Fabric) {
-        m_loaderVersionCombo->setEnabled(true);
-        m_loaderVersionCombo->addItems({"0.16.10 (Recommended)", "0.16.9", "0.16.7"});
-    } else if (loader == LoaderType::Forge) {
-        m_loaderVersionCombo->setEnabled(true);
-        m_loaderVersionCombo->addItems({"54.1.0 (Latest)", "47.3.12 (1.20.1)", "14.23.5.2860 (1.12.2)"});
     } else {
-        m_loaderVersionCombo->setEnabled(true);
-        m_loaderVersionCombo->addItems({"21.4.84-beta", "21.1.124 (Recommended)", "21.1.92"});
+        // Honest (§10): do not fabricate loader versions until real loader metadata APIs are implemented
+        m_loaderVersionCombo->addItem("Loader version metadata pending (Milestone 2.1)");
+        m_loaderVersionCombo->setEnabled(false);
     }
 }
 

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(hikoLauncher VERSION 0.1.1 LANGUAGES CXX)
+project(hikoLauncher VERSION 0.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -9,11 +9,19 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Svg Sql)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Svg Sql Network)
 
 set(HIKO_CORE_SOURCES
     src/core/Models.h
     src/core/BackendBoundary.h
+    src/core/DataPaths.h
+    src/core/DataPaths.cpp
+    src/core/Database.h
+    src/core/Database.cpp
+    src/core/MinecraftVersionService.h
+    src/core/MinecraftVersionService.cpp
+    src/core/ProfileRepository.h
+    src/core/ProfileRepository.cpp
     src/core/MockData.h
     src/core/MockData.cpp
     src/core/AppState.h
@@ -25,6 +33,8 @@ set(HIKO_GUI_SOURCES
     src/theme/ThemeManager.cpp
     src/widgets/IconFactory.h
     src/widgets/IconFactory.cpp
+    src/widgets/ProfileMediaManager.h
+    src/widgets/ProfileMediaManager.cpp
     src/widgets/Badge.h
     src/widgets/Badge.cpp
     src/widgets/EmptyErrorLoading.h
@@ -70,8 +80,9 @@ set(HIKO_GUI_SOURCES
 )
 
 add_library(hiko_core STATIC ${HIKO_CORE_SOURCES})
-target_link_libraries(hiko_core PUBLIC Qt6::Core Qt6::Sql)
+target_link_libraries(hiko_core PUBLIC Qt6::Core Qt6::Sql Qt6::Network)
 target_include_directories(hiko_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_options(hiko_core PRIVATE -Wall -Wextra)
 
 add_executable(hikoLauncher
     src/main.cpp
@@ -80,8 +91,13 @@ add_executable(hikoLauncher
 target_link_libraries(hikoLauncher PRIVATE hiko_core Qt6::Widgets Qt6::Gui Qt6::Svg)
 target_compile_options(hikoLauncher PRIVATE -Wall -Wextra)
 
-# Lightweight test target
+# Automated unit & integration tests (isolated temporary data directories)
 enable_testing()
-add_executable(hiko_models_test tests/test_models.cpp)
-target_link_libraries(hiko_models_test PRIVATE hiko_core Qt6::Core)
+add_executable(hiko_models_test
+    tests/test_models.cpp
+    src/widgets/ProfileMediaManager.h
+    src/widgets/ProfileMediaManager.cpp
+)
+target_link_libraries(hiko_models_test PRIVATE hiko_core Qt6::Core Qt6::Gui Qt6::Sql Qt6::Network)
+target_compile_options(hiko_models_test PRIVATE -Wall -Wextra)
 add_test(NAME hiko_models_test COMMAND hiko_models_test)

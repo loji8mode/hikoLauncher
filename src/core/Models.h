@@ -147,27 +147,72 @@ inline QString profileOriginName(ProfileOrigin o) {
     return "Version";
 }
 
+enum class ProfileInstallState {
+    NotInstalled = 0,
+    Installing = 1,
+    Installed = 2,
+    Corrupted = 3
+};
+
+inline QString profileInstallStateName(ProfileInstallState s) {
+    switch (s) {
+        case ProfileInstallState::NotInstalled: return "Not Installed";
+        case ProfileInstallState::Installing: return "Installing";
+        case ProfileInstallState::Installed: return "Installed";
+        case ProfileInstallState::Corrupted: return "Needs Repair";
+    }
+    return "Not Installed";
+}
+
+struct MinecraftVersionEntry {
+    QString id;                   // Official version ID (e.g., "1.21.4", "25w10a", "b1.7.3")
+    QString type;                 // Official Mojang type: "release", "snapshot", "old_beta", "old_alpha"
+    VersionCategory category = VersionCategory::Release;
+    QString url;                  // Package metadata JSON URL
+    QString releaseTime;          // ISO-8601 releaseTime
+    QString releaseDateShort;     // YYYY-MM-DD display date
+    QString updatedTime;          // ISO-8601 time
+    QString sha1;                 // Integrity SHA-1 hash from manifest v2
+    int complianceLevel = 0;
+};
+
+enum class MetadataFetchState {
+    Idle,
+    Loading,
+    ReadyLive,
+    ReadyCached,
+    OfflineCached,
+    OfflineNoCache,
+    ErrorWithCache,
+    ErrorNoCache
+};
+
 struct LaunchTarget {
-    QString id;
+    QString id;                       // Stable UUID
     QString name;
-    bool isInstance = false;          // false = standard MC version, true = custom profile / modpack
+    bool isInstance = false;          // Derived: origin != StandardVersion
     ProfileOrigin origin = ProfileOrigin::StandardVersion;
     QString mcVersion;
     VersionCategory category = VersionCategory::Release;
     LoaderType loader = LoaderType::Vanilla;
     QString loaderVersion;
-    bool installed = false;
+    ProfileInstallState installState = ProfileInstallState::NotInstalled;
+    bool installed = false;           // Derived: installState == Installed
     bool running = false;
-    QString groupName;                // e.g., "Survival", "Modpacks", "Testing"
-    QString iconKey;                  // e.g., "emerald", "sakura", "cube", "fabric", "forge", "neoforge", "vanilla"
-    QString coverKey;                 // Curated cover theme key (e.g., "sakura_valley", "create_gears", "vanilla_plains")
-    QString coverImagePath;           // Optional user-selected local image file
-    QString sourceMetadata;           // e.g., "Modrinth Modpack", "Standard Minecraft", "Custom Profile"
+    QString groupName;                // Optional grouping label
+    QString iconKey;                  // Fallback emblem key ("emerald", "sakura", "cube", "fabric", "forge", "neoforge", "vanilla")
+    QString customIconPath;           // Managed relative or absolute path to custom icon image
+    QString coverKey;                 // Curated fallback cover theme key
+    QString coverImagePath;           // Managed relative or absolute path to custom cover image
+    QString sourceMetadata;           // Optional origin/source metadata
     QString description;
-    QString lastPlayed;
+    QString createdAt;                // ISO-8601 UTC
+    QString updatedAt;                // ISO-8601 UTC
+    QString lastPlayed;               // Empty/unset until actually played
     QString sizeText;
     QString releaseDate;
-    QString installPath;
+    QString installPath;              // Resolved absolute profile directory (profiles/<uuid>)
+    QString gameDir;                  // Resolved absolute mutable game directory (profiles/<uuid>/game)
 
     // Per-profile overrides
     bool useGlobalJava = true;
@@ -183,7 +228,7 @@ struct LaunchTarget {
     QString windowHeight = "720";
     bool startMaximized = false;
 
-    // Nested content (mock)
+    // Nested content (populated from real disk inspection or mock contexts)
     QVector<ModItem> mods;
     QVector<WorldItem> worlds;
     QVector<PackItem> resourcePacks;

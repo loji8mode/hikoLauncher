@@ -5,6 +5,8 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDesktopServices>
+#include <QDir>
 #include <QFileDialog>
 #include <QFrame>
 #include <QHBoxLayout>
@@ -16,6 +18,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSpinBox>
+#include <QUrl>
 #include <QVBoxLayout>
 
 namespace hiko {
@@ -733,6 +736,13 @@ QWidget* SettingsPage::buildNetworkPage() {
     lay->setContentsMargins(0, 0, 8, 0);
     auto* sec = new SettingsSection("Network & ZeroTier Integration (§32)", "ZeroTier is strictly optional — Localhost and LAN remain fully usable without it.", w);
 
+    auto* offlineChk = new QCheckBox("Work Offline (use cached Minecraft version metadata without network requests)", sec);
+    offlineChk->setChecked(m_state->isOfflineMode());
+    connect(offlineChk, &QCheckBox::toggled, this, [this](bool off) {
+        m_state->setOfflineMode(off);
+    });
+    sec->addRow("Offline Mode", "Disables remote metadata fetches and uses the local SQLite/JSON cache.", offlineChk);
+
     auto* lanChk = new QCheckBox("Enable LAN address auto-detection (" + m_state->systemInfo().localLanIp + ")", sec);
     lanChk->setChecked(m_state->settings().lanDiscoveryEnabled);
     sec->addRow("LAN Hosting", "Displays your local LAN IP for quick friend connections on the same network.", lanChk);
@@ -822,20 +832,46 @@ QWidget* SettingsPage::buildStoragePage() {
     auto* w = new QWidget(this);
     auto* lay = new QVBoxLayout(w);
     lay->setContentsMargins(0, 0, 8, 0);
-    auto* sec = new SettingsSection("Storage & Data Safety (§45)", "Isolated development directory — existing ~/.minecraft, Prism, and TLauncher data are never touched.", w);
+    auto* sec = new SettingsSection("Storage & Data Safety", "Isolated Linux XDG development directory — existing ~/.minecraft, Prism, and TLauncher data are never touched.", w);
 
-    auto* d1 = new QLineEdit(m_state->settings().dataDir, sec); d1->setReadOnly(true); d1->setMinimumWidth(300);
-    auto* d2 = new QLineEdit(m_state->settings().instancesDir, sec); d2->setReadOnly(true); d2->setMinimumWidth(300);
-    auto* d3 = new QLineEdit(m_state->settings().serversDir, sec); d3->setReadOnly(true); d3->setMinimumWidth(300);
-    sec->addRow("Launcher Data Directory", "Primary isolated hikoLauncher storage root.", d1);
-    sec->addRow("Instances Directory", "Isolated Minecraft instances.", d2);
-    sec->addRow("Local Servers Directory", "Dedicated local server installations.", d3);
+    auto* d1 = new QLineEdit(m_state->dataPaths().rootDir(), sec); d1->setReadOnly(true); d1->setMinimumWidth(340);
+    auto* dDb = new QLineEdit(m_state->dataPaths().databaseFilePath(), sec); dDb->setReadOnly(true); dDb->setMinimumWidth(340);
+    auto* d2 = new QLineEdit(m_state->dataPaths().profilesDir(), sec); d2->setReadOnly(true); d2->setMinimumWidth(340);
+    auto* d3 = new QLineEdit(m_state->dataPaths().sharedDir(), sec); d3->setReadOnly(true); d3->setMinimumWidth(340);
+    auto* d4 = new QLineEdit(m_state->dataPaths().mediaDir(), sec); d4->setReadOnly(true); d4->setMinimumWidth(340);
+    sec->addRow("Launcher Data Root", "Primary isolated hikoLauncher storage root.", d1);
+    sec->addRow("SQLite Database", QString("Schema v%1 (%2)").arg(m_state->database().schemaVersion()).arg(m_state->isDatabaseHealthy() ? "Healthy" : "Error"), dDb);
+    sec->addRow("Profiles Directory", "Isolated per-profile mutable game directories.", d2);
+    sec->addRow("Shared Directory", "Future shared immutable assets, libraries, versions, and Java.", d3);
+    sec->addRow("Managed Media", "Validated copies of custom profile icons and covers.", d4);
 
-    auto* clearCache = new QPushButton("Clear Disposable Cache (42 MB Mock)", sec);
-    connect(clearCache, &QPushButton::clicked, this, [this]() {
-        QMessageBox::information(this, "Cache Cleared (Mock)", "Simulated clearing disposable metadata/icon cache.");
+    auto* openRootBtn = new QPushButton("Open Data Folder", sec);
+    connect(openRootBtn, &QPushButton::clicked, this, [this]() {
+        QDir().mkpath(m_state->dataPaths().rootDir());
+        QDesktopServices::openUrl(QUrl::fromLocalFile(m_state->dataPaths().rootDir()));
     });
-    sec->addRow("Cache Cleanup", "Safe to clear; never touches worlds, instances, or backups.", clearCache);
+    sec->addRow("Inspect Storage", "Open hikoLauncher's isolated data directory in your file manager.", openRootBtn);
+
+    auto* metaWrap = new QWidget(sec);
+    auto* metaLay = new QHBoxLayout(metaWrap);
+    metaLay->setContentsMargins(0, 0, 0, 0);
+    metaLay->setSpacing(10);
+    auto* metaStatusLbl = new QLabel(m_state->versionService().statusSummary(), metaWrap);
+    metaStatusLbl->setObjectName("SecondaryText");
+    auto* refreshMetaBtn = new QPushButton("Refresh Now", metaWrap);
+    refreshMetaBtn->setObjectName("PrimaryBtn");
+    metaLay->addWidget(metaStatusLbl, 1);
+    metaLay->addWidget(refreshMetaBtn);
+
+    auto updateMetaLbl = [this, metaStatusLbl]() {
+        metaStatusLbl->setText(m_state->versionService().statusSummary());
+    };
+    connect(&m_state->versionService(), &MinecraftVersionService::stateChanged, this, [updateMetaLbl](MetadataFetchState) { updateMetaLbl(); });
+    connect(&m_state->versionService(), &MinecraftVersionService::versionsChanged, this, updateMetaLbl);
+    connect(refreshMetaBtn, &QPushButton::clicked, this, [this]() {
+        m_state->versionService().refresh(m_state->isOfflineMode(), true);
+    });
+    sec->addRow("Minecraft Metadata Cache", "Official Mojang version_manifest_v2.json cached locally in SQLite.", metaWrap);
     lay->addWidget(sec);
     lay->addStretch();
     return w;
@@ -885,7 +921,7 @@ QWidget* SettingsPage::buildAboutPage() {
     info->setSpacing(6);
     auto* name = new QLabel("hikoLauncher", hero);
     name->setObjectName("HeroTitle");
-    auto* ver = new QLabel("Version 0.1.1 — Milestone 1.1 (Redesigned Native Qt 6 GUI Prototype)", hero);
+    auto* ver = new QLabel("Version 0.2.0 — Milestone 2.0 (Real Profile Management & Mojang Version Metadata)", hero);
     ver->setObjectName("SecondaryText");
     auto* desc = new QLabel(
         "Lightweight, native, Linux-first Minecraft launcher built with C++20 and Qt 6 Widgets.\n"
