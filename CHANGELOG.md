@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased — 2.3B] — 2026-12-01 — Milestone 2.3B: Real Forge Support & Installer Processor Engine
+
+### Added
+- **Modern Forge/NeoForge Installer Processor Engine (`src/core/ForgeInstallerProcessor.*`):** Reusable `spec >= 1` `install_profile.json` parser & async structured-`QProcess` client processor runner (zero shell strings), JAR manifest `Main-Class` reader, safe `{VAR}` / `[maven]` / `/data/*` token resolver with path-traversal protection, SHA-1 / ZIP validation of generated client artifacts (`PATCHED`, `MC_SLIM`, `MC_EXTRA`, `MC_SRG`), automatic skip of redundant processor runs when valid cached outputs exist, and explicit honest rejection of legacy pre-`spec 1` (`<= 1.12.2`) Forge formats.
+- **Official Forge Metadata & Installer Bundle Caching (`src/core/LoaderMetadataService.*`):** Fetches and caches `promotions_slim.json` (authoritative Recommended/Latest tags) and `maven-metadata.xml` from `minecraftforge.net`, downloads & SHA-1 verifies official `-installer.jar`, extracts & caches `install_profile.json` + `version.json`, and integrates cleanly into `MinecraftLauncherService`.
+- **Loader-Specific Java Constraints (`src/core/MinecraftVersionService.cpp`, `src/core/MinecraftMetadata.cpp`):** Enforces exact Java 17 for Forge on Minecraft `1.18–1.20.4` (including `1.20.1`, preventing incompatible Java 21+ selection) and exact Java 21 for Forge/NeoForge on `1.20.5–1.21.x`.
+- **Automated Tests & Live Forge Verification:** Expanded to 29 test suites + live `--verify-forge` verification of `Forge 47.4.28` on Minecraft `1.20.1` using managed Temurin Java `17.0.21.1` (cold install + 6 processors, real Forge Main Menu, manual `FerriteCore 6.0.1` install & load, warm + offline relaunch, shared reuse `0 B`, and targeted `PATCHED` JAR repair).
+
 ## [Unreleased — 2.3A] — 2026-12-01 — Milestone 2.3A: Real Fabric Mod Loader Support
 
 ### Added

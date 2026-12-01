@@ -50,11 +50,15 @@ int main(int argc, char* argv[]) {
     QCommandLineOption verifyFabricOpt("verify-fabric",
                                        "Run real end-to-end Fabric Minecraft 1.21.1 install, launch, manual mod, warm/offline & repair verification.",
                                        "dir");
+    QCommandLineOption verifyForgeOpt("verify-forge",
+                                      "Run real end-to-end Forge Minecraft 1.20.1 install (with managed Java 17), processors, launch, manual mod, offline & repair verification.",
+                                      "dir");
     parser.addOption(dataDirOpt);
     parser.addOption(startupUpdateOpt);
     parser.addOption(tourDirOpt);
     parser.addOption(verifyVanillaOpt);
     parser.addOption(verifyFabricOpt);
+    parser.addOption(verifyForgeOpt);
     parser.process(app);
 
     const QString customDataDir = parser.isSet(dataDirOpt) ? parser.value(dataDirOpt) : QString();
@@ -999,6 +1003,424 @@ int main(int argc, char* argv[]) {
             // 9. Capture Home showing Installed Fabric profile with 1 local mod
             win.navigateTo(hiko::MainWindow::PageHome);
             snap("05_m23a_fabric_home_installed.png");
+
+            win.forceCloseWithoutPrompt();
+            app.quit();
+        });
+    } else if (parser.isSet(verifyForgeOpt)) {
+        win.setSuppressModalPopups(true);
+        const QString outDir = parser.value(verifyForgeOpt);
+        QDir().mkpath(outDir);
+
+        QTimer::singleShot(400, [&]() {
+            auto snap = [&](const QString& file, QWidget* target = nullptr) {
+                QApplication::processEvents();
+                QApplication::processEvents();
+                QWidget* w = target ? target : static_cast<QWidget*>(&win);
+                w->grab().save(outDir + "/" + file);
+            };
+            auto findX11WindowByTitle = [](const QString& needle) -> QString {
+                QProcess p;
+                p.start("xwininfo", {"-tree", "-root"});
+                if (!p.waitForFinished(3000)) return {};
+                const QString out = QString::fromUtf8(p.readAllStandardOutput());
+                static const QRegularExpression rx(QStringLiteral("(0x[0-9a-fA-F]+)\\s+\"([^\"]+)\":"));
+                for (const QString& line : out.split('\n')) {
+                    if (!line.contains(needle, Qt::CaseInsensitive)) continue;
+                    const auto m = rx.match(line);
+                    if (m.hasMatch()) return m.captured(1);
+                }
+                return {};
+            };
+            auto getCurrentKohikoWs = []() -> int {
+                QProcess p;
+                p.start("kohikoctl", {"monitors"});
+                if (!p.waitForFinished(2000)) return -1;
+                const QString out = QString::fromUtf8(p.readAllStandardOutput());
+                static const QRegularExpression rx(QStringLiteral("\"workspace\"\\s*:\\s*(\\d+)"));
+                const auto m = rx.match(out);
+                return m.hasMatch() ? m.captured(1).toInt() : -1;
+            };
+            const int origWs = getCurrentKohikoWs();
+            auto switchKohikoWs = [](int ws) {
+                if (ws > 0) QProcess::execute("kohikoctl", {"dispatch", "workspace", QString::number(ws)});
+            };
+
+            win.resize(1366, 768);
+            QApplication::processEvents();
+
+            if (state.javaService().isScanning() || state.versionService().versions().isEmpty()) {
+                QEventLoop waitLoop;
+                auto checkDone = [&]() {
+                    if (!state.javaService().isScanning() && !state.versionService().versions().isEmpty()) waitLoop.quit();
+                };
+                QObject::connect(&state.javaService(), &hiko::JavaRuntimeService::scanFinished, &waitLoop, [&](int, int) { checkDone(); });
+                QObject::connect(&state.versionService(), &hiko::MinecraftVersionService::versionsChanged, &waitLoop, checkDone);
+                QTimer::singleShot(12000, &waitLoop, &QEventLoop::quit);
+                waitLoop.exec();
+            }
+
+            // 1. Ensure Managed Temurin Java 17 is installed inside isolated shared/java/ (strict requirement for Forge 1.20.1!)
+            bool hasJava17 = false;
+            for (const auto& j : state.javaRuntimes()) {
+                if (j.validationStatus == hiko::JavaValidationStatus::Valid && j.majorVersion == 17) { hasJava17 = true; break; }
+            }
+            if (!hasJava17) {
+                std::cout << "[FORGE-E2E] No system Java 17 found -> fetching verified Eclipse Adoptium Temurin Java 17...\n" << std::flush;
+                hiko::JavaInstallOffer offer;
+                bool gotOffer = false;
+                {
+                    QEventLoop ol;
+                    QObject::connect(&state.javaInstaller(), &hiko::JavaInstallerService::offerReady, &ol, [&](const hiko::JavaInstallOffer& o) {
+                        offer = o; gotOffer = true; ol.quit();
+                    });
+                    QObject::connect(&state.javaInstaller(), &hiko::JavaInstallerService::offerFailed, &ol, [&](const QString& e) {
+                        std::cerr << "[FORGE-E2E] Temurin 17 offer failed: " << e.toStdString() << "\n";
+                        ol.quit();
+                    });
+                    state.javaInstaller().queryAvailableRuntime(17, false);
+                    QTimer::singleShot(20000, &ol, &QEventLoop::quit);
+                    ol.exec();
+                }
+                if (!gotOffer) {
+                    win.forceCloseWithoutPrompt();
+                    app.exit(2);
+                    return;
+                }
+                bool instOk = false;
+                {
+                    QEventLoop il;
+                    QObject::connect(&state.javaInstaller(), &hiko::JavaInstallerService::installSucceeded, &il,
+                                     [&](const QString& path, const QString& ver) {
+                        instOk = true;
+                        std::cout << "[FORGE-E2E] Managed Java 17 install ok=true ver=" << ver.toStdString()
+                                  << " path=" << path.toStdString() << "\n" << std::flush;
+                        il.quit();
+                    });
+                    QObject::connect(&state.javaInstaller(), &hiko::JavaInstallerService::installFailed, &il,
+                                     [&](const QString& err) {
+                        instOk = false;
+                        std::cerr << "[FORGE-E2E] Managed Java 17 install failed: " << err.toStdString() << "\n";
+                        il.quit();
+                    });
+                    state.javaInstaller().startInstall(offer);
+                    QTimer::singleShot(180000, &il, &QEventLoop::quit);
+                    il.exec();
+                }
+                if (!instOk) {
+                    win.forceCloseWithoutPrompt();
+                    app.exit(3);
+                    return;
+                }
+            }
+
+            // 2. Fetch live official Forge metadata for MC 1.20.1 and pick Recommended version
+            hiko::LoaderVersionQueryResult forgeRes;
+            {
+                QEventLoop fl;
+                QObject::connect(&state.loaderMetadataService(), &hiko::LoaderMetadataService::versionsUpdated,
+                                 &fl, [&](hiko::LoaderType l, const QString& mc, const hiko::LoaderVersionQueryResult& r) {
+                    if (l != hiko::LoaderType::Forge || mc != "1.20.1") return;
+                    if (r.state == hiko::LoaderQueryState::Loading) return;
+                    forgeRes = r;
+                    fl.quit();
+                });
+                state.loaderMetadataService().fetchVersionsForMinecraft(hiko::LoaderType::Forge, "1.20.1", false, true);
+                QTimer::singleShot(25000, &fl, &QEventLoop::quit);
+                fl.exec();
+            }
+            QString chosenForgeVer;
+            for (const auto& v : forgeRes.versions) {
+                if (v.recommended) { chosenForgeVer = v.version; break; }
+            }
+            if (chosenForgeVer.isEmpty() && !forgeRes.versions.isEmpty()) chosenForgeVer = forgeRes.versions.first().version;
+            std::cout << "[FORGE-E2E] Upstream Forge 1.20.1 versions=" << forgeRes.versions.size()
+                      << " chosenRecommended=" << chosenForgeVer.toStdString() << "\n" << std::flush;
+            if (chosenForgeVer.isEmpty()) {
+                win.forceCloseWithoutPrompt();
+                app.exit(4);
+                return;
+            }
+
+            // 3. Create/reuse account + Forge 1.20.1 profile
+            QString accId;
+            for (const auto& acc : state.accounts()) {
+                if (acc.username == "Nelyvant") { accId = acc.id; break; }
+            }
+            if (accId.isEmpty()) accId = state.addLocalAccount("Nelyvant", "#72D6A0");
+            state.setActiveAccount(accId);
+            state.settings().maxConcurrentDownloads = 8;
+            state.notifySettingsChanged();
+
+            QString pid1;
+            for (const auto& t : state.targets()) {
+                if (t.name == "Forge 1.20.1 Verify" && t.loader == hiko::LoaderType::Forge) { pid1 = t.id; break; }
+            }
+            if (pid1.isEmpty()) {
+                hiko::GameProfile gp;
+                gp.name = "Forge 1.20.1 Verify";
+                gp.mcVersion = "1.20.1";
+                gp.origin = hiko::ProfileOrigin::CustomProfile;
+                gp.loader = hiko::LoaderType::Forge;
+                gp.loaderVersion = chosenForgeVer;
+                gp.iconKey = "forge";
+                gp.coverKey = "classic_forge";
+                gp.sourceMetadata = "MinecraftForge Official";
+                pid1 = state.addProfile(gp, true);
+            } else {
+                state.setSelectedTarget(pid1);
+                QDir(state.findTarget(pid1)->gameDir + "/mods").removeRecursively();
+                QDir().mkpath(state.findTarget(pid1)->gameDir + "/mods");
+                state.profileRepository().refreshDiskContent(pid1);
+            }
+            // Skip first-run narrator onboarding screen so the real Forge Main Menu renders directly
+            {
+                const QString optPath = state.findTarget(pid1)->gameDir + "/options.txt";
+                if (!QFileInfo::exists(optPath)) {
+                    QDir().mkpath(QFileInfo(optPath).absolutePath());
+                    QFile of(optPath);
+                    if (of.open(QIODevice::WriteOnly)) { of.write("onboardAccessibility:false\n"); of.close(); }
+                }
+            }
+            win.navigateTo(hiko::MainWindow::PageHome);
+            QApplication::processEvents();
+
+            const auto eff = state.resolveEffectiveLaunchConfig(*state.findTarget(pid1));
+            std::cout << "[FORGE-E2E] Profile ready: " << pid1.toStdString()
+                      << " MC=1.20.1 Forge=" << chosenForgeVer.toStdString()
+                      << " Java=" << eff.javaSelection.executablePath.toStdString()
+                      << " (" << eff.javaSelection.version.toStdString() << ", major=" << eff.javaSelection.majorVersion << ")\n" << std::flush;
+
+            auto runForgeLaunch = [&](const QString& tag, const QString& menuShot, const QString& logShot,
+                                      bool* sawForgeOut, bool* sawModOut) -> bool {
+                QElapsedTimer timer;
+                timer.start();
+                double instSec = 0.0;
+                qint64 peakDl = 0;
+                int totalFiles = 0;
+                bool ready = false, seenAtlas = false, failed = false;
+                bool sawForge = false, sawFerrite = false;
+                QString failReason;
+
+                QEventLoop loop;
+                QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::progressChanged,
+                                 &loop, [&](const hiko::LaunchProgressInfo& info) {
+                    if (info.downloadedBytes > peakDl) peakDl = info.downloadedBytes;
+                    if (info.totalFiles > totalFiles) totalFiles = info.totalFiles;
+                    if (info.phase == hiko::LaunchWorkflowPhase::Launching && instSec == 0.0) {
+                        instSec = timer.elapsed() / 1000.0;
+                        switchKohikoWs(3);
+                    }
+                });
+                QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::gameLogAdded,
+                                 &loop, [&](const QString&, const hiko::LogEntry& entry) {
+                    if (entry.message.contains("MinecraftForge", Qt::CaseInsensitive) ||
+                        entry.message.contains("ModLauncher", Qt::CaseInsensitive) ||
+                        entry.message.contains("forge-" + chosenForgeVer, Qt::CaseInsensitive)) {
+                        sawForge = true;
+                    }
+                    if (entry.message.contains("ferritecore", Qt::CaseInsensitive)) {
+                        sawFerrite = true;
+                    }
+                    if (entry.message.contains("gui.png-atlas", Qt::CaseInsensitive) ||
+                        entry.message.contains("atlas/blocks.png-atlas", Qt::CaseInsensitive)) {
+                        seenAtlas = true;
+                    }
+                });
+                QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::gameReadyConfirmed,
+                                 &loop, [&](const QString&) { ready = true; loop.quit(); });
+                QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::operationFailed,
+                                 &loop, [&](const QString&, const QString& t, const QString& m) {
+                    failed = true; failReason = t + ": " + m; loop.quit();
+                });
+                QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::gameExited,
+                                 &loop, [&](const QString&, const hiko::CrashDiagnosticReport& rep) {
+                    if (!ready) { failed = true; failReason = rep.category + ": " + rep.summary; loop.quit(); }
+                });
+                QTimer::singleShot(360000, &loop, &QEventLoop::quit);
+
+                QString startErr;
+                if (!state.startInstallAndPlay(pid1, &startErr)) {
+                    std::cerr << "[FORGE-E2E] " << tag.toStdString() << " start failed: " << startErr.toStdString() << "\n";
+                    return false;
+                }
+                loop.exec();
+                if (!ready || failed) {
+                    switchKohikoWs(origWs);
+                    std::cerr << "[FORGE-E2E] " << tag.toStdString() << " failed: " << failReason.toStdString() << "\n";
+                    return false;
+                }
+                const double totSec = timer.elapsed() / 1000.0;
+
+                if (!seenAtlas) {
+                    QEventLoop aw;
+                    QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::gameLogAdded,
+                                     &aw, [&](const QString&, const hiko::LogEntry& entry) {
+                        if (entry.message.contains("ferritecore", Qt::CaseInsensitive)) sawFerrite = true;
+                        if (entry.message.contains("atlas", Qt::CaseInsensitive)) { seenAtlas = true; aw.quit(); }
+                    });
+                    QTimer::singleShot(15000, &aw, &QEventLoop::quit);
+                    aw.exec();
+                }
+                {
+                    QEventLoop fw;
+                    QTimer::singleShot(5000, &fw, &QEventLoop::quit);
+                    fw.exec();
+                }
+
+                for (const auto& le : state.launcherService().gameLogsForProfile(pid1)) {
+                    if (le.message.contains("MinecraftForge", Qt::CaseInsensitive) ||
+                        le.message.contains("ModLauncher", Qt::CaseInsensitive)) sawForge = true;
+                    if (le.message.contains("ferritecore", Qt::CaseInsensitive)) sawFerrite = true;
+                }
+
+                if (!menuShot.isEmpty()) {
+                    const QString mcWinId = findX11WindowByTitle("Minecraft");
+                    std::cout << "[FORGE-E2E] " << tag.toStdString() << " X11 win=" << mcWinId.toStdString()
+                              << " seenAtlas=" << (seenAtlas ? "true" : "false") << "\n" << std::flush;
+                    if (!mcWinId.isEmpty()) {
+                        QProcess::execute("wmctrl", {"-i", "-a", mcWinId});
+                        QEventLoop settle;
+                        QTimer::singleShot(1000, &settle, &QEventLoop::quit);
+                        settle.exec();
+                        QProcess::execute("scrot", {"-o", outDir + "/" + menuShot});
+                    }
+                }
+                switchKohikoWs(origWs);
+                if (!logShot.isEmpty()) {
+                    hiko::InstanceVersionEditorDialog ed(&state, pid1, 10, &win);
+                    ed.show();
+                    snap(logShot, &ed);
+                    ed.close();
+                }
+
+                if (state.launcherService().isRunningGame()) {
+                    QEventLoop ex;
+                    bool exited = false;
+                    QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::gameExited,
+                                     &ex, [&](const QString&, const hiko::CrashDiagnosticReport&) { exited = true; ex.quit(); });
+                    const QString mcWinId = findX11WindowByTitle("Minecraft");
+                    if (!mcWinId.isEmpty()) QProcess::execute("wmctrl", {"-i", "-c", mcWinId});
+                    else state.launcherService().stopRunningGame(false);
+                    QTimer::singleShot(10000, &ex, &QEventLoop::quit);
+                    ex.exec();
+                    if (!exited && state.launcherService().isRunningGame()) {
+                        state.launcherService().stopRunningGame(false);
+                        QEventLoop ex2;
+                        QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::gameExited,
+                                         &ex2, [&](const QString&, const hiko::CrashDiagnosticReport&) { ex2.quit(); });
+                        QTimer::singleShot(6000, &ex2, &QEventLoop::quit);
+                        ex2.exec();
+                    }
+                }
+
+                if (sawForgeOut) *sawForgeOut = sawForge;
+                if (sawModOut) *sawModOut = sawFerrite;
+                std::cout << "[FORGE-E2E] " << tag.toStdString()
+                          << " OK! installSec=" << instSec << " totalSec=" << totSec
+                          << " dlBytes=" << peakDl << " files=" << totalFiles
+                          << " sawForge=" << (sawForge ? "true" : "false")
+                          << " sawFerriteCore=" << (sawFerrite ? "true" : "false") << "\n" << std::flush;
+                return true;
+            };
+
+            // 4. Cold Install + Processors + First Launch (NO MODS)
+            bool sawF1 = false, sawM1 = false;
+            if (!runForgeLaunch("ColdNoMods", "01_m23b_forge_main_menu.png", "02_m23b_forge_logs_nomods.png", &sawF1, &sawM1)) {
+                win.forceCloseWithoutPrompt();
+                app.exit(5);
+                return;
+            }
+
+            // 5. Manually install official FerriteCore 6.0.1 Forge mod into mods/
+            const QString modsDir = state.findTarget(pid1)->gameDir + "/mods";
+            QDir().mkpath(modsDir);
+            const QString modJarPath = modsDir + "/ferritecore-6.0.1-forge.jar";
+            const int curlRc = QProcess::execute("curl", {
+                "-fsSL", "--max-time", "30", "-o", modJarPath,
+                "https://cdn.modrinth.com/data/uXXizFIs/versions/DG5Fn9Sz/ferritecore-6.0.1-forge.jar"
+            });
+            state.profileRepository().refreshDiskContent(pid1);
+            std::cout << "[FORGE-E2E] Manual Mod Install: curlRc=" << curlRc
+                      << " detectedModsInProfile=" << state.findTarget(pid1)->mods.size() << "\n" << std::flush;
+
+            {
+                hiko::InstanceVersionEditorDialog ed(&state, pid1, 1, &win);
+                ed.show();
+                snap("03_m23b_forge_profile_mods.png", &ed);
+                ed.close();
+            }
+
+            // 6. Warm Relaunch WITH FerriteCore
+            bool sawF2 = false, sawM2 = false;
+            if (!runForgeLaunch("WarmWithFerriteCore", "", "04_m23b_forge_with_ferritecore_logs.png", &sawF2, &sawM2)) {
+                win.forceCloseWithoutPrompt();
+                app.exit(6);
+                return;
+            }
+
+            // 7. Offline Relaunch WITH FerriteCore
+            state.setOfflineMode(true);
+            bool sawFOff = false, sawMOff = false;
+            if (!runForgeLaunch("OfflineWithFerriteCore", "", "", &sawFOff, &sawMOff)) {
+                win.forceCloseWithoutPrompt();
+                app.exit(7);
+                return;
+            }
+            state.setOfflineMode(false);
+
+            // 8. Shared Cache Reuse (2nd Forge 1.20.1 profile)
+            hiko::GameProfile gp2;
+            gp2.name = "Forge 1.20.1 Second";
+            gp2.mcVersion = "1.20.1";
+            gp2.origin = hiko::ProfileOrigin::CustomProfile;
+            gp2.loader = hiko::LoaderType::Forge;
+            gp2.loaderVersion = chosenForgeVer;
+            const QString pid2 = state.addProfile(gp2, false);
+            {
+                QEventLoop rl;
+                bool ok = false; QString sum;
+                QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::repairFinished,
+                                 &rl, [&](const QString&, bool o, const QString& s) { ok = o; sum = s; rl.quit(); });
+                QTimer::singleShot(30000, &rl, &QEventLoop::quit);
+                state.startVerifyOrRepair(pid2);
+                rl.exec();
+                std::cout << "[FORGE-E2E] Shared Reuse Profile 2: ok=" << (ok ? "true" : "false")
+                          << " summary=" << sum.toStdString() << "\n" << std::flush;
+            }
+
+            // 9. Targeted Repair: corrupt generated PATCHED Forge client JAR, verify processors regenerate it while keeping world + mod intact!
+            const QString worldFile = state.findTarget(pid1)->gameDir + "/saves/ForgeTestWorld/level.dat";
+            QDir().mkpath(QFileInfo(worldFile).absolutePath());
+            {
+                QFile wf(worldFile);
+                if (wf.open(QIODevice::WriteOnly)) { wf.write("forge-world-safe"); wf.close(); }
+            }
+            const QString patchedJar = state.dataPaths().sharedLibrariesDir() + "/" +
+                                       hiko::MinecraftMetadata::mavenNameToRelativePath("net.minecraftforge:forge:1.20.1-" + chosenForgeVer + ":client");
+            {
+                QFile pj(patchedJar);
+                if (pj.open(QIODevice::WriteOnly | QIODevice::Truncate)) { pj.write("CORRUPT-PATCHED"); pj.close(); }
+            }
+            {
+                QEventLoop rl;
+                bool ok = false; QString sum;
+                QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::repairFinished,
+                                 &rl, [&](const QString&, bool o, const QString& s) { ok = o; sum = s; rl.quit(); });
+                QTimer::singleShot(180000, &rl, &QEventLoop::quit);
+                state.startVerifyOrRepair(pid1);
+                rl.exec();
+                QFile checkWf(worldFile);
+                const bool worldOk = checkWf.exists() && checkWf.open(QIODevice::ReadOnly) && checkWf.readAll() == "forge-world-safe";
+                const bool modOk = QFileInfo::exists(modJarPath) && QFileInfo(modJarPath).size() > 10000;
+                std::cout << "[FORGE-E2E] Targeted Repair: ok=" << (ok ? "true" : "false")
+                          << " worldIntact=" << (worldOk ? "true" : "false")
+                          << " modIntact=" << (modOk ? "true" : "false")
+                          << " summary=" << sum.toStdString() << "\n" << std::flush;
+            }
+
+            win.navigateTo(hiko::MainWindow::PageHome);
+            snap("05_m23b_forge_home_installed.png");
 
             win.forceCloseWithoutPrompt();
             app.quit();

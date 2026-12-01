@@ -1,5 +1,7 @@
 #include "LoaderMetadataService.h"
+#include "DownloadManager.h"
 
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -8,6 +10,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkRequest>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QUrl>
 
@@ -51,6 +54,20 @@ QString LoaderMetadataService::fabricProfileJsonUrl(const QString& mcVersion, co
              QString::fromUtf8(QUrl::toPercentEncoding(loaderVersion.trimmed())));
 }
 
+QString LoaderMetadataService::forgePromotionsUrl() {
+    return QStringLiteral("https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json");
+}
+
+QString LoaderMetadataService::forgeMavenMetadataUrl() {
+    return QStringLiteral("https://maven.minecraftforge.net/net/minecraftforge/forge/maven-metadata.xml");
+}
+
+QString LoaderMetadataService::forgeInstallerJarUrl(const QString& mcVersion, const QString& forgeVersion) {
+    const QString fullVer = mcVersion.trimmed() + "-" + forgeVersion.trimmed();
+    return QString("https://maven.minecraftforge.net/net/minecraftforge/forge/%1/forge-%1-installer.jar")
+        .arg(QString::fromUtf8(QUrl::toPercentEncoding(fullVer)));
+}
+
 QString LoaderMetadataService::cacheKey(LoaderType loader, const QString& mcVersion) {
     return QString::number(static_cast<int>(loader)) + ":" + mcVersion.trimmed();
 }
@@ -58,6 +75,37 @@ QString LoaderMetadataService::cacheKey(LoaderType loader, const QString& mcVers
 QString LoaderMetadataService::loaderListCacheFile(LoaderType loader, const QString& mcVersion) const {
     if (!m_paths || !DataPaths::isValidVersionId(mcVersion)) return {};
     return m_paths->sharedLoaderCacheDir(loader) + "/loaders_" + mcVersion + ".json";
+}
+
+QString LoaderMetadataService::forgePromotionsCacheFile() const {
+    if (!m_paths) return {};
+    return m_paths->sharedLoaderCacheDir(LoaderType::Forge) + "/promotions_slim.json";
+}
+
+QString LoaderMetadataService::forgeMavenCacheFile() const {
+    if (!m_paths) return {};
+    return m_paths->sharedLoaderCacheDir(LoaderType::Forge) + "/maven-metadata.xml";
+}
+
+QString LoaderMetadataService::installerJarCacheFile(LoaderType loader,
+                                                     const QString& mcVersion,
+                                                     const QString& loaderVersion) const {
+    if (!m_paths || !DataPaths::isValidVersionId(mcVersion) || !DataPaths::isValidLoaderVersion(loaderVersion)) return {};
+    if (loader == LoaderType::Forge) {
+        return m_paths->sharedLoaderInstallersDir(loader) + QString("/forge-%1-%2-installer.jar").arg(mcVersion, loaderVersion);
+    }
+    if (loader == LoaderType::NeoForge) {
+        return m_paths->sharedLoaderInstallersDir(loader) + QString("/neoforge-%1-installer.jar").arg(loaderVersion);
+    }
+    return {};
+}
+
+QString LoaderMetadataService::installProfileCacheFile(LoaderType loader,
+                                                       const QString& mcVersion,
+                                                       const QString& loaderVersion) const {
+    if (!m_paths) return {};
+    const QString genDir = m_paths->sharedLoaderGeneratedDir(loader, mcVersion, loaderVersion);
+    return genDir.isEmpty() ? QString() : (genDir + "/install_profile.json");
 }
 
 void LoaderMetadataService::saveRawAtomically(const QString& filePath, const QByteArray& bytes) const {
@@ -116,24 +164,121 @@ bool LoaderMetadataService::parseFabricLoaderListJson(const QByteArray& rawJson,
     return true;
 }
 
+bool LoaderMetadataService::parseForgeMetadata(const QByteArray& mavenMetadataXml,
+                                               const QByteArray& promotionsSlimJson,
+                                               const QString& mcVersion,
+                                               QVector<LoaderVersionInfo>* out,
+                                               QString* errorOut) {
+    const QString cleanMc = mcVersion.trimmed();
+    if (cleanMc.isEmpty() || !DataPaths::isValidVersionId(cleanMc)) {
+        if (errorOut) *errorOut = "Invalid Minecraft version for Forge metadata.";
+        return false;
+    }
+
+    // Parse official Forge promotions_slim.json (if present) for authoritative recommended/latest tags
+    QString promoRecommended;
+    QString promoLatest;
+    if (!promotionsSlimJson.isEmpty()) {
+        QJsonParseError pe;
+        const QJsonDocument doc = QJsonDocument::fromJson(promotionsSlimJson, &pe);
+        if (pe.error == QJsonParseError::NoError && doc.isObject()) {
+            const QJsonObject promos = doc.object().value("promos").toObject();
+            promoRecommended = promos.value(cleanMc + "-recommended").toString().trimmed();
+            promoLatest = promos.value(cleanMc + "-latest").toString().trimmed();
+        }
+    }
+
+    // Parse maven-metadata.xml <version>1.20.1-47.4.28</version> entries
+    const QString xmlText = QString::fromUtf8(mavenMetadataXml);
+    static const QRegularExpression rxVer(QStringLiteral("<version>\\s*([^<\\s]+)\\s*</version>"));
+    const QString prefix = cleanMc + "-";
+    QStringList matchedForgeVersions;
+    auto it = rxVer.globalMatch(xmlText);
+    while (it.hasNext()) {
+        const QString fullVer = it.next().captured(1).trimmed();
+        if (!fullVer.startsWith(prefix)) continue;
+        const QString forgeVer = fullVer.mid(prefix.size());
+        // Ignore legacy double-suffixed coordinates like "1.8.9-11.15.1.1722-1.8.9"
+        if (forgeVer.isEmpty() || forgeVer.contains('-') || !DataPaths::isValidLoaderVersion(forgeVer)) continue;
+        if (!matchedForgeVersions.contains(forgeVer)) {
+            matchedForgeVersions.push_back(forgeVer);
+        }
+    }
+
+    // If maven XML didn't list versions but promotions did, include them honestly
+    if (!promoRecommended.isEmpty() && !matchedForgeVersions.contains(promoRecommended)) {
+        matchedForgeVersions.push_back(promoRecommended);
+    }
+    if (!promoLatest.isEmpty() && !matchedForgeVersions.contains(promoLatest)) {
+        matchedForgeVersions.push_back(promoLatest);
+    }
+
+    if (xmlText.isEmpty() && matchedForgeVersions.isEmpty()) {
+        if (errorOut) *errorOut = "Forge Maven metadata is empty or invalid.";
+        return false;
+    }
+
+    // Maven metadata lists oldest -> newest; reverse so newest is at index 0
+    QVector<LoaderVersionInfo> parsed;
+    parsed.reserve(matchedForgeVersions.size());
+    for (int i = matchedForgeVersions.size() - 1; i >= 0; --i) {
+        const QString& fv = matchedForgeVersions[i];
+        LoaderVersionInfo info;
+        info.loader = LoaderType::Forge;
+        info.mcVersion = cleanMc;
+        info.version = fv;
+        info.stable = !fv.contains("beta", Qt::CaseInsensitive) && !fv.contains("alpha", Qt::CaseInsensitive);
+        info.recommended = (!promoRecommended.isEmpty() && fv == promoRecommended);
+        info.latest = (!promoLatest.isEmpty() ? (fv == promoLatest) : (i == matchedForgeVersions.size() - 1));
+        info.sourceUrl = forgeInstallerJarUrl(cleanMc, fv);
+        parsed.push_back(info);
+    }
+
+    if (out) *out = parsed;
+    return true;
+}
+
 bool LoaderMetadataService::loadLoaderListFromDisk(LoaderType loader,
                                                    const QString& mcVersion,
                                                    QVector<LoaderVersionInfo>* out,
                                                    QString* lastModifiedUtc) const {
-    const QString path = loaderListCacheFile(loader, mcVersion);
-    if (path.isEmpty() || !QFileInfo::exists(path)) return false;
-
-    QFile f(path);
-    if (!f.open(QIODevice::ReadOnly)) return false;
-    const QByteArray bytes = f.readAll();
-    f.close();
-
-    if (lastModifiedUtc) {
-        *lastModifiedUtc = QFileInfo(path).lastModified().toUTC().toString(Qt::ISODate);
-    }
     if (loader == LoaderType::Fabric) {
+        const QString path = loaderListCacheFile(loader, mcVersion);
+        if (path.isEmpty() || !QFileInfo::exists(path)) return false;
+
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly)) return false;
+        const QByteArray bytes = f.readAll();
+        f.close();
+
+        if (lastModifiedUtc) {
+            *lastModifiedUtc = QFileInfo(path).lastModified().toUTC().toString(Qt::ISODate);
+        }
         return parseFabricLoaderListJson(bytes, mcVersion, out, nullptr);
     }
+
+    if (loader == LoaderType::Forge) {
+        const QString mavenPath = forgeMavenCacheFile();
+        const QString promoPath = forgePromotionsCacheFile();
+        if (mavenPath.isEmpty() || !QFileInfo::exists(mavenPath)) return false;
+
+        QFile mf(mavenPath);
+        if (!mf.open(QIODevice::ReadOnly)) return false;
+        const QByteArray mavenBytes = mf.readAll();
+        mf.close();
+
+        QByteArray promoBytes;
+        QFile pf(promoPath);
+        if (pf.open(QIODevice::ReadOnly)) {
+            promoBytes = pf.readAll();
+            pf.close();
+        }
+        if (lastModifiedUtc) {
+            *lastModifiedUtc = QFileInfo(mavenPath).lastModified().toUTC().toString(Qt::ISODate);
+        }
+        return parseForgeMetadata(mavenBytes, promoBytes, mcVersion, out, nullptr);
+    }
+
     return false;
 }
 
@@ -193,12 +338,16 @@ void LoaderMetadataService::fetchVersionsForMinecraft(LoaderType loader,
         return;
     }
 
-    // Sub-milestone guard until 2.3B (Forge) and 2.3C (NeoForge) are added
-    if (loader == LoaderType::Forge || loader == LoaderType::NeoForge) {
+    // Sub-milestone 2.3B enables Forge; NeoForge follows in 2.3C
+    if (loader == LoaderType::NeoForge) {
         res.state = LoaderQueryState::Error;
-        res.statusMessage = QString("%1 metadata integration is coming in the next sub-milestone.")
-                                .arg(loaderName(loader));
+        res.statusMessage = QString("NeoForge metadata integration is coming in Milestone 2.3C.");
         emit versionsUpdated(loader, cleanMc, res);
+        return;
+    }
+
+    if (loader == LoaderType::Forge) {
+        fetchForgeVersionsForMinecraft(cleanMc, offlineMode, forceRefresh);
         return;
     }
 
@@ -431,6 +580,365 @@ void LoaderMetadataService::cancelPendingOverlayRequest() {
         r->abort();
         r->deleteLater();
     }
+}
+
+void LoaderMetadataService::fetchForgeVersionsForMinecraft(const QString& mcVersion,
+                                                           bool offlineMode,
+                                                           bool forceRefresh) {
+    const QString key = cacheKey(LoaderType::Forge, mcVersion);
+    if (!forceRefresh && m_memoryCache.contains(key)) {
+        const auto& cached = m_memoryCache.value(key);
+        if (cached.state == LoaderQueryState::Ready || cached.state == LoaderQueryState::Unsupported) {
+            emit versionsUpdated(LoaderType::Forge, mcVersion, cached);
+            return;
+        }
+    }
+
+    QVector<LoaderVersionInfo> diskVersions;
+    QString diskTs;
+    const bool hasDiskCache = loadLoaderListFromDisk(LoaderType::Forge, mcVersion, &diskVersions, &diskTs);
+
+    if (offlineMode) {
+        LoaderVersionQueryResult out;
+        out.loader = LoaderType::Forge;
+        out.mcVersion = mcVersion;
+        if (hasDiskCache) {
+            out.versions = diskVersions;
+            out.lastUpdatedUtc = diskTs;
+            out.state = diskVersions.isEmpty() ? LoaderQueryState::Unsupported : LoaderQueryState::OfflineCached;
+            out.statusMessage = diskVersions.isEmpty()
+                                    ? QString("Offline (cached): Forge does not list versions for Minecraft %1.").arg(mcVersion)
+                                    : QString("Offline — using cached Forge versions (%1 available).").arg(diskVersions.size());
+        } else {
+            out.state = LoaderQueryState::Error;
+            out.statusMessage = QString("Offline and no cached Forge metadata for Minecraft %1.").arg(mcVersion);
+        }
+        m_memoryCache.insert(key, out);
+        emit versionsUpdated(LoaderType::Forge, mcVersion, out);
+        return;
+    }
+
+    // If disk cache is already fresh (< 15 min) and not forcing refresh, serve straight from disk cleanly
+    if (!forceRefresh && hasDiskCache && !forgeMavenCacheFile().isEmpty()) {
+        const qint64 ageSecs = QFileInfo(forgeMavenCacheFile()).lastModified().secsTo(QDateTime::currentDateTime());
+        if (ageSecs >= 0 && ageSecs < 900) {
+            LoaderVersionQueryResult out;
+            out.loader = LoaderType::Forge;
+            out.mcVersion = mcVersion;
+            out.versions = diskVersions;
+            out.lastUpdatedUtc = diskTs;
+            out.state = diskVersions.isEmpty() ? LoaderQueryState::Unsupported : LoaderQueryState::Ready;
+            out.statusMessage = diskVersions.isEmpty()
+                                    ? QString("Forge does not support Minecraft %1.").arg(mcVersion)
+                                    : QString("%1 Forge versions available for Minecraft %2.").arg(diskVersions.size()).arg(mcVersion);
+            m_memoryCache.insert(key, out);
+            emit versionsUpdated(LoaderType::Forge, mcVersion, out);
+            return;
+        }
+    }
+
+    const QString inflightKey = "forge-global-fetch:" + mcVersion;
+    if (m_inFlightListReplies.contains(inflightKey) && m_inFlightListReplies.value(inflightKey)) {
+        return;
+    }
+
+    LoaderVersionQueryResult loading;
+    loading.loader = LoaderType::Forge;
+    loading.mcVersion = mcVersion;
+    loading.state = LoaderQueryState::Loading;
+    loading.versions = diskVersions;
+    loading.statusMessage = QString("Loading official Forge metadata for Minecraft %1...").arg(mcVersion);
+    emit versionsUpdated(LoaderType::Forge, mcVersion, loading);
+
+    // Step 1: Fetch promotions_slim.json (for authoritative Recommended / Latest flags)
+    QNetworkRequest promoReq{QUrl(forgePromotionsUrl())};
+    promoReq.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.2.3 (Linux)");
+    promoReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    promoReq.setTransferTimeout(15000);
+
+    QNetworkReply* promoReply = m_nam.get(promoReq);
+    m_inFlightListReplies.insert(inflightKey, promoReply);
+
+    connect(promoReply, &QNetworkReply::finished, this, [this, promoReply, mcVersion, key, inflightKey, hasDiskCache, diskVersions, diskTs]() {
+        QByteArray promoBytes;
+        if (promoReply->error() == QNetworkReply::NoError) {
+            promoBytes = promoReply->readAll();
+            saveRawAtomically(forgePromotionsCacheFile(), promoBytes);
+        } else {
+            // Fall back to existing promotions cache if available
+            QFile pf(forgePromotionsCacheFile());
+            if (pf.open(QIODevice::ReadOnly)) promoBytes = pf.readAll();
+        }
+        promoReply->deleteLater();
+
+        // Step 2: Fetch official maven-metadata.xml from maven.minecraftforge.net
+        QNetworkRequest mavenReq{QUrl(forgeMavenMetadataUrl())};
+        mavenReq.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.2.3 (Linux)");
+        mavenReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+        mavenReq.setTransferTimeout(20000);
+
+        QNetworkReply* mavenReply = m_nam.get(mavenReq);
+        m_inFlightListReplies.insert(inflightKey, mavenReply);
+
+        connect(mavenReply, &QNetworkReply::finished, this, [this, mavenReply, promoBytes, mcVersion, key, inflightKey, hasDiskCache, diskVersions, diskTs]() {
+            m_inFlightListReplies.remove(inflightKey);
+            LoaderVersionQueryResult out;
+            out.loader = LoaderType::Forge;
+            out.mcVersion = mcVersion;
+
+            if (mavenReply->error() != QNetworkReply::NoError) {
+                const QString errStr = mavenReply->errorString();
+                mavenReply->deleteLater();
+                if (hasDiskCache) {
+                    out.versions = diskVersions;
+                    out.lastUpdatedUtc = diskTs;
+                    out.state = diskVersions.isEmpty() ? LoaderQueryState::Unsupported : LoaderQueryState::OfflineCached;
+                    out.statusMessage = QString("Network error (%1) — showing cached Forge versions.").arg(errStr);
+                } else {
+                    out.state = LoaderQueryState::Error;
+                    out.statusMessage = "Failed to load Forge metadata: " + errStr;
+                }
+                emit logMessage(LogSeverity::Warning, "ModLoader", out.statusMessage);
+                m_memoryCache.insert(key, out);
+                emit versionsUpdated(LoaderType::Forge, mcVersion, out);
+                return;
+            }
+
+            const QByteArray mavenBytes = mavenReply->readAll();
+            mavenReply->deleteLater();
+
+            QVector<LoaderVersionInfo> parsed;
+            QString parseErr;
+            if (!parseForgeMetadata(mavenBytes, promoBytes, mcVersion, &parsed, &parseErr)) {
+                if (hasDiskCache) {
+                    out.versions = diskVersions;
+                    out.lastUpdatedUtc = diskTs;
+                    out.state = LoaderQueryState::OfflineCached;
+                    out.statusMessage = "Invalid Forge metadata response — preserved cached metadata.";
+                } else {
+                    out.state = LoaderQueryState::Error;
+                    out.statusMessage = parseErr;
+                }
+                m_memoryCache.insert(key, out);
+                emit versionsUpdated(LoaderType::Forge, mcVersion, out);
+                return;
+            }
+
+            saveRawAtomically(forgeMavenCacheFile(), mavenBytes);
+            out.versions = parsed;
+            out.lastUpdatedUtc = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+            if (parsed.isEmpty()) {
+                out.state = LoaderQueryState::Unsupported;
+                out.statusMessage = QString("Forge does not support Minecraft %1.").arg(mcVersion);
+            } else {
+                out.state = LoaderQueryState::Ready;
+                out.statusMessage = QString("%1 Forge versions available for Minecraft %2.").arg(parsed.size()).arg(mcVersion);
+            }
+            m_memoryCache.insert(key, out);
+            emit logMessage(LogSeverity::Info, "ModLoader", out.statusMessage);
+            emit versionsUpdated(LoaderType::Forge, mcVersion, out);
+        });
+    });
+}
+
+bool LoaderMetadataService::loadCachedInstallerBundle(LoaderType loader,
+                                                      const QString& mcVersion,
+                                                      const QString& loaderVersion,
+                                                      PreparedInstallerBundle* out,
+                                                      QString* errorOut) const {
+    const QString jarPath = installerJarCacheFile(loader, mcVersion, loaderVersion);
+    const QString profPath = installProfileCacheFile(loader, mcVersion, loaderVersion);
+    const QString verPath = m_paths ? m_paths->sharedLoaderProfileJsonPath(loader, mcVersion, loaderVersion) : QString();
+
+    if (jarPath.isEmpty() || profPath.isEmpty() || verPath.isEmpty()) {
+        if (errorOut) *errorOut = "Invalid loader cache paths.";
+        return false;
+    }
+    if (!DownloadManager::isFileValidOnDisk(jarPath, {}, -1) ||
+        !QFileInfo::exists(profPath) || !QFileInfo::exists(verPath)) {
+        return false;
+    }
+
+    QFile pf(profPath);
+    QFile vf(verPath);
+    if (!pf.open(QIODevice::ReadOnly) || !vf.open(QIODevice::ReadOnly)) return false;
+
+    ForgeInstallProfile ip;
+    LoaderOverlayMetadata ov;
+    if (!ForgeInstallerProcessor::parseInstallProfileJson(pf.readAll(), &ip, errorOut)) return false;
+    if (!MinecraftMetadata::parseLoaderOverlayJson(vf.readAll(), loader, &ov, errorOut)) return false;
+    ov.loaderVersion = loaderVersion;
+
+    if (out) {
+        out->loader = loader;
+        out->installerJarPath = jarPath;
+        out->installProfile = ip;
+        out->overlay = ov;
+    }
+    return true;
+}
+
+void LoaderMetadataService::prepareInstallerBundle(
+    LoaderType loader,
+    const QString& mcVersion,
+    const QString& loaderVersion,
+    bool offlineMode,
+    std::function<void(bool ok, const PreparedInstallerBundle& bundle, const QString& err)> callback) {
+    PreparedInstallerBundle cached;
+    if (loadCachedInstallerBundle(loader, mcVersion, loaderVersion, &cached, nullptr)) {
+        if (callback) callback(true, cached, {});
+        return;
+    }
+
+    if (offlineMode) {
+        if (callback) {
+            callback(false, {},
+                     QString("Offline Mode is enabled and %1 %2 installer metadata for Minecraft %3 is not cached locally.")
+                         .arg(loaderName(loader), loaderVersion, mcVersion));
+        }
+        return;
+    }
+
+    QString jarUrl;
+    if (loader == LoaderType::Forge) {
+        jarUrl = forgeInstallerJarUrl(mcVersion, loaderVersion);
+    } else {
+        if (callback) callback(false, {}, QString("Installer URL not configured for %1.").arg(loaderName(loader)));
+        return;
+    }
+
+    const QString jarPath = installerJarCacheFile(loader, mcVersion, loaderVersion);
+    const QString profPath = installProfileCacheFile(loader, mcVersion, loaderVersion);
+    const QString verPath = m_paths ? m_paths->sharedLoaderProfileJsonPath(loader, mcVersion, loaderVersion) : QString();
+    if (jarPath.isEmpty() || profPath.isEmpty() || verPath.isEmpty()) {
+        if (callback) callback(false, {}, "Invalid Minecraft or loader version identifier.");
+        return;
+    }
+
+    cancelPendingOverlayRequest();
+
+    // Fetch official .sha1 sidecar first (best-effort; verified strictly when valid 40-char SHA-1 returned)
+    QNetworkRequest shaReq(QUrl(jarUrl + ".sha1"));
+    shaReq.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.2.3 (Linux)");
+    shaReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    shaReq.setTransferTimeout(12000);
+
+    m_inFlightOverlayReply = m_nam.get(shaReq);
+    connect(m_inFlightOverlayReply, &QNetworkReply::finished, this,
+            [this, loader, mcVersion, loaderVersion, jarUrl, jarPath, profPath, verPath, callback]() {
+        QNetworkReply* shaReply = m_inFlightOverlayReply;
+        m_inFlightOverlayReply = nullptr;
+        if (!shaReply) return;
+
+        if (shaReply->error() == QNetworkReply::OperationCanceledError) {
+            shaReply->deleteLater();
+            if (callback) callback(false, {}, "Cancelled");
+            return;
+        }
+        QString expectedSha1;
+        if (shaReply->error() == QNetworkReply::NoError) {
+            const QString candidate = QString::fromUtf8(shaReply->readAll()).trimmed().split(' ').first().toLower();
+            if (MinecraftMetadata::isValidSha1Hex(candidate)) expectedSha1 = candidate;
+        }
+        shaReply->deleteLater();
+
+        // If installer JAR is already cached & passes SHA-1, skip network download and extract metadata!
+        auto extractAndFinish = [this, loader, mcVersion, loaderVersion, jarPath, profPath, verPath, callback]() {
+            QByteArray ipBytes, verBytes;
+            QString err;
+            if (!ForgeInstallerProcessor::readZipEntryBytes(jarPath, "install_profile.json", &ipBytes, &err)) {
+                if (callback) callback(false, {}, err);
+                return;
+            }
+            if (!ForgeInstallerProcessor::readZipEntryBytes(jarPath, "version.json", &verBytes, &err)) {
+                if (callback) callback(false, {}, err);
+                return;
+            }
+            ForgeInstallProfile ip;
+            if (!ForgeInstallerProcessor::parseInstallProfileJson(ipBytes, &ip, &err)) {
+                if (callback) callback(false, {}, err);
+                return;
+            }
+            LoaderOverlayMetadata ov;
+            if (!MinecraftMetadata::parseLoaderOverlayJson(verBytes, loader, &ov, &err)) {
+                if (callback) callback(false, {}, err);
+                return;
+            }
+            ov.loaderVersion = loaderVersion;
+
+            saveRawAtomically(profPath, ipBytes);
+            saveRawAtomically(verPath, verBytes);
+
+            emit logMessage(LogSeverity::Info, "ModLoader",
+                            QString("Prepared %1 %2 installer bundle for Minecraft %3 (%4 installer libs, %5 client processors, %6 runtime libs).")
+                                .arg(loaderName(loader), loaderVersion, mcVersion)
+                                .arg(ip.libraries.size())
+                                .arg(ip.clientProcessors.size())
+                                .arg(ov.libraries.size()));
+
+            PreparedInstallerBundle bundle;
+            bundle.loader = loader;
+            bundle.installerJarPath = jarPath;
+            bundle.installProfile = ip;
+            bundle.overlay = ov;
+            if (callback) callback(true, bundle, {});
+        };
+
+        if (DownloadManager::isFileValidOnDisk(jarPath, expectedSha1, -1)) {
+            extractAndFinish();
+            return;
+        }
+
+        // Download official installer JAR atomically
+        QNetworkRequest jarReq((QUrl(jarUrl)));
+        jarReq.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.2.3 (Linux)");
+        jarReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+        jarReq.setTransferTimeout(60000);
+
+        m_inFlightOverlayReply = m_nam.get(jarReq);
+        connect(m_inFlightOverlayReply, &QNetworkReply::finished, this,
+                [this, loader, loaderVersion, expectedSha1, jarPath, extractAndFinish, callback]() {
+            QNetworkReply* reply = m_inFlightOverlayReply;
+            m_inFlightOverlayReply = nullptr;
+            if (!reply) return;
+
+            if (reply->error() == QNetworkReply::OperationCanceledError) {
+                reply->deleteLater();
+                if (callback) callback(false, {}, "Cancelled");
+                return;
+            }
+            if (reply->error() != QNetworkReply::NoError) {
+                const QString err = QString("Failed to download %1 %2 installer JAR: %3")
+                                        .arg(loaderName(loader), loaderVersion, reply->errorString());
+                reply->deleteLater();
+                if (callback) callback(false, {}, err);
+                return;
+            }
+
+            const QByteArray payload = reply->readAll();
+            reply->deleteLater();
+
+            if (payload.size() < 4 || payload[0] != 'P' || payload[1] != 'K') {
+                if (callback) callback(false, {}, "Downloaded installer artifact is not a valid JAR/ZIP archive.");
+                return;
+            }
+            if (!expectedSha1.isEmpty()) {
+                const QString actualSha = QString::fromLatin1(
+                    QCryptographicHash::hash(payload, QCryptographicHash::Sha1).toHex()).toLower();
+                if (actualSha != expectedSha1) {
+                    if (callback) {
+                        callback(false, {},
+                                 QString("SHA-1 mismatch for %1 installer JAR (expected %2, got %3).")
+                                     .arg(loaderName(loader), expectedSha1.left(12), actualSha.left(12)));
+                    }
+                    return;
+                }
+            }
+
+            saveRawAtomically(jarPath, payload);
+            extractAndFinish();
+        });
+    });
 }
 
 } // namespace hiko

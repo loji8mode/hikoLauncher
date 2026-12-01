@@ -28,6 +28,8 @@ set(HIKO_CORE_SOURCES
     src/core/MinecraftMetadata.cpp
     src/core/LoaderMetadataService.h
     src/core/LoaderMetadataService.cpp
+    src/core/ForgeInstallerProcessor.h
+    src/core/ForgeInstallerProcessor.cpp
     src/core/DownloadManager.h
     src/core/DownloadManager.cpp
     src/core/ArchiveExtractor.h

@@ -1,8 +1,19 @@
 # hikoLauncher — Development Status (`DEVELOPMENT_STATUS.md`)
 
 **Date:** 2026-12-01  
-**Current Milestone:** Milestone 2.3A — Fabric Support (in progress toward `v0.2.3`)  
-**Status:** Milestone 2.3A (Fabric) Complete, Automated-Tested (26 Suites), Live End-to-End Verified (`Fabric 0.20.1` + `Minecraft 1.21.1` + `Lithium 0.15.4+mc1.21.1`), & Checkpointed (`milestone-2.3a-fabric`). Proceeding to Milestone 2.3B (Forge) & 2.3C (NeoForge).
+**Current Milestone:** Milestone 2.3B — Forge Support (in progress toward `v0.2.3`)  
+**Status:** Milestones 2.3A (Fabric) & 2.3B (Forge) Complete, Automated-Tested (29 Suites), Live End-to-End Verified (`Forge 47.4.28` + `Minecraft 1.20.1` + Managed Temurin Java `17.0.21.1` + `FerriteCore 6.0.1`), & Checkpointed (`milestone-2.3b-forge`). Proceeding to Milestone 2.3C (NeoForge) + Vanilla Regression.
+
+## Milestone 2.3B — Forge Live Verification Summary (`1.20.1` + `Forge 47.4.28`)
+
+- **Upstream Metadata:** Official Forge `promotions_slim.json` + `maven-metadata.xml` (`138` versions for `1.20.1`, selected authoritative Recommended `47.4.28`).
+- **Java Runtime Enforced & Used:** Strictly rejected system Java 21/25/27; installed & verified **Eclipse Adoptium Temurin Java 17** (`17.0.21+100000002`, `17.0.21.1`) into isolated `shared/java/`, then auto-selected Java 17 (`major=17`).
+- **Cold Install & 6 Client Processors (`1.20.1` + `Forge 47.4.28`):** Downloaded `100.2 MB` new artifacts (reusing shared MC assets already in cache) + official Forge installer JAR (SHA-1 verified `585dd6071897becaed3b09bff4c3d9559e0cbc75`), executed all 6 client-side processors (`MCP_DATA`, `DOWNLOAD_MOJMAPS`, `MERGE_MAPPING`, `jarsplitter`, `ForgeAutoRenamingTool`, `binarypatcher`) in **`31.9s`**, validated `PATCHED`/`MC_SLIM`/`MC_EXTRA` SHA-1, and reached real **Forge 47.4.28 Main Menu** (`01_m23b_forge_main_menu.png`: `Forge 47.4.28`, `Minecraft 1.20.1`, `MCP 20230612.114412`, `2 mods loaded`, `Mods` button) in **`54.8s`** cold total.
+- **Manual Mod Verification (`FerriteCore 6.0.1 Forge`):** Manually dropped official `ferritecore-6.0.1-forge.jar` (`120.2 KB`, zero deps, Modrinth CDN) into `<gameDir>/mods/`; Profile Editor detected `1 mod` (`03_m23b_forge_profile_mods.png`), and warm relaunch (`0.68s` verify with **0 processors re-run**, `24.9s` total) confirmed `Found mod file ferritecore-6.0.1-forge.jar of type MOD` + `MinecraftForge v47.4.28 Initialized`.
+- **Offline Relaunch:** `Offline Mode = true` relaunched Forge `1.20.1` + FerriteCore cleanly in **`23.0s`** (`0 B` downloaded, 0 processors re-run, `sawForge=true sawFerriteCore=true`).
+- **Shared Cache Reuse (2nd Forge `1.20.1` Profile):** `0 B` downloaded, `3,660` shared files & generated Forge client artifacts reused in **`0.6s`** (0 processors re-run).
+- **Targeted Repair:** Corrupted generated `PATCHED` client JAR (`forge-1.20.1-47.4.28-client.jar`) → cleanly re-ran processors (`0 B` re-downloaded, `3,693` reused, 6 processors completed in `15.3s`), restoring verified SHA-1 while keeping disposable world AND FerriteCore mod JAR 100% intact.
+- **Automated Tests:** `29/29` suites passed (`ctest` `0.55s`, 0 warnings).
 
 ## Milestone 2.3A — Fabric Live Verification Summary (`1.21.1` + `Fabric 0.20.1`)
 

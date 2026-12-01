@@ -4,6 +4,7 @@
 #include "ArchiveExtractor.h"
 #include "DataPaths.h"
 #include "DownloadManager.h"
+#include "ForgeInstallerProcessor.h"
 #include "JavaRuntimeService.h"
 #include "LaunchConfig.h"
 #include "LoaderMetadataService.h"
@@ -126,6 +127,8 @@ private:
     void stepLoadOrFetchLoaderMetadata();
     void stepLoadOrFetchAssetIndex();
     void stepVerifyAndDownloadFiles();
+    void stepRunInstallerProcessorsIfNeeded(const DownloadBatchResult& dlRes);
+    void stepFinalizeInstallAndMaybeLaunch(const QString& summary);
     void stepPrepareAndLaunch();
     void launchGameProcess(const BuiltLaunchCommand& cmd);
 
@@ -147,6 +150,7 @@ private:
     QNetworkAccessManager m_nam;
     QPointer<QNetworkReply> m_metaReply;
     DownloadManager m_downloader;
+    ForgeInstallerProcessor m_forgeProcessor;
 
     bool m_offlineMode = false;
     bool m_launchAfterInstall = true;
@@ -158,6 +162,9 @@ private:
     GameProfile m_activeProfileCopy;
     VersionPackageMetadata m_activeBaseVersionMeta;
     VersionPackageMetadata m_activeVersionMeta;
+    bool m_hasActiveInstallerBundle = false;
+    LoaderMetadataService::PreparedInstallerBundle m_activeInstallerBundle;
+    DownloadBatchResult m_lastDownloadResult;
     AssetIndexData m_activeAssetIndex;
     EffectiveLaunchConfig m_activeEffectiveConfig;
 

@@ -5,7 +5,7 @@ Use this document to resume development cleanly in any new conversation without 
 ## 1. Project Location & Artifacts
 
 - **Permanent Project Directory:** `/home/nelyvant/hikoLauncher`
-- **Git Branch & Checkpoints:** `main` — tags `milestone-1-gui` (`aabbf2a`), `milestone-1.1-gui` (`1238d87`), `milestone-2.0-profiles` (`b152a21`), `milestone-2.1-accounts-java` (`316fef1`), `milestone-2.2-vanilla-launch` (`0dce5db`), and `milestone-2.3a-fabric` (latest)
+- **Git Branch & Checkpoints:** `main` — tags `milestone-1-gui` (`aabbf2a`), `milestone-1.1-gui` (`1238d87`), `milestone-2.0-profiles` (`b152a21`), `milestone-2.1-accounts-java` (`316fef1`), `milestone-2.2-vanilla-launch` (`0dce5db`), `milestone-2.3a-fabric` (`ee64cd9`), and `milestone-2.3b-forge` (latest)
 - **Executable Path:** `/home/nelyvant/hikoLauncher/build/hikoLauncher`
 - **Isolated Dev Data Directory:** `~/.local/share/hikoLauncher-dev/` (SQLite DB at `database/hiko.sqlite`, schema v2; shared immutable game files in `shared/{versions,libraries,assets,log_configs,java}/`; per-profile data in `profiles/<uuid>/{game,natives,logs}/`; overridable with `--data-dir <path>` which also isolates `settings.ini`)
 - **Isolated Dev Settings Namespace:** `QSettings("hikoLauncher-dev", "hikoLauncher-gui")`
@@ -16,7 +16,8 @@ Use this document to resume development cleanly in any new conversation without 
   - Milestone 2.1: `/home/nelyvant/hikoLauncher/archives/hikoLauncher-milestone2.1-src.tar.gz`
   - Milestone 2.2: `/home/nelyvant/hikoLauncher/archives/hikoLauncher-milestone2.2-src.tar.gz`
   - Milestone 2.3A (Fabric): `/home/nelyvant/hikoLauncher/archives/hikoLauncher-milestone2.3a-src.tar.gz`
-- **Milestone 2.3A Fabric Verification Screenshots:** `/home/nelyvant/hikoLauncher/archives/screenshots-m2.3a/`
+  - Milestone 2.3B (Forge): `/home/nelyvant/hikoLauncher/archives/hikoLauncher-milestone2.3b-src.tar.gz`
+- **Milestone 2.3A/2.3B Verification Screenshots:** `/home/nelyvant/hikoLauncher/archives/screenshots-m2.3a/`, `/home/nelyvant/hikoLauncher/archives/screenshots-m2.3b/`
 
 ## 2. Exact Current State
 

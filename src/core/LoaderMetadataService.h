@@ -1,6 +1,7 @@
 #pragma once
 
 #include "DataPaths.h"
+#include "ForgeInstallerProcessor.h"
 #include "MinecraftMetadata.h"
 #include "Models.h"
 
@@ -62,8 +63,17 @@ public:
                                           QVector<LoaderVersionInfo>* out,
                                           QString* errorOut = nullptr);
 
+    static bool parseForgeMetadata(const QByteArray& mavenMetadataXml,
+                                   const QByteArray& promotionsSlimJson,
+                                   const QString& mcVersion,
+                                   QVector<LoaderVersionInfo>* out,
+                                   QString* errorOut = nullptr);
+
     static QString fabricLoaderListUrl(const QString& mcVersion);
     static QString fabricProfileJsonUrl(const QString& mcVersion, const QString& loaderVersion);
+    static QString forgePromotionsUrl();
+    static QString forgeMavenMetadataUrl();
+    static QString forgeInstallerJarUrl(const QString& mcVersion, const QString& forgeVersion);
 
     LoaderVersionQueryResult cachedVersions(LoaderType loader, const QString& mcVersion) const;
     void fetchVersionsForMinecraft(LoaderType loader,
@@ -86,6 +96,21 @@ public:
                                    bool offlineMode,
                                    std::function<void(bool ok, const LoaderOverlayMetadata& ov, const QString& err)> callback);
 
+    struct PreparedInstallerBundle {
+        LoaderType loader = LoaderType::Forge;
+        QString installerJarPath;
+        ForgeInstallProfile installProfile;
+        LoaderOverlayMetadata overlay;
+    };
+
+    // Downloads (or loads offline cache for) Forge/NeoForge installer JAR, validates SHA-1,
+    // extracts & caches install_profile.json + version.json.
+    void prepareInstallerBundle(LoaderType loader,
+                                const QString& mcVersion,
+                                const QString& loaderVersion,
+                                bool offlineMode,
+                                std::function<void(bool ok, const PreparedInstallerBundle& bundle, const QString& err)> callback);
+
     void cancelPendingOverlayRequest();
 
 signals:
@@ -95,10 +120,20 @@ signals:
 private:
     static QString cacheKey(LoaderType loader, const QString& mcVersion);
     QString loaderListCacheFile(LoaderType loader, const QString& mcVersion) const;
+    QString forgePromotionsCacheFile() const;
+    QString forgeMavenCacheFile() const;
+    QString installerJarCacheFile(LoaderType loader, const QString& mcVersion, const QString& loaderVersion) const;
+    QString installProfileCacheFile(LoaderType loader, const QString& mcVersion, const QString& loaderVersion) const;
     bool loadLoaderListFromDisk(LoaderType loader,
                                 const QString& mcVersion,
                                 QVector<LoaderVersionInfo>* out,
                                 QString* lastModifiedUtc = nullptr) const;
+    bool loadCachedInstallerBundle(LoaderType loader,
+                                   const QString& mcVersion,
+                                   const QString& loaderVersion,
+                                   PreparedInstallerBundle* out,
+                                   QString* errorOut = nullptr) const;
+    void fetchForgeVersionsForMinecraft(const QString& mcVersion, bool offlineMode, bool forceRefresh);
     void saveRawAtomically(const QString& filePath, const QByteArray& bytes) const;
 
     const DataPaths* m_paths = nullptr;

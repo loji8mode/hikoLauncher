@@ -5,6 +5,7 @@
 #include "core/Database.h"
 #include "core/DirectoryOpener.h"
 #include "core/DownloadManager.h"
+#include "core/ForgeInstallerProcessor.h"
 #include "core/JavaInstallerService.h"
 #include "core/JavaRuntimeService.h"
 #include "core/LaunchConfig.h"
@@ -1260,6 +1261,121 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    std::cout << "hiko_models_test PASSED (all 26 Milestone 2.0 + 2.1 + 2.2 + 2.3A persistence, Java, metadata, Fabric, downloader, launch & safety suites verified)\n";
+    // 27. Forge metadata parsing (maven-metadata.xml + promotions_slim.json) & offline cache (§7, §10, §21)
+    {
+        const QByteArray mavenXml = R"(<?xml version="1.0" encoding="UTF-8"?>
+            <metadata>
+              <versioning>
+                <versions>
+                  <version>1.20.1-47.3.0</version>
+                  <version>1.20.1-47.4.28</version>
+                  <version>1.20.1-47.4.29</version>
+                  <version>1.21.1-52.1.20</version>
+                </versions>
+              </versioning>
+            </metadata>)";
+        const QByteArray promosJson = R"({"promos": {"1.20.1-recommended": "47.4.28", "1.20.1-latest": "47.4.29"}})";
+
+        QVector<hiko::LoaderVersionInfo> parsed;
+        QString err;
+        CHECK(hiko::LoaderMetadataService::parseForgeMetadata(mavenXml, promosJson, "1.20.1", &parsed, &err),
+              "Forge metadata parse must succeed: " + err.toStdString());
+        CHECK(parsed.size() == 3, "Must filter to 3 Forge versions for MC 1.20.1");
+        CHECK(parsed[0].version == "47.4.29" && parsed[0].latest && !parsed[0].recommended, "Newest Forge version must be latest");
+        CHECK(parsed[1].version == "47.4.28" && parsed[1].recommended, "Promoted Forge version must be marked recommended");
+        CHECK(parsed[1].sourceUrl.contains("forge-1.20.1-47.4.28-installer.jar"), "Installer URL must match official Maven layout");
+
+        QVector<hiko::LoaderVersionInfo> none;
+        CHECK(hiko::LoaderMetadataService::parseForgeMetadata(mavenXml, promosJson, "1.21.99", &none, &err) && none.isEmpty(),
+              "Unsupported MC version must return empty Forge list");
+    }
+
+    // 28. ForgeInstallerProcessor: spec>=1 parsing, legacy rejection, manifest Main-Class, token resolution & traversal block (§10, §21)
+    {
+        // Legacy pre-spec-1 must be rejected cleanly with clear diagnostic
+        hiko::ForgeInstallProfile legacyIp;
+        QString legacyErr;
+        CHECK(!hiko::ForgeInstallerProcessor::parseInstallProfileJson(R"({"install":{"profileName":"Forge"},"versionInfo":{}})", &legacyIp, &legacyErr),
+              "Legacy pre-spec 1 Forge install_profile.json must be rejected cleanly");
+        CHECK(legacyErr.contains("Unsupported historical Forge", Qt::CaseInsensitive), "Must explain historical format limitation");
+
+        // Modern spec 1 parsing & client-side processor filtering
+        const QByteArray spec1Json = R"({
+            "spec": 1,
+            "profile": "forge",
+            "version": "1.20.1-forge-47.4.28",
+            "minecraft": "1.20.1",
+            "data": {
+                "BINPATCH": {"client": "/data/client.lzma", "server": "/data/server.lzma"},
+                "PATCHED": {"client": "[net.minecraftforge:forge:1.20.1-47.4.28:client]"},
+                "PATCHED_SHA": {"client": "'6b7afd53defb7b518a53a39f4ac8bffe6545fa0b'"}
+            },
+            "libraries": [
+                {"name": "net.minecraftforge:binarypatcher:1.1.1", "downloads": {"artifact": {"path": "net/minecraftforge/binarypatcher/1.1.1/binarypatcher-1.1.1.jar", "url": "https://maven.minecraftforge.net/net/minecraftforge/binarypatcher/1.1.1/binarypatcher-1.1.1.jar", "sha1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "size": 500}}}
+            ],
+            "processors": [
+                {"sides": ["server"], "jar": "net.minecraftforge:installertools:1.4.1", "args": ["--task", "BUNDLER_EXTRACT"]},
+                {"sides": ["client"], "jar": "net.minecraftforge:jarsplitter:1.1.4", "classpath": ["net.sf.jopt-simple:jopt-simple:5.0.4"], "args": ["--input", "{MINECRAFT_JAR}", "--slim", "[net.minecraft:client:1.20.1:slim]"]},
+                {"jar": "net.minecraftforge:binarypatcher:1.1.1", "args": ["--output", "{PATCHED}", "--apply", "{BINPATCH}"], "outputs": {"{PATCHED}": "{PATCHED_SHA}"}}
+            ]
+        })";
+        hiko::ForgeInstallProfile ip;
+        QString err;
+        CHECK(hiko::ForgeInstallerProcessor::parseInstallProfileJson(spec1Json, &ip, &err),
+              "Modern spec 1 Forge install_profile.json must parse: " + err.toStdString());
+        CHECK(ip.clientProcessors.size() == 2, "Server-only processor must be skipped, leaving 2 client processors in exact order");
+        CHECK(ip.clientProcessors[0].jarMaven == "net.minecraftforge:jarsplitter:1.1.4", "Processor ordering must be preserved");
+        CHECK(ip.clientProcessors[1].jarMaven == "net.minecraftforge:binarypatcher:1.1.1", "Second client processor must be binarypatcher");
+
+        // Manifest Main-Class extraction including RFC continuation line
+        const QByteArray mf = "Manifest-Version: 1.0\r\nMain-Class: net.minecraftforge.binary\r\n patcher.ConsoleTool\r\n";
+        CHECK(hiko::ForgeInstallerProcessor::extractMainClassFromManifest(mf) == "net.minecraftforge.binarypatcher.ConsoleTool",
+              "Manifest Main-Class extraction must handle continuation lines");
+
+        // Token resolution & path traversal blocking
+        QMap<QString, QString> builtins{{"SIDE", "client"}, {"MINECRAFT_JAR", "/tmp/shared/versions/1.20.1/1.20.1.jar"}};
+        QString outVal;
+        CHECK(hiko::ForgeInstallerProcessor::resolveToken("{PATCHED}", ip.clientData, builtins, "/tmp/libs", "/tmp/gen", &outVal, &err),
+              "Resolve {PATCHED} Maven coordinate");
+        CHECK(outVal == "/tmp/libs/net/minecraftforge/forge/1.20.1-47.4.28/forge-1.20.1-47.4.28-client.jar",
+              "Resolved {PATCHED} must map to shared/libraries path");
+        CHECK(hiko::ForgeInstallerProcessor::resolveToken("{BINPATCH}", ip.clientData, builtins, "/tmp/libs", "/tmp/gen", &outVal, &err) &&
+                  outVal == "/tmp/gen/data/client.lzma",
+              "Resolve /data/client.lzma into extracted data dir");
+        CHECK(hiko::ForgeInstallerProcessor::resolveToken("{PATCHED_SHA}", ip.clientData, builtins, "/tmp/libs", "/tmp/gen", &outVal, &err) &&
+                  outVal == "6b7afd53defb7b518a53a39f4ac8bffe6545fa0b",
+              "Quoted literal SHA must strip single quotes");
+        QMap<QString, QString> badData{{"EVIL", "/../../etc/passwd"}};
+        CHECK(!hiko::ForgeInstallerProcessor::resolveToken("{EVIL}", badData, builtins, "/tmp/libs", "/tmp/gen", &outVal, &err),
+              "Must block path traversal in installer data path");
+    }
+
+    // 29. Forge 1.20.1 strict Java 17 compatibility & BootstrapLauncher launch build (§12, §15, §21)
+    {
+        QTemporaryDir j17Dir;
+        hiko::AppState st(j17Dir.path(), false);
+        hiko::GameProfile forgeProf;
+        forgeProf.name = "Forge 1.20.1 Strict Java";
+        forgeProf.mcVersion = "1.20.1";
+        forgeProf.loader = hiko::LoaderType::Forge;
+        forgeProf.loaderVersion = "47.4.28";
+
+        const auto req = st.javaRequirementForProfile(forgeProf);
+        CHECK(req.recommendedMajor == 17 && req.minMajor == 17 && req.maxMajor == 17,
+              "Forge 1.20.1 must strictly require Java 17 (not silently accept Java 21+)");
+
+        // Verify Java 21 is rejected while Java 17 is selected!
+        hiko::JavaRuntime j21; j21.id = "j21"; j21.path = "/usr/lib/jvm/java-21/bin/java"; j21.majorVersion = 21; j21.version = "21.0.13"; j21.validationStatus = hiko::JavaValidationStatus::Valid; j21.verified = true;
+        hiko::JavaRuntime j17; j17.id = "j17"; j17.path = "/tmp/temurin-17/bin/java"; j17.majorVersion = 17; j17.version = "17.0.14"; j17.validationStatus = hiko::JavaValidationStatus::Valid; j17.verified = true;
+        const auto noJ17 = hiko::JavaRuntimeService::selectJavaForProfile(
+            forgeProf, st.settings(), {j21}, req);
+        CHECK(!noJ17.found || !noJ17.compatible, "Forge 1.20.1 must NOT silently pick Java 21");
+        const auto withJ17 = hiko::JavaRuntimeService::selectJavaForProfile(
+            forgeProf, st.settings(), {j21, j17}, req);
+        CHECK(withJ17.found && withJ17.compatible && withJ17.majorVersion == 17,
+              "Forge 1.20.1 must automatically pick Java 17 when present alongside Java 21");
+    }
+
+    std::cout << "hiko_models_test PASSED (all 29 Milestone 2.0 + 2.1 + 2.2 + 2.3A/B persistence, Java, metadata, Fabric, Forge, processor, launch & safety suites verified)\n";
     return 0;
 }

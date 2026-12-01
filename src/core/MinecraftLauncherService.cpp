@@ -39,8 +39,43 @@ MinecraftLauncherService::MinecraftLauncherService(const DataPaths* paths,
       m_javaService(javaService),
       m_settings(settings),
       m_sysInfo(sysInfo),
-      m_downloader(this) {
+      m_downloader(this),
+      m_forgeProcessor(this) {
     connect(&m_downloader, &DownloadManager::logMessage, this, &MinecraftLauncherService::logMessage);
+    connect(&m_forgeProcessor, &ForgeInstallerProcessor::logMessage, this, &MinecraftLauncherService::logMessage);
+    connect(&m_forgeProcessor, &ForgeInstallerProcessor::stepProgress, this, [this](int idx, int total, const QString& label) {
+        if (m_phase != LaunchWorkflowPhase::ProcessingLoader) return;
+        const int pct = total > 0 ? qBound(1, (idx * 100) / total, 99) : 50;
+        setPhase(LaunchWorkflowPhase::ProcessingLoader, label, pct);
+    });
+    connect(&m_forgeProcessor, &ForgeInstallerProcessor::finished, this, [this](bool ok, const QString& err) {
+        if (m_phase != LaunchWorkflowPhase::ProcessingLoader) return;
+        if (m_cancelled) {
+            if (m_profiles && !m_activeProfileId.isEmpty()) {
+                m_profiles->setProfileInstallState(m_activeProfileId, ProfileInstallState::Corrupted, true);
+            }
+            setPhase(LaunchWorkflowPhase::Idle, "Installation cancelled", 0);
+            return;
+        }
+        if (!ok) {
+            failWorkflow("Mod Loader Installer Failed", err, ProfileInstallState::Corrupted);
+            if (!m_launchAfterInstall) {
+                emit repairFinished(m_activeProfileId, false, err);
+            }
+            return;
+        }
+        const double secs = m_installTimer.elapsed() / 1000.0;
+        const QString summary = QString("%1 %2 for Minecraft %3 installed & verified (%4 downloaded [%5], %6 reused, %7 processors completed in %8s).")
+                                    .arg(loaderName(m_activeProfileCopy.loader),
+                                         m_activeProfileCopy.loaderVersion,
+                                         m_activeProfileCopy.mcVersion)
+                                    .arg(m_lastDownloadResult.downloadedCount)
+                                    .arg(formatSizeShort(m_lastDownloadResult.totalDownloadedBytes))
+                                    .arg(m_lastDownloadResult.skippedValidCount)
+                                    .arg(m_activeInstallerBundle.installProfile.clientProcessors.size())
+                                    .arg(secs, 0, 'f', 1);
+        stepFinalizeInstallAndMaybeLaunch(summary);
+    });
 
     connect(&m_downloader, &DownloadManager::progressUpdated, this, [this](const DownloadBatchProgress& bp) {
         if (m_phase != LaunchWorkflowPhase::Downloading && m_phase != LaunchWorkflowPhase::Verifying) return;
@@ -109,27 +144,8 @@ MinecraftLauncherService::MinecraftLauncherService(const DataPaths* paths,
             return;
         }
 
-        // All required files are present and validated! Mark profile Installed honestly!
-        if (m_profiles) {
-            m_profiles->setProfileInstallState(m_activeProfileId, ProfileInstallState::Installed, true);
-        }
-
-        const double secs = m_installTimer.elapsed() / 1000.0;
-        const QString summary = QString("Minecraft %1 verified (%2 downloaded [%3], %4 reused from shared cache in %5s).")
-                                    .arg(m_activeProfileCopy.mcVersion)
-                                    .arg(res.downloadedCount)
-                                    .arg(formatSizeShort(res.totalDownloadedBytes))
-                                    .arg(res.skippedValidCount)
-                                    .arg(secs, 0, 'f', 1);
-        emit logMessage(LogSeverity::Info, "Launcher", summary);
-
-        if (!m_launchAfterInstall) {
-            setPhase(LaunchWorkflowPhase::Idle, "Files verified", 100, summary);
-            emit repairFinished(m_activeProfileId, true, summary);
-            return;
-        }
-
-        stepPrepareAndLaunch();
+        m_lastDownloadResult = res;
+        stepRunInstallerProcessorsIfNeeded(res);
     });
 
     m_readinessFallbackTimer.setSingleShot(true);
@@ -151,6 +167,9 @@ MinecraftLauncherService::~MinecraftLauncherService() {
     }
     if (m_downloader.isRunning()) {
         m_downloader.cancel();
+    }
+    if (m_forgeProcessor.isRunning()) {
+        m_forgeProcessor.cancel();
     }
     if (m_gameProcess && m_gameProcess->state() != QProcess::NotRunning) {
         const qint64 pid = m_gameProcess->processId();
@@ -272,11 +291,10 @@ bool MinecraftLauncherService::beginWorkflow(const QString& profileId, bool laun
         return false;
     }
 
-    // Sub-milestone 2.3A supports Vanilla + Fabric; Forge (2.3B) & NeoForge (2.3C) follow next
-    if (prof->loader == LoaderType::Forge || prof->loader == LoaderType::NeoForge) {
-        const QString err = QString("%1 mod loader support is being implemented in the next sub-milestone (2.3B/2.3C).\n\n"
-                                    "Currently supported: Vanilla and Fabric.")
-                                .arg(loaderName(prof->loader));
+    // Sub-milestone 2.3B supports Vanilla, Fabric & Forge; NeoForge follows in 2.3C
+    if (prof->loader == LoaderType::NeoForge) {
+        const QString err = QString("NeoForge mod loader support is being implemented in Milestone 2.3C.\n\n"
+                                    "Currently supported: Vanilla, Fabric, and Forge.");
         if (immediateError) *immediateError = err;
         return false;
     }
@@ -298,6 +316,8 @@ bool MinecraftLauncherService::beginWorkflow(const QString& profileId, bool laun
 
     m_activeProfileId = profileId;
     m_activeProfileCopy = *prof;
+    m_hasActiveInstallerBundle = false;
+    m_activeInstallerBundle = {};
     m_launchAfterInstall = launchAfterInstall;
     m_cancelled = false;
     m_stopRequested = false;
@@ -490,6 +510,39 @@ void MinecraftLauncherService::stepLoadOrFetchLoaderMetadata() {
         return;
     }
 
+    if (m_activeProfileCopy.loader == LoaderType::Forge) {
+        setPhase(LaunchWorkflowPhase::PreparingInstaller,
+                 QString("Preparing %1 %2 installer for Minecraft %3...").arg(loaderName(m_activeProfileCopy.loader), loaderVer, mcVer), 12);
+        m_loaderMeta->prepareInstallerBundle(
+            m_activeProfileCopy.loader, mcVer, loaderVer, m_offlineMode,
+            [this, mcVer, loaderVer](bool ok, const LoaderMetadataService::PreparedInstallerBundle& bundle, const QString& err) {
+                if (m_cancelled) {
+                    setPhase(LaunchWorkflowPhase::Idle, "Cancelled", 0);
+                    return;
+                }
+                if (!ok) {
+                    failWorkflow("Forge Installer Metadata Error", err, ProfileInstallState::Failed);
+                    return;
+                }
+                VersionPackageMetadata merged;
+                QString mergeErr;
+                if (!MinecraftMetadata::mergeLoaderOverlay(m_activeBaseVersionMeta, bundle.overlay, &merged, &mergeErr)) {
+                    failWorkflow("Loader Merge Failed", mergeErr, ProfileInstallState::Failed);
+                    return;
+                }
+                m_activeInstallerBundle = bundle;
+                m_hasActiveInstallerBundle = true;
+                m_activeVersionMeta = merged;
+                emit logMessage(LogSeverity::Info, "ModLoader",
+                                QString("Merged %1 %2 onto Minecraft %3 (mainClass=%4, runtime libs=%5, installer procs=%6).")
+                                    .arg(loaderName(m_activeProfileCopy.loader), loaderVer, mcVer, merged.mainClass)
+                                    .arg(merged.libraries.size())
+                                    .arg(bundle.installProfile.clientProcessors.size()));
+                stepLoadOrFetchAssetIndex();
+            });
+        return;
+    }
+
     failWorkflow("Unsupported Loader",
                  QString("Mod loader %1 is not yet enabled.").arg(loaderName(m_activeProfileCopy.loader)),
                  ProfileInstallState::Failed);
@@ -605,7 +658,38 @@ void MinecraftLauncherService::stepLoadOrFetchAssetIndex() {
 }
 
 void MinecraftLauncherService::stepVerifyAndDownloadFiles() {
-    const auto requests = collectRequiredDownloads(m_activeVersionMeta, m_activeAssetIndex, *m_paths);
+    auto requests = collectRequiredDownloads(m_activeVersionMeta, m_activeAssetIndex, *m_paths);
+
+    // For Forge/NeoForge installers, download installer tool libraries ONLY when generated client outputs
+    // are missing/invalid (avoiding unnecessary downloads on warm/offline launches!)
+    if (m_hasActiveInstallerBundle) {
+        const QString baseId = m_activeVersionMeta.baseVersionId.isEmpty() ? m_activeVersionMeta.id : m_activeVersionMeta.baseVersionId;
+        const QString genDir = m_paths->sharedLoaderGeneratedDir(m_activeProfileCopy.loader,
+                                                                 m_activeProfileCopy.mcVersion,
+                                                                 m_activeProfileCopy.loaderVersion);
+        const bool outputsAlreadyValid = ForgeInstallerProcessor::areClientOutputsValid(
+            m_activeInstallerBundle.installProfile,
+            m_activeInstallerBundle.installerJarPath,
+            m_paths->sharedVersionJarPath(baseId),
+            m_paths->sharedDir(),
+            m_paths->sharedLibrariesDir(),
+            genDir);
+
+        if (!outputsAlreadyValid) {
+            for (const auto& lib : m_activeInstallerBundle.installProfile.libraries) {
+                if (lib.artifact.hasRemoteDownload()) {
+                    DownloadRequest r;
+                    r.url = lib.artifact.url;
+                    r.destPath = m_paths->sharedLibrariesDir() + "/" + lib.artifact.path;
+                    r.expectedSha1 = lib.artifact.sha1;
+                    r.expectedSize = lib.artifact.size > 0 ? lib.artifact.size : -1;
+                    r.label = "[Installer] " + lib.name;
+                    requests.push_back(r);
+                }
+            }
+        }
+    }
+
     if (requests.isEmpty()) {
         failWorkflow("Nothing to Install", "No downloadable files were resolved from version metadata.", ProfileInstallState::Failed);
         return;
@@ -620,6 +704,105 @@ void MinecraftLauncherService::stepVerifyAndDownloadFiles() {
     setPhase(LaunchWorkflowPhase::Downloading,
              QString("Checking %1 required Minecraft files...").arg(requests.size()), 0);
     m_downloader.startBatch(requests, m_offlineMode);
+}
+
+void MinecraftLauncherService::stepRunInstallerProcessorsIfNeeded(const DownloadBatchResult& dlRes) {
+    if (!m_hasActiveInstallerBundle || m_activeInstallerBundle.installProfile.clientProcessors.isEmpty()) {
+        const double secs = m_installTimer.elapsed() / 1000.0;
+        const QString summary = QString("Minecraft %1 verified (%2 downloaded [%3], %4 reused from shared cache in %5s).")
+                                    .arg(m_activeProfileCopy.mcVersion)
+                                    .arg(dlRes.downloadedCount)
+                                    .arg(formatSizeShort(dlRes.totalDownloadedBytes))
+                                    .arg(dlRes.skippedValidCount)
+                                    .arg(secs, 0, 'f', 1);
+        stepFinalizeInstallAndMaybeLaunch(summary);
+        return;
+    }
+
+    const QString baseId = m_activeVersionMeta.baseVersionId.isEmpty() ? m_activeVersionMeta.id : m_activeVersionMeta.baseVersionId;
+    const QString mcJar = m_paths->sharedVersionJarPath(baseId);
+    const QString genDir = m_paths->sharedLoaderGeneratedDir(m_activeProfileCopy.loader,
+                                                             m_activeProfileCopy.mcVersion,
+                                                             m_activeProfileCopy.loaderVersion);
+
+    // Check if all generated client artifacts (PATCHED, MC_EXTRA, MC_SRG, MC_SLIM) already exist & pass SHA-1/ZIP checks!
+    if (ForgeInstallerProcessor::areClientOutputsValid(
+            m_activeInstallerBundle.installProfile,
+            m_activeInstallerBundle.installerJarPath,
+            mcJar,
+            m_paths->sharedDir(),
+            m_paths->sharedLibrariesDir(),
+            genDir)) {
+        emit logMessage(LogSeverity::Info, "ModLoader",
+                        QString("Reusing verified cached %1 %2 generated artifacts (0 processors re-run).")
+                            .arg(loaderName(m_activeProfileCopy.loader), m_activeProfileCopy.loaderVersion));
+        const double secs = m_installTimer.elapsed() / 1000.0;
+        const QString summary = QString("%1 %2 for Minecraft %3 verified (%4 downloaded [%5], %6 reused from shared cache, generated artifacts valid in %7s).")
+                                    .arg(loaderName(m_activeProfileCopy.loader),
+                                         m_activeProfileCopy.loaderVersion,
+                                         m_activeProfileCopy.mcVersion)
+                                    .arg(dlRes.downloadedCount)
+                                    .arg(formatSizeShort(dlRes.totalDownloadedBytes))
+                                    .arg(dlRes.skippedValidCount)
+                                    .arg(secs, 0, 'f', 1);
+        stepFinalizeInstallAndMaybeLaunch(summary);
+        return;
+    }
+
+    if (m_offlineMode) {
+        const QString err = QString("Offline Mode is enabled and generated %1 %2 artifacts are missing or corrupted. "
+                                    "Disable Offline Mode to run installer processors (including Mojang mappings).")
+                                .arg(loaderName(m_activeProfileCopy.loader), m_activeProfileCopy.loaderVersion);
+        failWorkflow("Missing Generated Loader Artifacts (Offline)", err, ProfileInstallState::Corrupted);
+        if (!m_launchAfterInstall) emit repairFinished(m_activeProfileId, false, err);
+        return;
+    }
+
+    // Resolve compatible Java to run the installer processors (also needed during Verify / Repair!)
+    const auto eff = LaunchConfig::resolveEffectiveConfig(
+        m_activeProfileCopy, *m_settings, *m_sysInfo,
+        m_accounts ? m_accounts->accounts() : QVector<Account>{},
+        m_accounts ? m_accounts->activeAccount() : nullptr,
+        m_javaService->runtimes(), m_activeVersionMeta.javaRequirement);
+    QString procJava = eff.javaSelection.executablePath;
+    if (procJava.isEmpty()) {
+        // During verify-only mode, allow any valid Java >= 17 if profile's exact Java isn't installed yet
+        for (const auto& j : m_javaService->runtimes()) {
+            if (j.validationStatus == JavaValidationStatus::Valid && j.majorVersion >= 17) { procJava = j.path; break; }
+        }
+    }
+    if (procJava.isEmpty()) {
+        const QString err = "No valid Java runtime available to execute mod loader installer processors.";
+        failWorkflow("Missing Java for Installer", err, ProfileInstallState::Corrupted);
+        if (!m_launchAfterInstall) emit repairFinished(m_activeProfileId, false, err);
+        return;
+    }
+
+    setPhase(LaunchWorkflowPhase::ProcessingLoader,
+             QString("Processing %1 %2 installer...").arg(loaderName(m_activeProfileCopy.loader), m_activeProfileCopy.loaderVersion), 5);
+    m_forgeProcessor.runClientProcessors(
+        m_activeInstallerBundle.installProfile,
+        procJava,
+        m_activeInstallerBundle.installerJarPath,
+        mcJar,
+        m_paths->sharedDir(),
+        m_paths->sharedLibrariesDir(),
+        genDir);
+}
+
+void MinecraftLauncherService::stepFinalizeInstallAndMaybeLaunch(const QString& summary) {
+    if (m_profiles) {
+        m_profiles->setProfileInstallState(m_activeProfileId, ProfileInstallState::Installed, true);
+    }
+    emit logMessage(LogSeverity::Info, "Launcher", summary);
+
+    if (!m_launchAfterInstall) {
+        setPhase(LaunchWorkflowPhase::Idle, "Files verified", 100, summary);
+        emit repairFinished(m_activeProfileId, true, summary);
+        return;
+    }
+
+    stepPrepareAndLaunch();
 }
 
 void MinecraftLauncherService::stepPrepareAndLaunch() {
@@ -938,6 +1121,9 @@ void MinecraftLauncherService::cancelActiveOperation() {
     }
     if (m_downloader.isRunning()) {
         m_downloader.cancel();
+    }
+    if (m_forgeProcessor.isRunning()) {
+        m_forgeProcessor.cancel();
     }
     if (m_phase != LaunchWorkflowPhase::Running && m_phase != LaunchWorkflowPhase::Launching) {
         setPhase(LaunchWorkflowPhase::Idle, "Ready", 0);

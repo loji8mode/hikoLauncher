@@ -554,13 +554,31 @@ bool MinecraftVersionService::ingestVersionPackageJson(const QString& mcVersionI
     return true;
 }
 
+static MinecraftJavaRequirement applyLoaderJavaConstraints(MinecraftJavaRequirement req, LoaderType loader) {
+    // Forge & NeoForge ModLauncher/BootstrapLauncher are strict about JVM major versions:
+    // - Forge on MC 1.18–1.20.4 (e.g. 1.20.1) strictly requires Java 17 (Java 21+ breaks ModLauncher/Mixin).
+    // - Forge/NeoForge on MC 1.20.5–1.21.x (e.g. 1.21.1) strictly requires Java 21 (avoid Java 25/27).
+    if (loader == LoaderType::Forge && req.recommendedMajor == 17) {
+        req.minMajor = 17;
+        req.maxMajor = 17;
+        req.recommendedMajor = 17;
+        req.summary = QString("Requires Java 17 for Forge on Minecraft %1 (Java 21+ is incompatible with Forge ModLauncher)").arg(req.mcVersionId);
+    } else if ((loader == LoaderType::Forge || loader == LoaderType::NeoForge) && req.recommendedMajor == 21) {
+        req.minMajor = 21;
+        req.maxMajor = 21;
+        req.recommendedMajor = 21;
+        req.summary = QString("Requires Java 21 for %1 on Minecraft %2").arg(loaderName(loader), req.mcVersionId);
+    }
+    return req;
+}
+
 MinecraftJavaRequirement MinecraftVersionService::javaRequirementForVersion(const QString& mcVersionId,
                                                                             LoaderType loader) const {
     const auto it = m_javaReqCache.constFind(mcVersionId);
-    if (it != m_javaReqCache.constEnd()) {
-        return it.value();
-    }
-    return fallbackJavaRequirement(mcVersionId, loader);
+    MinecraftJavaRequirement base = (it != m_javaReqCache.constEnd())
+                                        ? it.value()
+                                        : fallbackJavaRequirement(mcVersionId, loader);
+    return applyLoaderJavaConstraints(base, loader);
 }
 
 void MinecraftVersionService::ensureVersionJavaMetadata(const QString& mcVersionId, bool offlineMode) {

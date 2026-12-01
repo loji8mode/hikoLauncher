@@ -539,7 +539,21 @@ bool MinecraftMetadata::mergeLoaderOverlay(const VersionPackageMetadata& baseMc,
         merged.legacyMinecraftArguments = overlay.legacyMinecraftArguments;
     }
 
-    // 3. Respect loader minimum Java requirement when stricter than base
+    // 3. Respect loader Java constraints (Forge/NeoForge ModLauncher exact-major + loader minimum)
+    if (overlay.loader == LoaderType::Forge && merged.javaRequirement.recommendedMajor == 17) {
+        merged.javaRequirement.minMajor = 17;
+        merged.javaRequirement.maxMajor = 17;
+        merged.javaRequirement.recommendedMajor = 17;
+        merged.javaRequirement.summary = QString("Requires Java 17 for Forge on Minecraft %1 (Java 21+ is incompatible with Forge ModLauncher)")
+                                             .arg(merged.baseVersionId);
+    } else if ((overlay.loader == LoaderType::Forge || overlay.loader == LoaderType::NeoForge) &&
+               merged.javaRequirement.recommendedMajor == 21) {
+        merged.javaRequirement.minMajor = 21;
+        merged.javaRequirement.maxMajor = 21;
+        merged.javaRequirement.recommendedMajor = 21;
+        merged.javaRequirement.summary = QString("Requires Java 21 for %1 on Minecraft %2")
+                                             .arg(loaderName(overlay.loader), merged.baseVersionId);
+    }
     if (overlay.minJavaMajor > 0 && overlay.minJavaMajor > merged.javaRequirement.minMajor) {
         merged.javaRequirement.minMajor = overlay.minJavaMajor;
         if (merged.javaRequirement.recommendedMajor < overlay.minJavaMajor) {
