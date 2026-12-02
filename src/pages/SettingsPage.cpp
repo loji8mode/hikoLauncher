@@ -972,6 +972,26 @@ QWidget* SettingsPage::buildContentSourcesPage() {
                 "Stored in owner-only 0600 local secrets file (never logged, cached in SQLite, or archived).",
                 cfRow);
 
+    auto* chanCombo = new QComboBox(sec);
+    const ReleaseChannelMask chRel = ReleaseChannelFlag::Release;
+    const ReleaseChannelMask chRelBeta = ReleaseChannelFlag::Release | ReleaseChannelFlag::Beta;
+    const ReleaseChannelMask chAll = ReleaseChannelFlag::Release | ReleaseChannelFlag::Beta | ReleaseChannelFlag::Alpha;
+    chanCombo->addItem("Release Only (Recommended)", static_cast<int>(chRel.toInt()));
+    chanCombo->addItem("Release + Beta", static_cast<int>(chRelBeta.toInt()));
+    chanCombo->addItem("Release + Beta + Alpha", static_cast<int>(chAll.toInt()));
+    const int curChanIdx = chanCombo->findData(static_cast<int>(m_state->contentUpdateService().defaultAllowedChannels().toInt()));
+    if (curChanIdx >= 0) chanCombo->setCurrentIndex(curChanIdx);
+    connect(chanCombo, &QComboBox::currentIndexChanged, this, [this, chanCombo](int idx) {
+        if (idx < 0) return;
+        const auto mask = ReleaseChannelMask::fromInt(chanCombo->itemData(idx).toInt());
+        m_state->contentUpdateService().setDefaultAllowedChannels(mask);
+        emit m_state->toastRequested("Release Channel Preference Saved",
+                                     QString("Default content update channel set to %1.").arg(chanCombo->currentText()));
+    });
+    sec->addRow("Default Update Release Channels",
+                "Controls which release channels are eligible for automatic dependency resolution and content updates (can be overridden per item).",
+                chanCombo);
+
     lay->addWidget(sec);
     lay->addStretch();
 
@@ -1380,7 +1400,7 @@ QWidget* SettingsPage::buildAboutPage() {
     info->setSpacing(6);
     auto* name = new QLabel("hikoLauncher", hero);
     name->setObjectName("HeroTitle");
-    auto* ver = new QLabel("Version 0.3.0 — Milestone 3.0 (Real Unified Content Browser)", hero);
+    auto* ver = new QLabel("Version 0.3.1 — Milestone 3.1 (Automatic Dependency Resolution & Safe Content Updates)", hero);
     ver->setObjectName("SecondaryText");
     auto* desc = new QLabel(
         "Lightweight, native, Linux-first Minecraft launcher built with C++20 and Qt 6 Widgets.\n"

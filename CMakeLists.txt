@@ -65,6 +65,8 @@ set(HIKO_CORE_SOURCES
     src/core/DependencyResolver.cpp
     src/core/ContentTransactionService.h
     src/core/ContentTransactionService.cpp
+    src/core/ContentUpdateService.h
+    src/core/ContentUpdateService.cpp
     src/core/MinecraftLaunchBuilder.h
     src/core/MinecraftLaunchBuilder.cpp
     src/core/MinecraftLauncherService.h
@@ -111,6 +113,8 @@ set(HIKO_GUI_SOURCES
     src/dialogs/JavaInstallDialog.cpp
     src/dialogs/DependencyDialog.h
     src/dialogs/DependencyDialog.cpp
+    src/dialogs/ContentUpdateDialog.h
+    src/dialogs/ContentUpdateDialog.cpp
     src/dialogs/ContentDetailDialog.h
     src/dialogs/ContentDetailDialog.cpp
     src/dialogs/CopyContentDialog.h

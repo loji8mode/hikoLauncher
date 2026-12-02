@@ -112,7 +112,7 @@ void RemoteMediaCache::startDownload(const QString& url) {
     QNetworkRequest req((QUrl(url)));
     req.setTransferTimeout(15000);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.3.0 (Linux; Qt6)");
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.3.1 (Linux; Qt6)");
 
     QNetworkReply* reply = m_nam.get(req);
     m_activeReplies.insert(reply);

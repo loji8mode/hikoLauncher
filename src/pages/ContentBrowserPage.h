@@ -115,8 +115,10 @@ private:
     QPushButton* m_instAddBtn = nullptr;
     QPushButton* m_instRefreshBtn = nullptr;
     QPushButton* m_instOpenDirBtn = nullptr;
+    QPushButton* m_checkUpdatesBtn = nullptr;
     QPushButton* m_updateAllBtn = nullptr;
     QListWidget* m_installedList = nullptr;
+    ProfileUpdateReport m_lastUpdateReport;
 };
 
 } // namespace hiko

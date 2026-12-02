@@ -217,6 +217,8 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
     // Constructed after m_database.open() so persisted provider_configs & SQLite v4 cache load immediately.
     m_browserManager = std::make_unique<ContentBrowserManager>(&m_database, &m_paths, &m_profileRepo, &m_contentService, this);
     m_browserManager->setOfflineMode(m_offlineMode);
+    m_updateService = std::make_unique<ContentUpdateService>(&m_database, &m_profileRepo, &m_contentService, m_browserManager.get(), this);
+    connect(m_updateService.get(), &ContentUpdateService::logMessage, this, &AppState::addLog);
     connect(m_browserManager.get(), &ContentBrowserManager::logMessage, this, &AppState::addLog);
     connect(&m_browserManager->registry(), &ContentProviderRegistry::providersChanged, this, &AppState::providersChanged);
     connect(&m_browserManager->installService(), &ContentInstallService::installProgress, this,

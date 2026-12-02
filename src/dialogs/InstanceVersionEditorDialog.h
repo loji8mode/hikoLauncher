@@ -90,7 +90,10 @@ private:
     QLineEdit* m_modSearch = nullptr;
     QComboBox* m_modFilter = nullptr;
     QComboBox* m_modSort = nullptr;
+    QPushButton* m_checkModUpdatesBtn = nullptr;
+    QPushButton* m_updateAllModsBtn = nullptr;
     QTableWidget* m_modsTable = nullptr;
+    ProfileUpdateReport m_lastUpdateReport;
 
     // Worlds
     QTableWidget* m_worldsTable = nullptr;

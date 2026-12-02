@@ -1,5 +1,7 @@
 #include "InstanceVersionEditorDialog.h"
+#include "../core/DependencyResolver.h"
 #include "../core/DirectoryOpener.h"
+#include "ContentUpdateDialog.h"
 #include "CopyContentDialog.h"
 #include "CreateServerWizard.h"
 #include "JavaInstallDialog.h"
@@ -620,8 +622,11 @@ QWidget* InstanceVersionEditorDialog::buildModsPage() {
     auto* disableBtn = new QPushButton("Disable", page);
     auto* copyBtn = new QPushButton("Copy to Profile...", page);
     auto* detailsBtn = new QPushButton("Details", page);
-    auto* checkUpdBtn = new QPushButton("Check Updates", page);
-    checkUpdBtn->setToolTip("Online update checks require live provider integration (planned)");
+    m_checkModUpdatesBtn = new QPushButton("Check Updates", page);
+    m_checkModUpdatesBtn->setToolTip("Check Modrinth & configured providers for compatible updates");
+    m_updateAllModsBtn = new QPushButton("Update All", page);
+    m_updateAllModsBtn->setEnabled(false);
+    m_updateAllModsBtn->setToolTip("Preview and apply all compatible unpinned updates together");
     auto* removeBtn = new QPushButton("Remove", page);
     removeBtn->setObjectName("DangerBtn");
     auto* openModsDir = new QPushButton("Open Mods Folder", page);
@@ -632,7 +637,8 @@ QWidget* InstanceVersionEditorDialog::buildModsPage() {
     bar->addWidget(disableBtn);
     bar->addWidget(copyBtn);
     bar->addWidget(detailsBtn);
-    bar->addWidget(checkUpdBtn);
+    bar->addWidget(m_checkModUpdatesBtn);
+    bar->addWidget(m_updateAllModsBtn);
     bar->addWidget(removeBtn);
     bar->addStretch();
     bar->addWidget(openModsDir);
@@ -646,6 +652,7 @@ QWidget* InstanceVersionEditorDialog::buildModsPage() {
     m_modsTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_modsTable->setAlternatingRowColors(true);
     m_modsTable->setIconSize(QSize(24, 24));
+    m_modsTable->setContextMenuPolicy(Qt::CustomContextMenu);
     m_modsTable->setAcceptDrops(true);
     m_modsTable->viewport()->setAcceptDrops(true);
     m_modsTable->installEventFilter(this);
@@ -654,11 +661,22 @@ QWidget* InstanceVersionEditorDialog::buildModsPage() {
 
     auto* legend = new QLabel(
         "Reversible enable/disable renames between .jar and .jar.disabled. "
-        "'Unknown Compatibility' is shown distinctly for local JARs without metadata and is never treated as confirmed incompatibility.",
+        "Right-click a mod to Pin/Unpin its version, configure Release/Beta/Alpha channels, or apply an individual compatible update.",
         page);
     legend->setObjectName("MutedText");
     legend->setWordWrap(true);
     lay->addWidget(legend);
+
+    auto syncUpdateButtons = [this]() {
+        m_lastUpdateReport = m_state->contentUpdateService().lastReportForProfile(m_targetId);
+        const int updCount = m_lastUpdateReport.updatableCount();
+        m_updateAllModsBtn->setText(updCount > 0 ? QString("Update All (%1)").arg(updCount) : QString("Update All"));
+        m_updateAllModsBtn->setEnabled(updCount > 0);
+        m_updateAllModsBtn->setObjectName(updCount > 0 ? "PrimaryBtn" : "");
+        m_updateAllModsBtn->style()->unpolish(m_updateAllModsBtn);
+        m_updateAllModsBtn->style()->polish(m_updateAllModsBtn);
+    };
+    syncUpdateButtons();
 
     connect(m_modSearch, &QLineEdit::textChanged, this, &InstanceVersionEditorDialog::rebuildModsTable);
     connect(m_modFilter, &QComboBox::currentIndexChanged, this, &InstanceVersionEditorDialog::rebuildModsTable);
@@ -681,6 +699,21 @@ QWidget* InstanceVersionEditorDialog::buildModsPage() {
     connect(disableBtn, &QPushButton::clicked, this, [this]() {
         const QStringList rels = selectedRelativePaths(m_modsTable, 1);
         if (rels.isEmpty()) return;
+        const auto snap = m_state->installedContentService().snapshot(m_targetId);
+        QStringList depWarnings;
+        for (const QString& rel : rels) {
+            for (const auto& w : DependencyResolver::findDependentInstalledMods(snap, rel)) {
+                depWarnings << QString("• %1 requires %2 (%3)").arg(w.dependentDisplayName, rel, w.declaredRequirement);
+            }
+        }
+        if (!depWarnings.isEmpty()) {
+            const auto ans = QMessageBox::warning(
+                this, "Dependent Mods Warning",
+                QString("Other installed mods depend on the selected mod(s):\n\n%1\n\nDisable anyway?")
+                    .arg(depWarnings.join("\n")),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+            if (ans != QMessageBox::Yes) return;
+        }
         QStringList errs;
         m_state->installedContentService().setModsEnabledBulk(m_targetId, rels, false, &errs);
         if (!errs.isEmpty()) QMessageBox::warning(this, "Disable Mods", errs.join("\n"));
@@ -691,10 +724,93 @@ QWidget* InstanceVersionEditorDialog::buildModsPage() {
         CopyContentDialog dlg(m_state, m_targetId, LocalContentType::Mod, rels, QString(), this);
         dlg.exec();
     });
-    connect(checkUpdBtn, &QPushButton::clicked, this, [this]() {
-        QMessageBox::information(
-            this, "Online Updates Pending Provider Integration",
-            "Online mod update checks require live Modrinth / CurseForge provider integration in a future milestone.");
+    connect(m_checkModUpdatesBtn, &QPushButton::clicked, this, [this]() {
+        m_checkModUpdatesBtn->setEnabled(false);
+        m_checkModUpdatesBtn->setText("Checking...");
+        m_state->contentUpdateService().checkUpdatesForProfile(m_targetId, true);
+    });
+    connect(m_updateAllModsBtn, &QPushButton::clicked, this, [this]() {
+        ContentUpdateDialog dlg(m_state, m_targetId, m_lastUpdateReport, QString(), this);
+        if (dlg.exec() == QDialog::Accepted) {
+            m_state->contentUpdateService().checkUpdatesForProfile(m_targetId, true);
+        }
+    });
+    connect(&m_state->contentUpdateService(), &ContentUpdateService::updateCheckFinished, this,
+            [this, syncUpdateButtons](const ProfileUpdateReport& report) {
+                if (report.profileId != m_targetId) return;
+                if (m_checkModUpdatesBtn) {
+                    m_checkModUpdatesBtn->setEnabled(true);
+                    m_checkModUpdatesBtn->setText("Check Updates");
+                }
+                syncUpdateButtons();
+                rebuildModsTable();
+            });
+    connect(&m_state->contentUpdateService(), &ContentUpdateService::pinsChanged, this,
+            [this, syncUpdateButtons](const QString& pid) {
+                if (pid != m_targetId) return;
+                syncUpdateButtons();
+                rebuildModsTable();
+            });
+    connect(m_modsTable, &QTableWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+        const int r = m_modsTable->rowAt(pos.y());
+        if (r < 0 || !m_modsTable->item(r, 1)) return;
+        const QString rel = m_modsTable->item(r, 1)->data(Qt::UserRole).toString();
+        const auto snap = m_state->installedContentService().snapshot(m_targetId);
+        const InstalledContentItem* modPtr = nullptr;
+        for (const auto& m : snap.mods) {
+            if (m.relativePath == rel) { modPtr = &m; break; }
+        }
+        if (!modPtr) return;
+        const InstalledContentItem mod = *modPtr;
+
+        QMenu menu(this);
+        const ContentUpdateEntry* updEntry = nullptr;
+        if (m_lastUpdateReport.profileId == m_targetId) {
+            for (const auto& ue : m_lastUpdateReport.entries) {
+                if (ue.installedItem.relativePath == rel) { updEntry = &ue; break; }
+            }
+        }
+        if (updEntry && updEntry->status == ContentUpdateStatus::UpdateAvailable) {
+            const QString verTxt = updEntry->latestEligibleVersion.versionNumber.isEmpty()
+                ? updEntry->latestEligibleVersion.name : updEntry->latestEligibleVersion.versionNumber;
+            menu.addAction(QString("Update to %1...").arg(verTxt), [this, rel]() {
+                ContentUpdateDialog dlg(m_state, m_targetId, m_lastUpdateReport, rel, this);
+                if (dlg.exec() == QDialog::Accepted) {
+                    m_state->contentUpdateService().checkUpdatesForProfile(m_targetId, true);
+                }
+            });
+            menu.addSeparator();
+        }
+
+        const ContentPinRecord pinRec = m_state->contentUpdateService().pinForItem(m_targetId, LocalContentType::Mod, rel);
+        if (pinRec.isPinned()) {
+            menu.addAction("Unpin Version", [this, rel]() {
+                m_state->contentUpdateService().unpinItem(m_targetId, LocalContentType::Mod, rel);
+            });
+        } else {
+            menu.addAction("Pin Current Version", [this, mod]() {
+                m_state->contentUpdateService().pinItemVersion(m_targetId, mod, true);
+            });
+        }
+
+        QMenu* chanMenu = menu.addMenu("Allowed Release Channels");
+        const ReleaseChannelMask curMask = pinRec.allowedChannels == ReleaseChannelFlag::None
+            ? m_state->contentUpdateService().defaultAllowedChannels()
+            : pinRec.allowedChannels;
+        auto addChanOpt = [&](const QString& label, ReleaseChannelMask mask) {
+            QAction* a = chanMenu->addAction(label, [this, mod, mask]() {
+                m_state->contentUpdateService().setItemAllowedChannels(m_targetId, mod, mask);
+            });
+            a->setCheckable(true);
+            a->setChecked(curMask == mask);
+        };
+        addChanOpt("Release Only (Recommended)", ReleaseChannelFlag::Release);
+        addChanOpt("Release + Beta", ReleaseChannelFlag::Release | ReleaseChannelFlag::Beta);
+        addChanOpt("Release + Beta + Alpha", ReleaseChannelFlag::Release | ReleaseChannelFlag::Beta | ReleaseChannelFlag::Alpha);
+
+        menu.addSeparator();
+        menu.addAction("Details...", [this, mod]() { showContentItemDetails(mod); });
+        menu.exec(m_modsTable->viewport()->mapToGlobal(pos));
     });
     connect(detailsBtn, &QPushButton::clicked, this, [this]() {
         const int r = m_modsTable->currentRow();
@@ -722,10 +838,21 @@ QWidget* InstanceVersionEditorDialog::buildModsPage() {
     connect(removeBtn, &QPushButton::clicked, this, [this]() {
         const QStringList rels = selectedRelativePaths(m_modsTable, 1);
         if (rels.isEmpty()) return;
+        const auto snap = m_state->installedContentService().snapshot(m_targetId);
+        QStringList depWarnings;
+        for (const QString& rel : rels) {
+            for (const auto& w : DependencyResolver::findDependentInstalledMods(snap, rel)) {
+                depWarnings << QString("• %1 requires %2 (%3)").arg(w.dependentDisplayName, rel, w.declaredRequirement);
+            }
+        }
+        QString prompt = QString("Permanently delete %1 selected mod file%2 from '%3'?")
+                             .arg(rels.size()).arg(rels.size() == 1 ? "" : "s", m_working.name);
+        if (!depWarnings.isEmpty()) {
+            prompt += QString("\n\nWarning — other installed mods depend on the selected mod(s):\n%1")
+                          .arg(depWarnings.join("\n"));
+        }
         const auto ans = QMessageBox::warning(
-            this, "Confirm Mod Removal",
-            QString("Permanently delete %1 selected mod file%2 from '%3'?")
-                .arg(rels.size()).arg(rels.size() == 1 ? "" : "s", m_working.name),
+            this, "Confirm Mod Removal", prompt,
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
         if (ans != QMessageBox::Yes) return;
         QString err;
@@ -774,6 +901,9 @@ void InstanceVersionEditorDialog::rebuildModsTable() {
         return a.displayName.compare(b.displayName, Qt::CaseInsensitive) < 0;
     });
 
+    const auto pinList = m_state->contentUpdateService().pinsForProfile(m_targetId);
+    QHash<QString, ContentPinRecord> pins;
+    for (const auto& p : pinList) pins.insert(p.relativePath, p);
     m_modsTable->setRowCount(list.size());
     for (int i = 0; i < list.size(); ++i) {
         const auto& m = list[i];
@@ -781,12 +911,45 @@ void InstanceVersionEditorDialog::rebuildModsTable() {
         stIt->setForeground(m.enabled ? QColor("#72D6A0") : QColor("#8D96A0"));
         m_modsTable->setItem(i, 0, stIt);
 
-        auto* nameIt = new QTableWidgetItem(QIcon(IconFactory::installedContentPixmap(m, 24)), m.displayName);
+        const bool isPinned = pins.contains(m.relativePath) && pins.value(m.relativePath).isPinned();
+        const QString dispName = isPinned ? (m.displayName + "  [Pinned]") : m.displayName;
+        auto* nameIt = new QTableWidgetItem(QIcon(IconFactory::installedContentPixmap(m, 24)), dispName);
         nameIt->setData(Qt::UserRole, m.relativePath);
         nameIt->setToolTip(m.description.isEmpty() ? m.fileName : m.description);
         m_modsTable->setItem(i, 1, nameIt);
 
-        m_modsTable->setItem(i, 2, new QTableWidgetItem(m.version.isEmpty() ? "—" : m.version));
+        QString verTxt = m.version.isEmpty() ? "—" : m.version;
+        QColor verColor;
+        QString verTip;
+        if (m_lastUpdateReport.profileId == m_targetId) {
+            for (const auto& ue : m_lastUpdateReport.entries) {
+                if (ue.installedItem.relativePath == m.relativePath) {
+                    verTip = ue.explanation;
+                    if (ue.status == ContentUpdateStatus::UpdateAvailable) {
+                        const QString cand = ue.latestEligibleVersion.versionNumber.isEmpty()
+                            ? ue.latestEligibleVersion.name : ue.latestEligibleVersion.versionNumber;
+                        verTxt += QString(" → %1").arg(cand);
+                        verColor = QColor("#72D6A0");
+                    } else if (ue.status == ContentUpdateStatus::Pinned && ue.hasNewerCompatible) {
+                        const QString cand = ue.latestEligibleVersion.versionNumber.isEmpty()
+                            ? ue.latestEligibleVersion.name : ue.latestEligibleVersion.versionNumber;
+                        verTxt += QString(" (Pinned; %1 avail)").arg(cand);
+                        verColor = QColor("#E6B86A");
+                    } else if (ue.status == ContentUpdateStatus::UnavailableOffline) {
+                        verTxt += " [Offline]";
+                        verColor = QColor("#E6B86A");
+                    } else if (ue.status == ContentUpdateStatus::DistributionRestricted) {
+                        verTxt += " [External]";
+                        verColor = QColor("#E6B86A");
+                    }
+                    break;
+                }
+            }
+        }
+        auto* verIt = new QTableWidgetItem(verTxt);
+        if (verColor.isValid()) verIt->setForeground(verColor);
+        if (!verTip.isEmpty()) verIt->setToolTip(verTip);
+        m_modsTable->setItem(i, 2, verIt);
         const QString ldSide = m.detectedLoader.isEmpty()
             ? modSideName(m.side)
             : QString("%1 • %2").arg(m.detectedLoader, modSideName(m.side));

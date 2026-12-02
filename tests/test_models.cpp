@@ -3581,6 +3581,346 @@ versionRange="[1.21.1,1.21.2)"
         st.installedContentService().setTestLockedProfileId({});
     }
 
-    std::cout << "hiko_models_test PASSED (all 63 Milestone 2.0–3.1B persistence, resolver, transaction, rollback & crash-recovery suites verified)\n";
+    // ================= MILESTONE 3.1C: SAFE COMPATIBLE CONTENT UPDATES, PINNING & BULK RESOLUTION =================
+
+    // 64. Individual Compatible Update Evaluation, Version/Loader Filtering & Lexicographic Filename Guard
+    {
+        hiko::GameProfile prof;
+        prof.id = "p-upd";
+        prof.name = "Fabric 1.21.1";
+        prof.mcVersion = "1.21.1";
+        prof.loader = hiko::LoaderType::Fabric;
+        prof.loaderVersion = "0.16.10";
+
+        hiko::InstalledContentItem item;
+        item.type = hiko::LocalContentType::Mod;
+        item.relativePath = "mods/modx-1.2.0.jar";
+        item.fileName = "modx-1.2.0.jar";
+        item.displayName = "ModX";
+        item.version = "1.2.0";
+        item.enabled = true;
+        item.providerId = "modrinth";
+        item.projectId = "modx";
+        item.versionId = "v12";
+        item.sha1 = "sha1-v12";
+
+        auto v12 = makeMockVer("modx", "v12", "1.2.0", {"1.21.1"}, {"Fabric"}, {}, hiko::RemoteReleaseChannel::Release, 1000, "2026-03-01T00:00:00Z");
+        v12.files[0].sha1 = "sha1-v12";
+        auto v13 = makeMockVer("modx", "v13", "1.3.0", {"1.21.1"}, {"Fabric"}, {}, hiko::RemoteReleaseChannel::Release, 1100, "2026-04-01T00:00:00Z");
+        // Newer release for 1.21.4 ONLY (must be rejected for 1.21.1!)
+        auto v20_mc = makeMockVer("modx", "v20mc", "2.0.0", {"1.21.4"}, {"Fabric"}, {}, hiko::RemoteReleaseChannel::Release, 1200, "2026-05-01T00:00:00Z");
+        // Newer release for Forge ONLY (must be rejected for Fabric!)
+        auto v21_ld = makeMockVer("modx", "v21ld", "2.1.0", {"1.21.1"}, {"Forge"}, {}, hiko::RemoteReleaseChannel::Release, 1200, "2026-05-02T00:00:00Z");
+        // Newer Beta release (must be skipped when Release-only!)
+        auto v14_beta = makeMockVer("modx", "v14b", "1.4.0-beta.1", {"1.21.1"}, {"Fabric"}, {}, hiko::RemoteReleaseChannel::Beta, 1150, "2026-04-15T00:00:00Z");
+
+        const hiko::ContentPinRecord emptyPin;
+        const auto e1 = hiko::ContentUpdateService::evaluateItemUpdate(
+            prof, item, emptyPin, {v21_ld, v20_mc, v14_beta, v13, v12},
+            hiko::ReleaseChannelFlag::Release, true, false, 1700000000000LL);
+        CHECK(e1.status == hiko::ContentUpdateStatus::UpdateAvailable
+                  && e1.hasNewerCompatible
+                  && e1.latestEligibleVersion.versionId == "v13",
+              "Selects newest compatible Fabric 1.21.1 Release (v13), ignoring 1.21.4, Forge, and Beta");
+
+        // When already on v13, even though v20_mc and v21_ld exist, status must be UpToDate!
+        hiko::InstalledContentItem itemLatest = item;
+        itemLatest.version = "1.3.0";
+        itemLatest.versionId = "v13";
+        itemLatest.sha1 = "";
+        const auto e2 = hiko::ContentUpdateService::evaluateItemUpdate(
+            prof, itemLatest, emptyPin, {v21_ld, v20_mc, v14_beta, v13, v12},
+            hiko::ReleaseChannelFlag::Release, true, false, 1700000000000LL);
+        CHECK(e2.status == hiko::ContentUpdateStatus::UpToDate && !e2.hasNewerCompatible,
+              "Already on newest compatible release returns UpToDate even when newer incompatible releases exist");
+
+        // Lexicographic filename trap: an OLDER release with a lexicographically higher filename ("zzz-modx-9.9.jar")
+        // published earlier than installed v13 MUST NOT be treated as a newer update!
+        auto v10_trap = makeMockVer("modx", "v10trap", "1.0.0", {"1.21.1"}, {"Fabric"}, {}, hiko::RemoteReleaseChannel::Release, 900, "2026-01-01T00:00:00Z");
+        v10_trap.files[0].fileName = "zzz-modx-9.9.jar";
+        const auto eTrap = hiko::ContentUpdateService::evaluateItemUpdate(
+            prof, itemLatest, emptyPin, {v10_trap, v13},
+            hiko::ReleaseChannelFlag::Release, true, false, 1700000000000LL);
+        CHECK(eTrap.status == hiko::ContentUpdateStatus::UpToDate && !eTrap.hasNewerCompatible,
+              "Older release with higher-sorting filename is never misidentified as an update");
+
+        // No compatible versions at all for this profile -> NoCompatibleUpdate
+        const auto eNone = hiko::ContentUpdateService::evaluateItemUpdate(
+            prof, item, emptyPin, {v20_mc, v21_ld},
+            hiko::ReleaseChannelFlag::Release, true, false, 1700000000000LL);
+        CHECK(eNone.status == hiko::ContentUpdateStatus::NoCompatibleUpdate && !eNone.hasNewerCompatible,
+              "Returns NoCompatibleUpdate when no release matches profile MC version + loader");
+    }
+
+    // 65. Persistent SQLite v5 Version Pinning, Unpinning & Release Channel Preferences
+    {
+        QTemporaryDir pinDir;
+        QString pid;
+        hiko::InstalledContentItem item;
+        item.type = hiko::LocalContentType::Mod;
+        item.relativePath = "mods/modx-1.2.0.jar";
+        item.fileName = "modx-1.2.0.jar";
+        item.displayName = "ModX";
+        item.version = "1.2.0";
+        item.enabled = true;
+        item.providerId = "modrinth";
+        item.projectId = "modx";
+        item.versionId = "v12";
+
+        {
+            hiko::AppState st(pinDir.path(), false);
+            hiko::GameProfile prof;
+            prof.name = "Pin Profile";
+            prof.mcVersion = "1.21.1";
+            prof.loader = hiko::LoaderType::Fabric;
+            pid = st.addProfile(prof, true);
+
+            CHECK(st.contentUpdateService().pinItemVersion(pid, item, true), "Pin persisted to SQLite v5 content_pins");
+            CHECK(st.contentUpdateService().setItemAllowedChannels(
+                      pid, item, hiko::ReleaseChannelFlag::Release | hiko::ReleaseChannelFlag::Beta),
+                  "Per-item Release+Beta channel preference persisted");
+            st.contentUpdateService().setDefaultAllowedChannels(
+                hiko::ReleaseChannelFlag::Release | hiko::ReleaseChannelFlag::Beta);
+        }
+
+        // Reload AppState from disk and verify persistence
+        hiko::AppState st2(pinDir.path(), false);
+        CHECK(st2.contentUpdateService().defaultAllowedChannels()
+                  == (hiko::ReleaseChannelFlag::Release | hiko::ReleaseChannelFlag::Beta),
+              "Global default release channel preference persisted across restart");
+        const auto pin = st2.contentUpdateService().pinForItem(pid, hiko::LocalContentType::Mod, item.relativePath);
+        CHECK(pin.isPinned() && pin.pinnedVersionId == "v12" && pin.excludeFromBulkUpdates
+                  && pin.allowedChannels == (hiko::ReleaseChannelFlag::Release | hiko::ReleaseChannelFlag::Beta),
+              "Item pin + channel mask survived SQLite reload intact");
+
+        hiko::GameProfile prof;
+        prof.id = pid;
+        prof.mcVersion = "1.21.1";
+        prof.loader = hiko::LoaderType::Fabric;
+        auto v12 = makeMockVer("modx", "v12", "1.2.0", {"1.21.1"}, {"Fabric"}, {}, hiko::RemoteReleaseChannel::Release, 1000, "2026-03-01T00:00:00Z");
+        auto v14_beta = makeMockVer("modx", "v14b", "1.4.0-beta.1", {"1.21.1"}, {"Fabric"}, {}, hiko::RemoteReleaseChannel::Beta, 1150, "2026-04-15T00:00:00Z");
+
+        // While pinned: status MUST be Pinned, yet hasNewerCompatible MUST still report v14b!
+        const auto ePinned = hiko::ContentUpdateService::evaluateItemUpdate(
+            prof, item, pin, {v14_beta, v12}, hiko::ReleaseChannelFlag::Release, true, false, 1700000000000LL);
+        CHECK(ePinned.status == hiko::ContentUpdateStatus::Pinned
+                  && ePinned.hasNewerCompatible
+                  && ePinned.latestEligibleVersion.versionId == "v14b",
+              "Pinned item reports Pinned status while still surfacing newer compatible Beta release allowed by item channel");
+
+        // After unpinning: becomes UpdateAvailable!
+        CHECK(st2.contentUpdateService().unpinItem(pid, hiko::LocalContentType::Mod, item.relativePath), "Unpin item");
+        const auto unpinned = st2.contentUpdateService().pinForItem(pid, hiko::LocalContentType::Mod, item.relativePath);
+        CHECK(!unpinned.isPinned(), "Unpinned item is no longer marked pinned");
+        const auto eUnpinned = hiko::ContentUpdateService::evaluateItemUpdate(
+            prof, item, unpinned, {v14_beta, v12},
+            hiko::ReleaseChannelFlag::Release | hiko::ReleaseChannelFlag::Beta, true, false, 1700000000000LL);
+        CHECK(eUnpinned.status == hiko::ContentUpdateStatus::UpdateAvailable
+                  && eUnpinned.latestEligibleVersion.versionId == "v14b",
+              "Unpinned item cleanly transitions to UpdateAvailable");
+    }
+
+    // 66. Bulk Update Graph Resolution (New Dependency on Update + Disabled State Preservation + Conflict Blocking)
+    {
+        QTemporaryDir blkDir;
+        hiko::AppState st(blkDir.path(), false);
+        hiko::GameProfile prof;
+        prof.name = "Bulk Profile";
+        prof.mcVersion = "1.21.1";
+        prof.loader = hiko::LoaderType::Fabric;
+        const QString pid = st.addProfile(prof, true);
+        const QString modsDir = st.installedContentService().contentDirectoryPath(pid, hiko::LocalContentType::Mod);
+        QDir().mkpath(modsDir);
+
+        // Install two mods: modA (enabled, 1.0) and modB (disabled, 1.0)
+        CHECK(makeZipArchive(modsDir + "/modA-1.0.jar",
+                             {{"fabric.mod.json", R"({"schemaVersion":1,"id":"moda","version":"1.0.0","name":"ModA"})"}}),
+              "Create modA-1.0.jar");
+        CHECK(makeZipArchive(modsDir + "/modB-1.0.jar.disabled",
+                             {{"fabric.mod.json", R"({"schemaVersion":1,"id":"modb","version":"1.0.0","name":"ModB"})"}}),
+              "Create modB-1.0.jar.disabled");
+        st.installedContentService().refreshProfileSync(pid, true);
+        auto snap = st.installedContentService().snapshot(pid);
+        CHECK(snap.mods.size() == 2, "Snapshot sees both modA and disabled modB");
+
+        // Build update entries for modA (1.0 -> 2.0, which newly requires modLib!) and modB (1.0 -> 2.0, disabled)
+        hiko::InstalledContentItem itemA, itemB;
+        for (auto m : snap.mods) {
+            if (m.modId == "moda") { m.providerId = "modrinth"; m.projectId = "modA"; m.versionId = "a1"; itemA = m; }
+            if (m.modId == "modb") { m.providerId = "modrinth"; m.projectId = "modB"; m.versionId = "b1"; itemB = m; }
+        }
+        auto vA2 = makeMockVer("modA", "a2", "2.0.0", {"1.21.1"}, {"Fabric"}, {makeDep("modLib")});
+        auto vB2 = makeMockVer("modB", "b2", "2.0.0", {"1.21.1"}, {"Fabric"});
+        auto vLib = makeMockVer("modLib", "lib1", "1.0.0", {"1.21.1"}, {"Fabric"});
+
+        hiko::ContentUpdateEntry entA;
+        entA.installedItem = itemA; entA.providerId = hiko::ProviderId::Modrinth; entA.hasProviderIdentity = true;
+        entA.status = hiko::ContentUpdateStatus::UpdateAvailable; entA.hasNewerCompatible = true;
+        entA.latestEligibleVersion = vA2; entA.latestEligibleFile = *vA2.primaryFile();
+
+        hiko::ContentUpdateEntry entB;
+        entB.installedItem = itemB; entB.providerId = hiko::ProviderId::Modrinth; entB.hasProviderIdentity = true;
+        entB.status = hiko::ContentUpdateStatus::UpdateAvailable; entB.hasNewerCompatible = true;
+        entB.latestEligibleVersion = vB2; entB.latestEligibleFile = *vB2.primaryFile();
+
+        hiko::DependencyResolutionRequest bulkReq = st.contentUpdateService().buildUpdateResolutionRequest(pid, {entA, entB});
+        // Update snapshot inside req with provider identities (as DB attribution would hold)
+        bulkReq.installedSnapshot.mods = {itemA, itemB};
+
+        hiko::DependencyCandidateCatalog cat;
+        cat.insert(makeMockProj("modA", "ModA"), {vA2});
+        cat.insert(makeMockProj("modB", "ModB"), {vB2});
+        cat.insert(makeMockProj("modLib", "ModLib"), {vLib});
+
+        const auto res = hiko::DependencyResolver::solve(bulkReq, cat);
+        CHECK(res.solved && !res.hasBlockingConflicts && res.actions.size() == 3,
+              "Bulk update resolved ModA update + ModB update + new required dependency ModLib together");
+        bool foundLib = false, foundBDisabled = false;
+        for (const auto& a : res.actions) {
+            if (a.project.projectId == "modLib" && a.kind == hiko::PlannedActionKind::InstallRequiredDependency) foundLib = true;
+            if (a.project.projectId == "modB" && a.kind == hiko::PlannedActionKind::UpdateExisting
+                && a.existingWasDisabled && a.preserveDisabledState) foundBDisabled = true;
+        }
+        CHECK(foundLib && foundBDisabled,
+              "Bulk update plans new required dependency AND preserves disabled state on ModB");
+    }
+
+    // 67. Honest Status Reporting: UnknownSource, ManualOnly, DistributionRestricted & UnavailableOffline
+    {
+        hiko::GameProfile prof;
+        prof.mcVersion = "1.21.1";
+        prof.loader = hiko::LoaderType::Fabric;
+        const hiko::ContentPinRecord noPin;
+
+        // Unattributed local JAR -> UnknownSource
+        hiko::InstalledContentItem unk;
+        unk.type = hiko::LocalContentType::Mod;
+        unk.relativePath = "mods/custom-local.jar";
+        unk.displayName = "CustomLocal";
+        const auto rUnk = hiko::ContentUpdateService::evaluateItemUpdate(
+            prof, unk, noPin, {}, hiko::ReleaseChannelFlag::Release, true, false, 1700000000000LL);
+        CHECK(rUnk.status == hiko::ContentUpdateStatus::UnknownSource,
+              "Unattributed local mod honestly classified as UnknownSource");
+
+        // GitHub-installed artifact -> ManualOnly
+        hiko::InstalledContentItem gh = unk;
+        gh.providerId = "github";
+        gh.projectId = "CaffeineMC/lithium";
+        const auto rGh = hiko::ContentUpdateService::evaluateItemUpdate(
+            prof, gh, noPin, {}, hiko::ReleaseChannelFlag::Release, true, false, 1700000000000LL);
+        CHECK(rGh.status == hiko::ContentUpdateStatus::ManualOnly,
+              "GitHub release artifact honestly classified as ManualOnly");
+
+        // CurseForge distribution-restricted newer release -> DistributionRestricted with official URL
+        hiko::InstalledContentItem cf = unk;
+        cf.providerId = "curseforge";
+        cf.projectId = "12345";
+        cf.versionId = "100";
+        auto cfOld = makeMockVer("12345", "100", "1.0.0", {"1.21.1"}, {"Fabric"}, {}, hiko::RemoteReleaseChannel::Release, 1000, "2026-01-01T00:00:00Z");
+        cfOld.providerId = hiko::ProviderId::CurseForge;
+        auto cfNew = makeMockVer("12345", "200", "2.0.0", {"1.21.1"}, {"Fabric"}, {}, hiko::RemoteReleaseChannel::Release, 1200, "2026-05-01T00:00:00Z");
+        cfNew.providerId = hiko::ProviderId::CurseForge;
+        cfNew.allowsDirectDownload = false;
+        cfNew.officialPageUrl = "https://www.curseforge.com/minecraft/mc-mods/demo/files/200";
+        cfNew.files[0].downloadUrl.clear();
+        const auto rCf = hiko::ContentUpdateService::evaluateItemUpdate(
+            prof, cf, noPin, {cfNew, cfOld}, hiko::ReleaseChannelFlag::Release, true, false, 1700000000000LL);
+        CHECK(rCf.status == hiko::ContentUpdateStatus::DistributionRestricted
+                  && !rCf.officialPageUrl.isEmpty(),
+              "CurseForge external-download-only update classified as DistributionRestricted with official page URL");
+
+        // Offline / provider unreachable -> UnavailableOffline (NEVER falsely claims UpToDate!)
+        hiko::InstalledContentItem mr = unk;
+        mr.providerId = "modrinth";
+        mr.projectId = "AANobbMI";
+        mr.versionId = "v1";
+        const auto rOff = hiko::ContentUpdateService::evaluateItemUpdate(
+            prof, mr, noPin, {}, hiko::ReleaseChannelFlag::Release, false, false, 1700000000000LL);
+        CHECK(rOff.status == hiko::ContentUpdateStatus::UnavailableOffline
+                  && rOff.status != hiko::ContentUpdateStatus::UpToDate,
+              "Offline / unreachable provider honestly reports UnavailableOffline and never claims Up to date");
+    }
+
+    // 68. SQLite v5 content_update_cache Persistence & Offline Cached Report Reload
+    {
+        QTemporaryDir cacheDir;
+        QString pid;
+        const qint64 stampMs = 1765000000000LL;
+        {
+            hiko::AppState st(cacheDir.path(), false);
+            hiko::GameProfile prof;
+            prof.name = "Cache Profile";
+            prof.mcVersion = "1.21.1";
+            prof.loader = hiko::LoaderType::Fabric;
+            pid = st.addProfile(prof, true);
+            const QString modsDir = st.installedContentService().contentDirectoryPath(pid, hiko::LocalContentType::Mod);
+            QDir().mkpath(modsDir);
+            CHECK(makeZipArchive(modsDir + "/lithium-0.14.0.jar",
+                                 {{"fabric.mod.json", R"({"schemaVersion":1,"id":"lithium","version":"0.14.0","name":"Lithium"})"}}),
+                  "Create lithium-0.14.0.jar for cache reload test");
+
+            QSqlQuery q(st.database().connection());
+            q.prepare(R"SQL(
+                INSERT INTO content_update_cache
+                    (profile_id, content_type, relative_path, provider_id, project_id,
+                     current_version_id, latest_version_id, latest_version_number,
+                     latest_channel, update_status, payload_json, checked_at_ms)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            )SQL");
+            q.addBindValue(pid);
+            q.addBindValue(static_cast<int>(hiko::LocalContentType::Mod));
+            q.addBindValue("mods/lithium-0.14.0.jar");
+            q.addBindValue("modrinth");
+            q.addBindValue("gvQqBUqZ");
+            q.addBindValue("v-old-14");
+            q.addBindValue("v-new-15");
+            q.addBindValue("0.15.0");
+            q.addBindValue(static_cast<int>(hiko::RemoteReleaseChannel::Release));
+            q.addBindValue(static_cast<int>(hiko::ContentUpdateStatus::UpdateAvailable));
+            q.addBindValue(R"({"explanation":"Cached update 0.14.0 -> 0.15.0"})");
+            q.addBindValue(stampMs);
+            CHECK(q.exec(), "Insert cached update row into SQLite v5 content_update_cache");
+        }
+
+        hiko::AppState stReload(cacheDir.path(), false);
+        stReload.installedContentService().refreshProfileSync(pid, true);
+        const auto cached = stReload.contentUpdateService().loadCachedReportFromDb(pid);
+        CHECK(cached.fromCache && cached.checkedAtMs == stampMs && cached.entries.size() == 1
+                  && cached.entries[0].status == hiko::ContentUpdateStatus::UpdateAvailable
+                  && cached.entries[0].latestEligibleVersion.versionNumber == "0.15.0",
+              "Offline SQLite update cache reloaded with accurate timestamp, version, and fromCache flag");
+    }
+
+    // 69. Dependent-Mod Removal / Disable Impact Warning Analysis (§17)
+    {
+        hiko::ProfileContentSnapshot snap;
+        hiko::InstalledContentItem lib;
+        lib.relativePath = "mods/sodium-0.6.0.jar";
+        lib.displayName = "Sodium";
+        lib.modId = "sodium";
+        lib.providerId = "modrinth";
+        lib.projectId = "AANobbMI";
+        lib.enabled = true;
+
+        hiko::InstalledContentItem app;
+        app.relativePath = "mods/iris-1.8.0.jar";
+        app.displayName = "Iris Shaders";
+        app.modId = "iris";
+        app.enabled = true;
+        hiko::DeclaredDependency req;
+        req.modId = "sodium";
+        req.versionRange = ">=0.6.0";
+        req.required = true;
+        app.dependencies.push_back(req);
+
+        snap.mods = {lib, app};
+        const auto warnsOnLib = hiko::DependencyResolver::findDependentInstalledMods(snap, lib.relativePath);
+        CHECK(warnsOnLib.size() == 1 && warnsOnLib[0].dependentModId == "iris",
+              "Disabling/removing Sodium warns that Iris Shaders depends on it");
+        const auto warnsOnApp = hiko::DependencyResolver::findDependentInstalledMods(snap, app.relativePath);
+        CHECK(warnsOnApp.isEmpty(), "Removing leaf mod Iris produces no dependent warnings");
+    }
+
+    std::cout << "hiko_models_test PASSED (all 69 Milestone 2.0–3.1C persistence, resolver, transaction, update, pin & crash-recovery suites verified)\n";
     return 0;
 }

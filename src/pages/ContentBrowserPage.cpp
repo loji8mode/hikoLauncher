@@ -1,6 +1,7 @@
 #include "ContentBrowserPage.h"
 #include "../core/DirectoryOpener.h"
 #include "../dialogs/ContentDetailDialog.h"
+#include "../dialogs/ContentUpdateDialog.h"
 #include "../dialogs/CopyContentDialog.h"
 #include "../dialogs/CreateInstanceDialog.h"
 #include "../dialogs/DependencyDialog.h"
@@ -25,6 +26,7 @@
 #include <QScrollArea>
 #include <QShowEvent>
 #include <QSplitter>
+#include <QStyle>
 #include <QUrl>
 #include <QWidgetAction>
 #include <algorithm>
@@ -309,13 +311,13 @@ ContentBrowserPage::ContentBrowserPage(AppState* state, QWidget* parent)
 
     auto* bulkRow = new QHBoxLayout();
     bulkRow->setSpacing(5);
-    auto* checkUpdBtn = new QPushButton("Check Updates", instPane);
-    checkUpdBtn->setToolTip("Online update checks require live provider integration (planned)");
+    m_checkUpdatesBtn = new QPushButton("Check Updates", instPane);
+    m_checkUpdatesBtn->setToolTip("Check installed content for newer compatible releases (never changes MC or loader)");
     m_updateAllBtn = new QPushButton("Update All", instPane);
     m_updateAllBtn->setEnabled(false);
-    m_updateAllBtn->setToolTip("Online bulk updates require live provider integration (planned)");
+    m_updateAllBtn->setToolTip("Resolve and preview all compatible updates together");
     auto* bulkMenuBtn = new QPushButton("Bulk ▾", instPane);
-    bulkRow->addWidget(checkUpdBtn);
+    bulkRow->addWidget(m_checkUpdatesBtn);
     bulkRow->addWidget(m_updateAllBtn);
     bulkRow->addStretch();
     bulkRow->addWidget(bulkMenuBtn);
@@ -365,6 +367,13 @@ ContentBrowserPage::ContentBrowserPage(AppState* state, QWidget* parent)
         } else {
             static_cast<Badge*>(m_profileCompatBadge)->setBadge("No Target", BadgeTone::Neutral);
         }
+        m_lastUpdateReport = m_state->contentUpdateService().lastReportForProfile(m_targetProfileId);
+        const int updCount = m_lastUpdateReport.updatableCount();
+        m_updateAllBtn->setText(updCount > 0 ? QString("Update All (%1)").arg(updCount) : QString("Update All"));
+        m_updateAllBtn->setEnabled(updCount > 0);
+        m_updateAllBtn->setObjectName(updCount > 0 ? "PrimaryBtn" : "");
+        m_updateAllBtn->style()->unpolish(m_updateAllBtn);
+        m_updateAllBtn->style()->polish(m_updateAllBtn);
         if (isVisible() || m_initialSearchTriggered) triggerSearchNow(false, false);
         rebuildInstalledWorldSelector();
         rebuildInstalledPanel();
@@ -535,22 +544,47 @@ ContentBrowserPage::ContentBrowserPage(AppState* state, QWidget* parent)
         if (!res.ok) QMessageBox::warning(this, "Unable to Open Folder", res.errorMessage);
     });
 
-    // Honest online update controls (automatic bulk updates planned for Milestone 3.1)
-    connect(checkUpdBtn, &QPushButton::clicked, this, [this]() {
+    // Real compatible content update checks & bulk updates (§12-§16)
+    connect(m_checkUpdatesBtn, &QPushButton::clicked, this, [this]() {
         const auto* prof = targetProfile();
         if (!prof) return;
-        m_state->contentBrowserManager().identifyInstalledContent(prof->id);
-        QMessageBox::information(
-            this, "Automatic Updates Planned (Milestone 3.1)",
-            QString("hikoLauncher is verifying local %1 hashes in '%2' against enabled providers.\n\n"
-                    "Automatic individual & bulk content update checks are scheduled for Milestone 3.1.")
-                .arg(contentTypeName(m_installedCategory), prof->name));
+        m_checkUpdatesBtn->setEnabled(false);
+        m_checkUpdatesBtn->setText("Checking...");
+        m_state->contentUpdateService().checkUpdatesForProfile(prof->id, false);
     });
     connect(m_updateAllBtn, &QPushButton::clicked, this, [this]() {
-        QMessageBox::information(
-            this, "Automatic Updates Planned (Milestone 3.1)",
-            "Automatic bulk updates and dependency resolution are scheduled for Milestone 3.1.");
+        const auto* prof = targetProfile();
+        if (!prof) return;
+        const auto report = m_state->contentUpdateService().lastReportForProfile(prof->id);
+        ContentUpdateDialog dlg(m_state, prof->id, report, QString(), this);
+        if (dlg.exec() == QDialog::Accepted) {
+            m_state->contentUpdateService().checkUpdatesForProfile(prof->id, false);
+        }
     });
+    connect(&m_state->contentUpdateService(), &ContentUpdateService::updateCheckFinished, this,
+            [this](const ProfileUpdateReport& report) {
+                m_checkUpdatesBtn->setEnabled(true);
+                m_checkUpdatesBtn->setText("Check Updates");
+                if (report.profileId != m_targetProfileId) return;
+                m_lastUpdateReport = report;
+                const int updCount = report.updatableCount();
+                m_updateAllBtn->setText(updCount > 0 ? QString("Update All (%1)").arg(updCount) : QString("Update All"));
+                m_updateAllBtn->setEnabled(updCount > 0);
+                m_updateAllBtn->setObjectName(updCount > 0 ? "PrimaryBtn" : "");
+                m_updateAllBtn->style()->unpolish(m_updateAllBtn);
+                m_updateAllBtn->style()->polish(m_updateAllBtn);
+                rebuildInstalledPanel();
+            });
+    connect(&m_state->contentUpdateService(), &ContentUpdateService::pinsChanged, this,
+            [this](const QString& pid) {
+                if (pid == m_targetProfileId) {
+                    m_lastUpdateReport = m_state->contentUpdateService().lastReportForProfile(pid);
+                    const int updCount = m_lastUpdateReport.updatableCount();
+                    m_updateAllBtn->setText(updCount > 0 ? QString("Update All (%1)").arg(updCount) : QString("Update All"));
+                    m_updateAllBtn->setEnabled(updCount > 0);
+                    rebuildInstalledPanel();
+                }
+            });
 
     connect(bulkMenuBtn, &QPushButton::clicked, this, [this, bulkMenuBtn]() {
         const auto* prof = targetProfile();
@@ -566,6 +600,22 @@ ContentBrowserPage::ContentBrowserPage(AppState* state, QWidget* parent)
                 if (!errs.isEmpty()) QMessageBox::warning(this, "Enable Mods", errs.join("\n"));
             });
             menu.addAction(QString("Disable Selected (%1)").arg(selRels.size()), [this, prof, selRels]() {
+                const auto snap = m_state->installedContentService().snapshot(prof->id);
+                QStringList warnings;
+                for (const QString& rel : selRels) {
+                    const auto deps = DependencyResolver::findDependentInstalledMods(snap, rel);
+                    for (const auto& w : deps) {
+                        warnings << QString("• %1 requires %2 (%3)").arg(w.dependentDisplayName, rel, w.declaredRequirement);
+                    }
+                }
+                if (!warnings.isEmpty()) {
+                    const auto ans = QMessageBox::warning(
+                        this, "Dependent Mods Warning",
+                        QString("Other installed mods depend on the selected mod(s):\n\n%1\n\nDisable anyway?")
+                            .arg(warnings.join("\n")),
+                        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+                    if (ans != QMessageBox::Yes) return;
+                }
                 QStringList errs;
                 m_state->installedContentService().setModsEnabledBulk(prof->id, selRels, false, &errs);
                 if (!errs.isEmpty()) QMessageBox::warning(this, "Disable Mods", errs.join("\n"));
@@ -602,6 +652,13 @@ ContentBrowserPage::ContentBrowserPage(AppState* state, QWidget* parent)
     });
     connect(m_state, &AppState::browseTargetChanged, this, [this](const QString& pid) {
         m_targetProfileId = pid;
+        m_lastUpdateReport = m_state->contentUpdateService().lastReportForProfile(m_targetProfileId);
+        const int updCount = m_lastUpdateReport.updatableCount();
+        m_updateAllBtn->setText(updCount > 0 ? QString("Update All (%1)").arg(updCount) : QString("Update All"));
+        m_updateAllBtn->setEnabled(updCount > 0);
+        m_updateAllBtn->setObjectName(updCount > 0 ? "PrimaryBtn" : "");
+        m_updateAllBtn->style()->unpolish(m_updateAllBtn);
+        m_updateAllBtn->style()->polish(m_updateAllBtn);
         rebuildProfileSelector();
         if (isVisible() || m_initialSearchTriggered) triggerSearchNow(false, false);
         rebuildInstalledWorldSelector();
@@ -1368,16 +1425,31 @@ void ContentBrowserPage::rebuildInstalledPanel() {
         ic->setFixedSize(28, 28);
         rl->addWidget(ic);
 
+        const auto pinRec = m_state->contentUpdateService().pinForItem(prof->id, itemData.type, itemData.relativePath);
+        const bool isPinned = pinRec.isPinned();
+        const ContentUpdateEntry* updEntry = nullptr;
+        if (m_lastUpdateReport.profileId == prof->id) {
+            for (const auto& ue : m_lastUpdateReport.entries) {
+                if (ue.installedItem.relativePath == itemData.relativePath) {
+                    updEntry = &ue;
+                    break;
+                }
+            }
+        }
+
         auto* mid = new QVBoxLayout();
         mid->setSpacing(1);
-        const QString titleStr = itemData.enabled ? itemData.displayName : (itemData.displayName + " (Disabled)");
+        QString titleStr = itemData.enabled ? itemData.displayName : (itemData.displayName + " (Disabled)");
+        if (isPinned) titleStr += " [Pinned]";
         auto* nLbl = new QLabel(titleStr, row);
         nLbl->setStyleSheet(itemData.enabled ? "font-weight: 600;" : "color: #777F88;");
 
         QStringList subParts;
         if (!itemData.version.isEmpty()) subParts << itemData.version;
         else subParts << itemData.fileName;
-        if (itemData.type == LocalContentType::Mod) {
+        if (updEntry && updEntry->status == ContentUpdateStatus::UpdateAvailable) {
+            subParts << QString("→ %1").arg(updEntry->latestEligibleVersion.versionNumber);
+        } else if (itemData.type == LocalContentType::Mod) {
             subParts << compatBadgeShortText(itemData.compatStatus);
         } else {
             subParts << itemData.sizeText;
@@ -1392,6 +1464,22 @@ void ContentBrowserPage::rebuildInstalledPanel() {
         mid->addWidget(sLbl);
         rl->addLayout(mid, 1);
 
+        if (updEntry && updEntry->status == ContentUpdateStatus::UpdateAvailable) {
+            auto* updBtn = new QPushButton("Update", row);
+            updBtn->setObjectName("PinkBtn");
+            updBtn->setFixedHeight(24);
+            updBtn->setToolTip(QString("Update %1 to %2").arg(itemData.displayName, updEntry->latestEligibleVersion.versionNumber));
+            const QString profId = prof->id;
+            const QString relPath = itemData.relativePath;
+            connect(updBtn, &QPushButton::clicked, this, [this, profId, relPath]() {
+                ContentUpdateDialog dlg(m_state, profId, m_lastUpdateReport, relPath, this);
+                if (dlg.exec() == QDialog::Accepted) {
+                    m_state->contentUpdateService().checkUpdatesForProfile(profId, false);
+                }
+            });
+            rl->addWidget(updBtn);
+        }
+
         if (itemData.supportsEnableToggle) {
             auto* togBtn = new QPushButton(itemData.enabled ? "On" : "Off", row);
             togBtn->setObjectName(itemData.enabled ? "MiniPrimaryBtn" : "MiniBtn");
@@ -1401,8 +1489,23 @@ void ContentBrowserPage::rebuildInstalledPanel() {
                 : "Enable mod (restores .jar filename)");
             const QString profId = prof->id;
             const QString relPath = itemData.relativePath;
+            const QString dispName = itemData.displayName;
             const bool nextEnabled = !itemData.enabled;
-            connect(togBtn, &QPushButton::clicked, this, [this, profId, relPath, nextEnabled]() {
+            connect(togBtn, &QPushButton::clicked, this, [this, profId, relPath, dispName, nextEnabled]() {
+                if (!nextEnabled) {
+                    const auto curSnap = m_state->installedContentService().snapshot(profId);
+                    const auto deps = DependencyResolver::findDependentInstalledMods(curSnap, relPath);
+                    if (!deps.isEmpty()) {
+                        QStringList names;
+                        for (const auto& d : deps) names << QString("• %1 (requires %2)").arg(d.dependentDisplayName, d.declaredRequirement);
+                        const auto ans = QMessageBox::warning(
+                            this, "Dependency Warning",
+                            QString("Other enabled mod(s) declare a required dependency on '%1':\n\n%2\n\nDisable '%1' anyway? (Dependent mods will not be deleted.)")
+                                .arg(dispName, names.join("\n")),
+                            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+                        if (ans != QMessageBox::Yes) return;
+                    }
+                }
                 QString err;
                 if (!m_state->installedContentService().setModEnabled(profId, relPath, nextEnabled, nullptr, &err)) {
                     QMessageBox::warning(this, "Unable to Toggle Mod", err);
@@ -1787,8 +1890,61 @@ void ContentBrowserPage::showInstalledItemMenu(const QString& itemId, const QPoi
     InstalledContentItem itemCopy = *found;
 
     QMenu menu(this);
+    const auto pinRec = m_state->contentUpdateService().pinForItem(prof->id, itemCopy.type, itemCopy.relativePath);
+    const ContentUpdateEntry* updEntry = nullptr;
+    if (m_lastUpdateReport.profileId == prof->id) {
+        for (const auto& ue : m_lastUpdateReport.entries) {
+            if (ue.installedItem.relativePath == itemCopy.relativePath) { updEntry = &ue; break; }
+        }
+    }
+
+    if (updEntry && updEntry->status == ContentUpdateStatus::UpdateAvailable) {
+        menu.addAction(QString("Update to %1...").arg(updEntry->latestEligibleVersion.versionNumber),
+                       [this, prof, itemCopy]() {
+            ContentUpdateDialog dlg(m_state, prof->id, m_lastUpdateReport, itemCopy.relativePath, this);
+            if (dlg.exec() == QDialog::Accepted) {
+                m_state->contentUpdateService().checkUpdatesForProfile(prof->id, false);
+            }
+        });
+    }
+    if (pinRec.isPinned()) {
+        menu.addAction(QString("Unpin Version (%1)").arg(pinRec.pinnedVersionNumber), [this, prof, itemCopy]() {
+            m_state->contentUpdateService().unpinItem(prof->id, itemCopy.type, itemCopy.relativePath);
+        });
+    } else {
+        menu.addAction("Pin Current Version (Exclude from Update All)", [this, prof, itemCopy]() {
+            m_state->contentUpdateService().pinItemVersion(prof->id, itemCopy, true);
+        });
+    }
+    auto* chMenu = menu.addMenu("Allowed Release Channels");
+    const auto curCh = pinRec.allowedChannels;
+    auto addChAct = [&](const QString& label, ReleaseChannelMask mask) {
+        auto* a = chMenu->addAction(label, [this, prof, itemCopy, mask]() {
+            m_state->contentUpdateService().setItemAllowedChannels(prof->id, itemCopy, mask);
+        });
+        a->setCheckable(true);
+        a->setChecked(curCh == mask);
+    };
+    addChAct("Release Only (Default)", ReleaseChannelFlag::Release);
+    addChAct("Release + Beta", ReleaseChannelFlag::Release | ReleaseChannelFlag::Beta);
+    addChAct("Release + Beta + Alpha", ReleaseChannelFlag::Release | ReleaseChannelFlag::Beta | ReleaseChannelFlag::Alpha);
+    menu.addSeparator();
+
     if (itemCopy.supportsEnableToggle) {
-        menu.addAction(itemCopy.enabled ? "Disable Mod (.jar.disabled)" : "Enable Mod (.jar)", [this, prof, itemCopy]() {
+        menu.addAction(itemCopy.enabled ? "Disable Mod (.jar.disabled)" : "Enable Mod (.jar)", [this, prof, itemCopy, snap]() {
+            if (itemCopy.enabled) {
+                const auto deps = DependencyResolver::findDependentInstalledMods(snap, itemCopy.relativePath);
+                if (!deps.isEmpty()) {
+                    QStringList names;
+                    for (const auto& d : deps) names << QString("• %1 (requires %2)").arg(d.dependentDisplayName, d.declaredRequirement);
+                    const auto ans = QMessageBox::warning(
+                        this, "Dependency Warning",
+                        QString("Other enabled mod(s) declare a required dependency on '%1':\n\n%2\n\nDisable '%1' anyway?")
+                            .arg(itemCopy.displayName, names.join("\n")),
+                        QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+                    if (ans != QMessageBox::Yes) return;
+                }
+            }
             QString err;
             if (!m_state->installedContentService().setModEnabled(prof->id, itemCopy.relativePath, !itemCopy.enabled, nullptr, &err)) {
                 QMessageBox::warning(this, "Unable to Toggle Mod", err);
@@ -1803,11 +1959,21 @@ void ContentBrowserPage::showInstalledItemMenu(const QString& itemId, const QPoi
         dlg.exec();
     });
     menu.addSeparator();
-    menu.addAction("Remove File...", [this, prof, itemCopy]() {
+    menu.addAction("Remove File...", [this, prof, itemCopy, snap]() {
+        QString extraWarn;
+        if (itemCopy.type == LocalContentType::Mod) {
+            const auto deps = DependencyResolver::findDependentInstalledMods(snap, itemCopy.relativePath);
+            if (!deps.isEmpty()) {
+                QStringList names;
+                for (const auto& d : deps) names << QString("• %1 (requires %2)").arg(d.dependentDisplayName, d.declaredRequirement);
+                extraWarn = QString("\n\nWARNING: Installed mod(s) require '%1':\n%2\n(Dependent mods will NOT be automatically deleted.)")
+                                .arg(itemCopy.displayName, names.join("\n"));
+            }
+        }
         const auto ans = QMessageBox::warning(
             this, "Confirm Permanent Removal",
-            QString("Permanently remove '%1' (%2) from '%3'?")
-                .arg(itemCopy.displayName, itemCopy.fileName, prof->name),
+            QString("Permanently remove '%1' (%2) from '%3'?%4")
+                .arg(itemCopy.displayName, itemCopy.fileName, prof->name, extraWarn),
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
         if (ans != QMessageBox::Yes) return;
         QString err;
