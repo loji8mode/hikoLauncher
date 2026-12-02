@@ -47,6 +47,7 @@ public:
     QString contentIconsCacheDir() const;
     QString remoteMediaCacheDir() const;
     QString contentStagingDir() const;
+    QString contentJournalsDir() const;
     QString providerSecretsFilePath() const;
     QString manifestCacheFilePath() const;
     QString logsDir() const;

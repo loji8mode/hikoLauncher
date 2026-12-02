@@ -17,6 +17,8 @@
 #include "core/CurseForgeProvider.h"
 #include "core/RepoDirectProvider.h"
 #include "core/ContentInstallService.h"
+#include "core/DependencyModels.h"
+#include "core/DependencyResolver.h"
 #include "core/JavaInstallerService.h"
 #include "core/JavaRuntimeService.h"
 #include "core/LaunchConfig.h"
@@ -2247,7 +2249,7 @@ versionRange="[1.21.1,1.21.2)"
         QTemporaryDir p30Dir;
         CHECK(p30Dir.isValid(), "3.0A temp dir");
         hiko::AppState st(p30Dir.path(), false);
-        CHECK(st.isDatabaseHealthy() && st.database().schemaVersion() == 4, "Fresh DB must initialize at schema v4");
+        CHECK(st.isDatabaseHealthy() && st.database().schemaVersion() >= 4, "Fresh DB must initialize at schema >= v4");
 
         // Verify v4 tables exist
         QSqlQuery q(st.database().connection());
@@ -2940,6 +2942,361 @@ versionRange="[1.21.1,1.21.2)"
               "Provider priorities updated immediately");
     }
 
-    std::cout << "hiko_models_test PASSED (all 53 Milestone 2.0–3.0E persistence, Java, metadata, providers, browser & safety suites verified)\n";
+    // ================= Milestone 3.1A: SQLite v5 & Deterministic Dependency Resolver Tests =================
+
+    auto makeMockProj = [](const QString& id, const QString& name,
+                           hiko::ProviderId pid = hiko::ProviderId::Modrinth,
+                           hiko::ContentType ct = hiko::ContentType::Mod) {
+        hiko::RemoteProjectSummary s;
+        s.providerId = pid;
+        s.projectId = id;
+        s.slug = id;
+        s.name = name;
+        s.contentType = ct;
+        s.allowsDirectDownload = true;
+        return s;
+    };
+    auto makeMockVer = [](const QString& projId, const QString& verId, const QString& verNum,
+                          const QStringList& mcVers, const QStringList& loaders,
+                          const QVector<hiko::RemoteDependency>& deps = {},
+                          hiko::RemoteReleaseChannel ch = hiko::RemoteReleaseChannel::Release,
+                          qint64 sz = 100000,
+                          const QString& pubDate = "2026-05-01T00:00:00Z") {
+        hiko::RemoteVersionInfo v;
+        v.providerId = hiko::ProviderId::Modrinth;
+        v.projectId = projId;
+        v.versionId = verId;
+        v.name = projId + " " + verNum;
+        v.versionNumber = verNum;
+        v.channel = ch;
+        v.publishedAt = pubDate;
+        v.mcVersions = mcVers;
+        v.loaders = loaders;
+        v.dependencies = deps;
+        v.allowsDirectDownload = true;
+        hiko::RemoteVersionFile f;
+        f.fileName = projId + "-" + verNum + ".jar";
+        f.downloadUrl = "https://cdn.modrinth.com/" + f.fileName;
+        f.sizeBytes = sz;
+        f.primary = true;
+        v.files = {f};
+        return v;
+    };
+    auto makeDep = [](const QString& targetProjId,
+                      hiko::RemoteDependencyType dt = hiko::RemoteDependencyType::Required,
+                      const QString& exactVerId = QString()) {
+        hiko::RemoteDependency d;
+        d.providerId = hiko::ProviderId::Modrinth;
+        d.projectId = targetProjId;
+        d.versionId = exactVerId;
+        d.displayName = targetProjId;
+        d.type = dt;
+        return d;
+    };
+
+    // 54. Additive SQLite Schema v4 -> v5 Migration (content_pins & content_update_cache)
+    {
+        QTemporaryDir v5Dir;
+        hiko::Database db;
+        QString err;
+        CHECK(db.open(v5Dir.path() + "/v5.sqlite", &err) && db.schemaVersion() == 5,
+              "Database opens cleanly at schema v5");
+        QSqlQuery q(db.connection());
+        CHECK(q.exec("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('content_pins','content_update_cache')"),
+              "Query v5 tables");
+        int foundTables = 0;
+        while (q.next()) ++foundTables;
+        CHECK(foundTables == 2, "Both content_pins and content_update_cache tables created in schema v5");
+    }
+
+    // 55. Simple, Transitive, Diamond Graphs & Already-Installed Compatible Dependency Reuse
+    {
+        hiko::GameProfile prof;
+        prof.id = "p-fab";
+        prof.name = "Fabric 1.21.1";
+        prof.mcVersion = "1.21.1";
+        prof.loader = hiko::LoaderType::Fabric;
+        prof.loaderVersion = "0.16.10";
+
+        // Diamond: A -> {B, C}; B -> D; C -> D; D -> E (already installed!)
+        hiko::DependencyCandidateCatalog cat;
+        cat.insert(makeMockProj("modA", "Mod A"), {makeMockVer("modA", "a1", "1.0.0", {"1.21.1"}, {"Fabric"}, {makeDep("modB"), makeDep("modC")})});
+        cat.insert(makeMockProj("modB", "Mod B"), {makeMockVer("modB", "b1", "1.0.0", {"1.21.1"}, {"Fabric"}, {makeDep("modD")})});
+        cat.insert(makeMockProj("modC", "Mod C"), {makeMockVer("modC", "c1", "1.0.0", {"1.21.1"}, {"Fabric"}, {makeDep("modD")})});
+        cat.insert(makeMockProj("modD", "Mod D"), {makeMockVer("modD", "d1", "1.0.0", {"1.21.1"}, {"Fabric"}, {makeDep("modE")})});
+        cat.insert(makeMockProj("modE", "Mod E"), {makeMockVer("modE", "e2", "2.0.0", {"1.21.1"}, {"Fabric"})});
+
+        // Mark Mod E v1.0.0 already installed and compatible
+        hiko::ProfileContentSnapshot snap;
+        hiko::InstalledContentItem instE;
+        instE.relativePath = "mods/modE-1.0.0.jar";
+        instE.fileName = "modE-1.0.0.jar";
+        instE.displayName = "Mod E";
+        instE.modId = "mode";
+        instE.version = "1.0.0";
+        instE.enabled = true;
+        instE.providerId = "modrinth";
+        instE.projectId = "modE";
+        instE.versionId = "e1";
+        instE.compatStatus = hiko::LocalCompatStatus::Compatible;
+        snap.mods.push_back(instE);
+
+        hiko::DependencyResolutionRequest req;
+        req.profile = prof;
+        req.installedSnapshot = snap;
+        req.targets.push_back({hiko::ProviderId::Modrinth, "modA", "a1", hiko::ContentType::Mod, {}, false, {}, false});
+
+        const auto res = hiko::DependencyResolver::solve(req, cat);
+        CHECK(res.solved && !res.hasBlockingConflicts, "Diamond + transitive graph solved cleanly");
+        // Mod D must appear ONCE (deduplicated), Mod E must be in satisfiedDependencies (reused, not downloaded!)
+        CHECK(res.actions.size() == 4, "4 new installs: D, B, C, A (diamond D deduplicated, E reused)");
+        CHECK(res.satisfiedDependencies.size() == 1 && res.satisfiedDependencies.first().project.projectId == "modE",
+              "Already-installed compatible dependency Mod E reused without re-download");
+        // Topological order: Mod D before B/C, and Mod A last!
+        CHECK(res.actions.first().project.projectId == "modD" && res.actions.last().project.projectId == "modA",
+              "Topological order installs leaf dependency first and requested mod last");
+    }
+
+    // 56. Dependency Cycles, Exact Version Requirements & Bounded Candidate Backtracking
+    {
+        hiko::GameProfile prof;
+        prof.id = "p-fab";
+        prof.mcVersion = "1.21.1";
+        prof.loader = hiko::LoaderType::Fabric;
+
+        // Cycle: cycA <-> cycB
+        hiko::DependencyCandidateCatalog cycCat;
+        cycCat.insert(makeMockProj("cycA", "Cycle A"), {makeMockVer("cycA", "ca1", "1.0.0", {"1.21.1"}, {"Fabric"}, {makeDep("cycB")})});
+        cycCat.insert(makeMockProj("cycB", "Cycle B"), {makeMockVer("cycB", "cb1", "1.0.0", {"1.21.1"}, {"Fabric"}, {makeDep("cycA")})});
+        hiko::DependencyResolutionRequest cycReq;
+        cycReq.profile = prof;
+        cycReq.targets.push_back({hiko::ProviderId::Modrinth, "cycA", "", hiko::ContentType::Mod, {}, false, {}, false});
+        const auto cycRes = hiko::DependencyResolver::solve(cycReq, cycCat);
+        CHECK(cycRes.solved && cycRes.actions.size() == 2, "Consistent 2-node dependency cycle resolves cleanly without looping");
+
+        // Backtracking test:
+        // Root wants ModA (any version) + ModB (exact b1).
+        // ModA v2.0 (newest) requires ModD exact d2; ModA v1.0 (older) requires ModD exact d1.
+        // ModB v1.0 requires ModD exact d1.
+        // Solver MUST backtrack ModA from v2.0 -> v1.0 so ModD=d1 satisfies both!
+        hiko::DependencyCandidateCatalog btCat;
+        btCat.insert(makeMockProj("modA", "Mod A"), {
+            makeMockVer("modA", "a2", "2.0.0", {"1.21.1"}, {"Fabric"}, {makeDep("modD", hiko::RemoteDependencyType::Required, "d2")}, hiko::RemoteReleaseChannel::Release, 1000, "2026-06-01T00:00:00Z"),
+            makeMockVer("modA", "a1", "1.0.0", {"1.21.1"}, {"Fabric"}, {makeDep("modD", hiko::RemoteDependencyType::Required, "d1")}, hiko::RemoteReleaseChannel::Release, 1000, "2026-05-01T00:00:00Z")
+        });
+        btCat.insert(makeMockProj("modB", "Mod B"), {
+            makeMockVer("modB", "b1", "1.0.0", {"1.21.1"}, {"Fabric"}, {makeDep("modD", hiko::RemoteDependencyType::Required, "d1")})
+        });
+        btCat.insert(makeMockProj("modD", "Mod D"), {
+            makeMockVer("modD", "d2", "2.0.0", {"1.21.1"}, {"Fabric"}, {}, hiko::RemoteReleaseChannel::Release, 1000, "2026-06-01T00:00:00Z"),
+            makeMockVer("modD", "d1", "1.0.0", {"1.21.1"}, {"Fabric"}, {}, hiko::RemoteReleaseChannel::Release, 1000, "2026-05-01T00:00:00Z")
+        });
+
+        hiko::DependencyResolutionRequest btReq;
+        btReq.profile = prof;
+        btReq.targets.push_back({hiko::ProviderId::Modrinth, "modA", "", hiko::ContentType::Mod, {}, false, {}, false});
+        btReq.targets.push_back({hiko::ProviderId::Modrinth, "modB", "b1", hiko::ContentType::Mod, {}, false, {}, false});
+        const auto btRes = hiko::DependencyResolver::solve(btReq, btCat);
+        CHECK(btRes.solved && btRes.backtrackSteps >= 1, "Solver backtracked cleanly to find mutually consistent version set");
+        QString pickedA, pickedD;
+        for (const auto& a : btRes.actions) {
+            if (a.project.projectId == "modA") pickedA = a.selectedVersion.versionId;
+            if (a.project.projectId == "modD") pickedD = a.selectedVersion.versionId;
+        }
+        CHECK(pickedA == "a1" && pickedD == "d1", "Backtracking selected ModA a1 and ModD d1 to satisfy ModB");
+    }
+
+    // 57. Conflicting Version Ranges, Explicit Incompatibility, Duplicate Mod ID & Missing Dependency
+    {
+        hiko::GameProfile prof;
+        prof.mcVersion = "1.21.1";
+        prof.loader = hiko::LoaderType::Fabric;
+
+        // Unsatisfiable range conflict: A needs D >=2.0.0, B needs D <2.0.0
+        hiko::DependencyCandidateCatalog cfCat;
+        cfCat.insert(makeMockProj("modA", "Mod A"), {makeMockVer("modA", "a1", "1.0.0", {"1.21.1"}, {"Fabric"})});
+        cfCat.insert(makeMockProj("modB", "Mod B"), {makeMockVer("modB", "b1", "1.0.0", {"1.21.1"}, {"Fabric"})});
+        cfCat.insert(makeMockProj("modD", "Mod D"), {
+            makeMockVer("modD", "d2", "2.1.0", {"1.21.1"}, {"Fabric"}),
+            makeMockVer("modD", "d1", "1.5.0", {"1.21.1"}, {"Fabric"})
+        });
+        hiko::NormalizedDependencyEdge eAD;
+        eAD.targetProvider = hiko::ProviderId::Modrinth; eAD.targetProjectId = "modD"; eAD.versionConstraint = ">=2.0.0";
+        cfCat.entries["modrinth:modA"].extraEdgesByVersionId["a1"].push_back(eAD);
+        hiko::NormalizedDependencyEdge eBD;
+        eBD.targetProvider = hiko::ProviderId::Modrinth; eBD.targetProjectId = "modD"; eBD.versionConstraint = "<2.0.0";
+        cfCat.entries["modrinth:modB"].extraEdgesByVersionId["b1"].push_back(eBD);
+
+        hiko::DependencyResolutionRequest cfReq;
+        cfReq.profile = prof;
+        cfReq.targets.push_back({hiko::ProviderId::Modrinth, "modA", "a1", hiko::ContentType::Mod, {}, false, {}, false});
+        cfReq.targets.push_back({hiko::ProviderId::Modrinth, "modB", "b1", hiko::ContentType::Mod, {}, false, {}, false});
+        const auto cfRes = hiko::DependencyResolver::solve(cfReq, cfCat);
+        CHECK(!cfRes.solved && cfRes.hasBlockingConflicts && !cfRes.conflicts.isEmpty(),
+              "Conflicting version ranges produce blocking conflict");
+
+        // Explicit incompatibility with already-installed mod
+        hiko::DependencyCandidateCatalog incCat;
+        incCat.insert(makeMockProj("opti", "OptiMod"), {makeMockVer("opti", "o1", "1.0.0", {"1.21.1"}, {"Fabric"},
+                                                                    {makeDep("badmod", hiko::RemoteDependencyType::Incompatible)})});
+        hiko::ProfileContentSnapshot snap;
+        hiko::InstalledContentItem bad;
+        bad.relativePath = "mods/bad.jar"; bad.displayName = "BadMod"; bad.enabled = true;
+        bad.providerId = "modrinth"; bad.projectId = "badmod"; bad.versionId = "bm1"; bad.modId = "badmod";
+        snap.mods.push_back(bad);
+        hiko::DependencyResolutionRequest incReq;
+        incReq.profile = prof;
+        incReq.installedSnapshot = snap;
+        incReq.targets.push_back({hiko::ProviderId::Modrinth, "opti", "o1", hiko::ContentType::Mod, {}, false, {}, false});
+        const auto incRes = hiko::DependencyResolver::solve(incReq, incCat);
+        CHECK(!incRes.solved && incRes.conflicts.first().kind == hiko::DependencyConflictKind::ExplicitIncompatibility,
+              "Explicit incompatibility with installed enabled mod blocks installation");
+
+        // Duplicate modId conflict
+        hiko::DependencyCandidateCatalog dupCat;
+        dupCat.insert(makeMockProj("clone", "CloneMod"), {makeMockVer("clone", "c1", "1.0.0", {"1.21.1"}, {"Fabric"})});
+        dupCat.entries["modrinth:clone"].declaredModIdByVersionId["c1"] = "badmod";
+        hiko::DependencyResolutionRequest dupReq;
+        dupReq.profile = prof;
+        dupReq.installedSnapshot = snap;
+        dupReq.targets.push_back({hiko::ProviderId::Modrinth, "clone", "c1", hiko::ContentType::Mod, {}, false, {}, false});
+        const auto dupRes = hiko::DependencyResolver::solve(dupReq, dupCat);
+        CHECK(!dupRes.solved && dupRes.conflicts.first().kind == hiko::DependencyConflictKind::DuplicateModId,
+              "Duplicate modId against installed enabled mod blocks installation");
+
+        // Missing required dependency
+        hiko::DependencyCandidateCatalog missCat;
+        missCat.insert(makeMockProj("lonely", "LonelyMod"), {makeMockVer("lonely", "l1", "1.0.0", {"1.21.1"}, {"Fabric"},
+                                                                         {makeDep("ghostlib")})});
+        hiko::DependencyResolutionRequest missReq;
+        missReq.profile = prof;
+        missReq.targets.push_back({hiko::ProviderId::Modrinth, "lonely", "l1", hiko::ContentType::Mod, {}, false, {}, false});
+        const auto missRes = hiko::DependencyResolver::solve(missReq, missCat);
+        CHECK(!missRes.solved && missRes.conflicts.first().kind == hiko::DependencyConflictKind::MissingRequiredDependency,
+              "Missing required dependency reports MissingRequiredDependency");
+    }
+
+    // 58. Optional Selection, Disabled Dep Confirmation, Embedded Skip, Pinned Version Conflict & Release Channels
+    {
+        hiko::GameProfile prof;
+        prof.mcVersion = "1.21.1";
+        prof.loader = hiko::LoaderType::Fabric;
+
+        hiko::DependencyCandidateCatalog cat;
+        cat.insert(makeMockProj("mainM", "MainMod"), {makeMockVer("mainM", "m1", "1.0.0", {"1.21.1"}, {"Fabric"}, {
+            makeDep("optLib", hiko::RemoteDependencyType::Optional),
+            makeDep("embLib", hiko::RemoteDependencyType::Embedded),
+            makeDep("disLib", hiko::RemoteDependencyType::Required)
+        })});
+        cat.insert(makeMockProj("optLib", "OptLib"), {makeMockVer("optLib", "ol1", "1.0.0", {"1.21.1"}, {"Fabric"})});
+        cat.insert(makeMockProj("disLib", "DisLib"), {makeMockVer("disLib", "dl1", "1.0.0", {"1.21.1"}, {"Fabric"})});
+
+        // DisLib is installed locally but DISABLED
+        hiko::ProfileContentSnapshot snap;
+        hiko::InstalledContentItem dis;
+        dis.relativePath = "mods/dislib.jar.disabled"; dis.fileName = "dislib.jar.disabled";
+        dis.displayName = "DisLib"; dis.enabled = false; dis.version = "1.0.0";
+        dis.providerId = "modrinth"; dis.projectId = "disLib"; dis.versionId = "dl1";
+        dis.compatStatus = hiko::LocalCompatStatus::Compatible;
+        snap.mods.push_back(dis);
+
+        hiko::DependencyResolutionRequest req;
+        req.profile = prof;
+        req.installedSnapshot = snap;
+        req.targets.push_back({hiko::ProviderId::Modrinth, "mainM", "m1", hiko::ContentType::Mod, {}, false, {}, false});
+
+        // Without opt-in confirmation, disabled dep blocks with DisabledDependencyNeedsConfirmation
+        const auto res1 = hiko::DependencyResolver::solve(req, cat);
+        CHECK(!res1.solved && res1.hasBlockingConflicts
+                  && res1.conflicts.first().kind == hiko::DependencyConflictKind::DisabledDependencyNeedsConfirmation,
+              "Disabled required dependency requires explicit user confirmation");
+        CHECK(res1.optionalChoices.size() == 1 && res1.optionalChoices.first().projectId == "optLib",
+              "Optional dependency surfaced in optionalChoices");
+
+        // With allowEnableDisabledKeys + selectedOptionalKeys -> solves with EnableDisabledDependency + InstallOptionalDependency
+        req.allowEnableDisabledKeys.insert("modrinth:disLib");
+        req.selectedOptionalKeys.insert("modrinth:optLib");
+        const auto res2 = hiko::DependencyResolver::solve(req, cat);
+        CHECK(res2.solved && !res2.hasBlockingConflicts, "Confirmed disabled-enable + optional selection solves cleanly");
+        bool sawEnable = false, sawOpt = false;
+        for (const auto& a : res2.actions) {
+            if (a.project.projectId == "disLib" && a.kind == hiko::PlannedActionKind::EnableDisabledDependency) sawEnable = true;
+            if (a.project.projectId == "optLib" && a.kind == hiko::PlannedActionKind::InstallOptionalDependency) sawOpt = true;
+        }
+        CHECK(sawEnable && sawOpt, "Plan includes EnableDisabledDependency and InstallOptionalDependency (embedded skipped)");
+
+        // Pinned dependency conflict: Main2 needs pinLib exact pl2, but pinLib is pinned at pl1!
+        hiko::DependencyCandidateCatalog pinCat;
+        pinCat.insert(makeMockProj("main2", "Main2"), {makeMockVer("main2", "m2", "1.0.0", {"1.21.1"}, {"Fabric"},
+                                                                   {makeDep("pinLib", hiko::RemoteDependencyType::Required, "pl2")})});
+        pinCat.insert(makeMockProj("pinLib", "PinLib"), {
+            makeMockVer("pinLib", "pl2", "2.0.0", {"1.21.1"}, {"Fabric"}),
+            makeMockVer("pinLib", "pl1", "1.0.0", {"1.21.1"}, {"Fabric"})
+        });
+        hiko::ProfileContentSnapshot pinSnap;
+        hiko::InstalledContentItem plInst;
+        plInst.relativePath = "mods/pinlib.jar"; plInst.displayName = "PinLib"; plInst.enabled = true;
+        plInst.providerId = "modrinth"; plInst.projectId = "pinLib"; plInst.versionId = "pl1"; plInst.version = "1.0.0";
+        plInst.compatStatus = hiko::LocalCompatStatus::Compatible;
+        pinSnap.mods.push_back(plInst);
+        hiko::ContentPinRecord pinRec;
+        pinRec.providerId = "modrinth"; pinRec.projectId = "pinLib"; pinRec.pinnedVersionId = "pl1"; pinRec.pinnedVersionNumber = "1.0.0";
+        hiko::DependencyResolutionRequest pinReq;
+        pinReq.profile = prof;
+        pinReq.installedSnapshot = pinSnap;
+        pinReq.pins.push_back(pinRec);
+        pinReq.targets.push_back({hiko::ProviderId::Modrinth, "main2", "m2", hiko::ContentType::Mod, {}, false, {}, false});
+        const auto pinRes = hiko::DependencyResolver::solve(pinReq, pinCat);
+        CHECK(!pinRes.solved && pinRes.conflicts.first().kind == hiko::DependencyConflictKind::PinnedDependencyConflict,
+              "Pinned dependency is NEVER silently overridden; reports PinnedDependencyConflict");
+
+        // Release channel filtering (Beta rejected under Release-only, accepted under Release|Beta)
+        hiko::DependencyCandidateCatalog chCat;
+        chCat.insert(makeMockProj("betaMod", "BetaMod"), {
+            makeMockVer("betaMod", "bm1", "1.0.0-beta.1", {"1.21.1"}, {"Fabric"}, {}, hiko::RemoteReleaseChannel::Beta)
+        });
+        hiko::DependencyResolutionRequest chReq;
+        chReq.profile = prof;
+        chReq.defaultAllowedChannels = hiko::ReleaseChannelFlag::Release;
+        chReq.targets.push_back({hiko::ProviderId::Modrinth, "betaMod", "", hiko::ContentType::Mod, {}, false, {}, false});
+        CHECK(!hiko::DependencyResolver::solve(chReq, chCat).solved, "Beta-only mod rejected when Release-only channel active");
+        chReq.defaultAllowedChannels = hiko::ReleaseChannelFlag::Release | hiko::ReleaseChannelFlag::Beta;
+        CHECK(hiko::DependencyResolver::solve(chReq, chCat).solved, "Beta mod accepted when Beta channel allowed");
+    }
+
+    // 59. Strict Compatibility (MC/Loader/LoaderVersion/Distribution/Modpack) & Removal Impact Analysis
+    {
+        hiko::GameProfile prof;
+        prof.mcVersion = "1.21.1";
+        prof.loader = hiko::LoaderType::Fabric;
+        prof.loaderVersion = "0.16.1";
+
+        hiko::DependencyCandidateCatalog cat;
+        cat.insert(makeMockProj("needNewLoader", "NeedNewLoader"), {makeMockVer("needNewLoader", "nl1", "1.0.0", {"1.21.1"}, {"Fabric"})});
+        cat.entries["modrinth:needNewLoader"].loaderVersionRequirementByVersionId["nl1"] = ">=0.16.5";
+        hiko::DependencyResolutionRequest req;
+        req.profile = prof;
+        req.targets.push_back({hiko::ProviderId::Modrinth, "needNewLoader", "nl1", hiko::ContentType::Mod, {}, false, {}, false});
+        const auto nlRes = hiko::DependencyResolver::solve(req, cat);
+        CHECK(!nlRes.solved && nlRes.conflicts.first().kind == hiko::DependencyConflictKind::IncompatibleLoaderVersion,
+              "Incompatible loader version requirement (>=0.16.5 vs 0.16.1) rejected cleanly");
+
+        // Removal / disable impact check (§17)
+        hiko::ProfileContentSnapshot snap;
+        hiko::InstalledContentItem lib;
+        lib.relativePath = "mods/fabric-api.jar"; lib.displayName = "Fabric API"; lib.modId = "fabric-api"; lib.enabled = true;
+        hiko::InstalledContentItem consumer;
+        consumer.relativePath = "mods/sodium-extra.jar"; consumer.displayName = "Sodium Extra"; consumer.modId = "sodium-extra"; consumer.enabled = true;
+        hiko::DeclaredDependency dd;
+        dd.modId = "fabric-api"; dd.versionRange = ">=0.100.0"; dd.required = true;
+        consumer.dependencies.push_back(dd);
+        snap.mods = {lib, consumer};
+
+        const auto depWarns = hiko::DependencyResolver::findDependentInstalledMods(snap, "mods/fabric-api.jar");
+        CHECK(depWarns.size() == 1 && depWarns.first().dependentModId == "sodium-extra",
+              "Removal/disable impact analysis identifies dependent installed mods");
+    }
+
+    std::cout << "hiko_models_test PASSED (all 59 Milestone 2.0–3.1A persistence, providers, SQLite v5 & deterministic dependency solver suites verified)\n";
     return 0;
 }

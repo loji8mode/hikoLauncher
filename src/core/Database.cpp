@@ -251,6 +251,34 @@ bool Database::runMigrations(QString* errorOut) {
         currentVer = 4;
     }
 
+    if (currentVer < 5) {
+        if (!db.transaction()) {
+            m_lastError = "Failed to start schema v5 migration transaction: " + db.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            return false;
+        }
+        if (!applyMigrationV5(db, errorOut)) {
+            db.rollback();
+            return false;
+        }
+        QSqlQuery mark(db);
+        mark.prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)");
+        mark.addBindValue(5);
+        mark.addBindValue(QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+        if (!mark.exec()) {
+            m_lastError = "Failed to record schema v5 migration: " + mark.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            db.rollback();
+            return false;
+        }
+        if (!db.commit()) {
+            m_lastError = "Failed to commit schema v5 migration: " + db.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            return false;
+        }
+        currentVer = 5;
+    }
+
     m_schemaVersion = currentVer;
     return true;
 }
@@ -502,6 +530,55 @@ bool Database::applyMigrationV4(QSqlDatabase& db, QString* errorOut) {
     for (const QString& sql : ddl) {
         if (!q.exec(sql)) {
             m_lastError = "Schema migration v4 failed: " + q.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            return false;
+        }
+    }
+    return true;
+}
+
+bool Database::applyMigrationV5(QSqlDatabase& db, QString* errorOut) {
+    const QStringList ddl = {
+        R"(
+        CREATE TABLE IF NOT EXISTS content_pins (
+            profile_id TEXT NOT NULL,
+            content_type INTEGER NOT NULL,
+            relative_path TEXT NOT NULL,
+            provider_id TEXT NOT NULL DEFAULT '',
+            project_id TEXT NOT NULL DEFAULT '',
+            pinned_version_id TEXT NOT NULL DEFAULT '',
+            pinned_version_number TEXT NOT NULL DEFAULT '',
+            exclude_from_bulk_updates INTEGER NOT NULL DEFAULT 1,
+            allowed_channels INTEGER NOT NULL DEFAULT 1,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (profile_id, content_type, relative_path)
+        )
+        )",
+        "CREATE INDEX IF NOT EXISTS idx_content_pins_profile ON content_pins(profile_id)",
+        R"(
+        CREATE TABLE IF NOT EXISTS content_update_cache (
+            profile_id TEXT NOT NULL,
+            content_type INTEGER NOT NULL,
+            relative_path TEXT NOT NULL,
+            provider_id TEXT NOT NULL DEFAULT '',
+            project_id TEXT NOT NULL DEFAULT '',
+            current_version_id TEXT NOT NULL DEFAULT '',
+            latest_version_id TEXT NOT NULL DEFAULT '',
+            latest_version_number TEXT NOT NULL DEFAULT '',
+            latest_channel INTEGER NOT NULL DEFAULT 0,
+            update_status INTEGER NOT NULL DEFAULT 0,
+            payload_json TEXT NOT NULL DEFAULT '{}',
+            checked_at_ms INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (profile_id, content_type, relative_path)
+        )
+        )",
+        "CREATE INDEX IF NOT EXISTS idx_content_update_cache_profile ON content_update_cache(profile_id)"
+    };
+
+    QSqlQuery q(db);
+    for (const QString& sql : ddl) {
+        if (!q.exec(sql)) {
+            m_lastError = "Schema migration v5 failed: " + q.lastError().text();
             if (errorOut) *errorOut = m_lastError;
             return false;
         }

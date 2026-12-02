@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(hikoLauncher VERSION 0.3.0 LANGUAGES CXX)
+project(hikoLauncher VERSION 0.3.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -60,6 +60,9 @@ set(HIKO_CORE_SOURCES
     src/core/ContentInstallService.cpp
     src/core/ContentBrowserManager.h
     src/core/ContentBrowserManager.cpp
+    src/core/DependencyModels.h
+    src/core/DependencyResolver.h
+    src/core/DependencyResolver.cpp
     src/core/MinecraftLaunchBuilder.h
     src/core/MinecraftLaunchBuilder.cpp
     src/core/MinecraftLauncherService.h
