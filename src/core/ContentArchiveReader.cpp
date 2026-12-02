@@ -770,6 +770,190 @@ bool ContentArchiveReader::createZipFromDirectory(const QString& sourceDir,
     return true;
 }
 
+bool ContentArchiveReader::inspectZipEntries(const QString& zipPath,
+                                             QVector<ZipEntryInfo>* entriesOut,
+                                             int maxEntries,
+                                             qint64 maxTotalBytes,
+                                             QString* errorOut) {
+    if (entriesOut) entriesOut->clear();
+    const QByteArray pathUtf8 = QFile::encodeName(zipPath);
+    unzFile uf = unzOpen64(pathUtf8.constData());
+    if (!uf) {
+        if (errorOut) *errorOut = "Unable to open ZIP archive: " + zipPath;
+        return false;
+    }
+
+    int count = 0;
+    qint64 totalBytes = 0;
+    int err = unzGoToFirstFile(uf);
+    while (err == UNZ_OK) {
+        if (++count > maxEntries) {
+            unzClose(uf);
+            if (errorOut) *errorOut = QString("Archive exceeds maximum entry limit (%1).").arg(maxEntries);
+            return false;
+        }
+        unz_file_info64 info{};
+        char nameBuf[2048];
+        if (unzGetCurrentFileInfo64(uf, &info, nameBuf, sizeof(nameBuf) - 1, nullptr, 0, nullptr, 0) != UNZ_OK) {
+            unzClose(uf);
+            if (errorOut) *errorOut = "Failed reading ZIP entry metadata.";
+            return false;
+        }
+        nameBuf[sizeof(nameBuf) - 1] = '\0';
+        ZipEntryInfo e;
+        e.rawPath = QString::fromUtf8(nameBuf);
+        e.uncompressedSize = static_cast<qint64>(info.uncompressed_size);
+        e.isDirectory = e.rawPath.endsWith('/');
+        e.isSymlink = isZipEntrySymlink(info);
+        e.isSafePath = isSafeZipEntryPath(e.rawPath, &e.normalizedPath);
+
+        totalBytes += e.uncompressedSize;
+        if (totalBytes > maxTotalBytes) {
+            unzClose(uf);
+            if (errorOut) *errorOut = QString("Archive uncompressed size exceeds safety cap (%1 MB).").arg(maxTotalBytes / (1024 * 1024));
+            return false;
+        }
+        if (entriesOut) entriesOut->push_back(std::move(e));
+        err = unzGoToNextFile(uf);
+    }
+
+    unzClose(uf);
+    return true;
+}
+
+bool ContentArchiveReader::createZipFromEntries(const QString& destZipPath,
+                                                const QVector<QPair<QString, QByteArray>>& memoryEntries,
+                                                const QVector<QPair<QString, QString>>& diskFileEntries,
+                                                QString* errorOut) {
+    const QFileInfo dstInfo(destZipPath);
+    if (!QDir().mkpath(dstInfo.absolutePath())) {
+        if (errorOut) *errorOut = "Cannot create destination directory for ZIP archive.";
+        return false;
+    }
+
+    const QString tmpZip = destZipPath + ".hiko-tmp";
+    if (QFile::exists(tmpZip)) QFile::remove(tmpZip);
+
+    const QByteArray tmpUtf8 = QFile::encodeName(tmpZip);
+    zipFile zf = zipOpen64(tmpUtf8.constData(), APPEND_STATUS_CREATE);
+    if (!zf) {
+        if (errorOut) *errorOut = "Failed to create temporary ZIP archive: " + tmpZip;
+        return false;
+    }
+
+    auto makeDate = [](const QDateTime& dt) {
+        zip_fileinfo zi{};
+        zi.tmz_date.tm_sec = dt.time().second();
+        zi.tmz_date.tm_min = dt.time().minute();
+        zi.tmz_date.tm_hour = dt.time().hour();
+        zi.tmz_date.tm_mday = dt.date().day();
+        zi.tmz_date.tm_mon = dt.date().month() - 1;
+        zi.tmz_date.tm_year = dt.date().year();
+        return zi;
+    };
+
+    QSet<QString> seen;
+    const QDateTime now = QDateTime::currentDateTimeUtc();
+    bool ok = true;
+
+    for (const auto& pair : memoryEntries) {
+        QString norm;
+        if (!isSafeZipEntryPath(pair.first, &norm) || norm.endsWith('/')) {
+            if (errorOut) *errorOut = "Refused unsafe archive entry path: " + pair.first;
+            ok = false;
+            break;
+        }
+        if (seen.contains(norm)) continue;
+        seen.insert(norm);
+
+        zip_fileinfo zi = makeDate(now);
+        const QByteArray nameUtf8 = norm.toUtf8();
+        if (zipOpenNewFileInZip64(zf, nameUtf8.constData(), &zi, nullptr, 0, nullptr, 0, nullptr,
+                                  Z_DEFLATED, Z_DEFAULT_COMPRESSION, 0) != ZIP_OK) {
+            if (errorOut) *errorOut = "Failed to open ZIP entry for writing: " + norm;
+            ok = false;
+            break;
+        }
+        if (!pair.second.isEmpty()
+            && zipWriteInFileInZip(zf, pair.second.constData(), static_cast<unsigned int>(pair.second.size())) != ZIP_OK) {
+            zipCloseFileInZip(zf);
+            if (errorOut) *errorOut = "Failed writing ZIP entry: " + norm;
+            ok = false;
+            break;
+        }
+        zipCloseFileInZip(zf);
+    }
+
+    if (ok) {
+        for (const auto& pair : diskFileEntries) {
+            QString norm;
+            if (!isSafeZipEntryPath(pair.first, &norm) || norm.endsWith('/')) {
+                if (errorOut) *errorOut = "Refused unsafe archive entry path: " + pair.first;
+                ok = false;
+                break;
+            }
+            if (seen.contains(norm)) continue;
+
+            const QFileInfo fi(pair.second);
+            if (!fi.exists() || !fi.isFile() || fi.isSymLink()) continue;
+            seen.insert(norm);
+
+            QFile in(fi.absoluteFilePath());
+            if (!in.open(QIODevice::ReadOnly)) {
+                if (errorOut) *errorOut = "Failed to read file for export: " + fi.fileName();
+                ok = false;
+                break;
+            }
+            zip_fileinfo zi = makeDate(fi.lastModified());
+            const QByteArray nameUtf8 = norm.toUtf8();
+            const int useZip64 = (fi.size() >= (1LL << 31)) ? 1 : 0;
+            if (zipOpenNewFileInZip64(zf, nameUtf8.constData(), &zi, nullptr, 0, nullptr, 0, nullptr,
+                                      Z_DEFLATED, Z_DEFAULT_COMPRESSION, useZip64) != ZIP_OK) {
+                if (errorOut) *errorOut = "Failed to open ZIP entry for writing: " + norm;
+                ok = false;
+                break;
+            }
+            char buf[32768];
+            while (!in.atEnd()) {
+                const qint64 n = in.read(buf, sizeof(buf));
+                if (n < 0) {
+                    if (errorOut) *errorOut = "Failed reading file during export: " + fi.fileName();
+                    ok = false;
+                    break;
+                }
+                if (n > 0 && zipWriteInFileInZip(zf, buf, static_cast<unsigned int>(n)) != ZIP_OK) {
+                    if (errorOut) *errorOut = "Failed writing ZIP entry: " + norm;
+                    ok = false;
+                    break;
+                }
+            }
+            zipCloseFileInZip(zf);
+            if (!ok) break;
+        }
+    }
+
+    if (zipClose(zf, nullptr) != ZIP_OK && ok) {
+        QFile::remove(tmpZip);
+        if (errorOut) *errorOut = "Failed to finalize ZIP archive.";
+        return false;
+    }
+    if (!ok) {
+        QFile::remove(tmpZip);
+        return false;
+    }
+    if (QFile::exists(destZipPath) && !QFile::remove(destZipPath)) {
+        QFile::remove(tmpZip);
+        if (errorOut) *errorOut = "Failed to replace destination ZIP archive.";
+        return false;
+    }
+    if (!QFile::rename(tmpZip, destZipPath)) {
+        QFile::remove(tmpZip);
+        if (errorOut) *errorOut = "Failed to move completed ZIP archive into place.";
+        return false;
+    }
+    return true;
+}
+
 bool ContentArchiveReader::gunzipBounded(const QByteArray& compressed,
                                          QByteArray& out,
                                          qint64 maxOutputBytes,

@@ -279,6 +279,34 @@ bool Database::runMigrations(QString* errorOut) {
         currentVer = 5;
     }
 
+    if (currentVer < 6) {
+        if (!db.transaction()) {
+            m_lastError = "Failed to start schema v6 migration transaction: " + db.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            return false;
+        }
+        if (!applyMigrationV6(db, errorOut)) {
+            db.rollback();
+            return false;
+        }
+        QSqlQuery mark(db);
+        mark.prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)");
+        mark.addBindValue(6);
+        mark.addBindValue(QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+        if (!mark.exec()) {
+            m_lastError = "Failed to record schema v6 migration: " + mark.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            db.rollback();
+            return false;
+        }
+        if (!db.commit()) {
+            m_lastError = "Failed to commit schema v6 migration: " + db.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            return false;
+        }
+        currentVer = 6;
+    }
+
     m_schemaVersion = currentVer;
     return true;
 }
@@ -579,6 +607,73 @@ bool Database::applyMigrationV5(QSqlDatabase& db, QString* errorOut) {
     for (const QString& sql : ddl) {
         if (!q.exec(sql)) {
             m_lastError = "Schema migration v5 failed: " + q.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            return false;
+        }
+    }
+    return true;
+}
+
+bool Database::applyMigrationV6(QSqlDatabase& db, QString* errorOut) {
+    // Additive migration v5 -> v6: modpack provenance tracking & persistent reusable content presets (§15-§16)
+    const QStringList ddl = {
+        R"(
+        CREATE TABLE IF NOT EXISTS modpack_provenance (
+            profile_id TEXT PRIMARY KEY,
+            format TEXT NOT NULL DEFAULT '',
+            provider_id TEXT NOT NULL DEFAULT '',
+            project_id TEXT NOT NULL DEFAULT '',
+            release_id TEXT NOT NULL DEFAULT '',
+            version_name TEXT NOT NULL DEFAULT '',
+            manifest_sha256 TEXT NOT NULL DEFAULT '',
+            manifest_json TEXT NOT NULL DEFAULT '',
+            managed_files_json TEXT NOT NULL DEFAULT '[]',
+            installed_at TEXT NOT NULL
+        )
+        )",
+        R"(
+        CREATE TABLE IF NOT EXISTS presets (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            icon_key TEXT NOT NULL DEFAULT 'sakura',
+            restricted_mc_version TEXT NOT NULL DEFAULT '',
+            restricted_loader INTEGER NOT NULL DEFAULT -1,
+            default_policy INTEGER NOT NULL DEFAULT 0,
+            default_channels INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        )",
+        R"(
+        CREATE TABLE IF NOT EXISTS preset_entries (
+            id TEXT PRIMARY KEY,
+            preset_id TEXT NOT NULL,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            content_type INTEGER NOT NULL DEFAULT 0,
+            display_name TEXT NOT NULL DEFAULT '',
+            provider_id TEXT NOT NULL DEFAULT '',
+            project_id TEXT NOT NULL DEFAULT '',
+            preferred_version_id TEXT NOT NULL DEFAULT '',
+            preferred_version_number TEXT NOT NULL DEFAULT '',
+            file_name TEXT NOT NULL DEFAULT '',
+            sha1 TEXT NOT NULL DEFAULT '',
+            sha512 TEXT NOT NULL DEFAULT '',
+            managed_local_path TEXT NOT NULL DEFAULT '',
+            version_policy INTEGER NOT NULL DEFAULT 0,
+            required INTEGER NOT NULL DEFAULT 1,
+            allowed_channels INTEGER NOT NULL DEFAULT 0,
+            config_relative_path TEXT NOT NULL DEFAULT '',
+            FOREIGN KEY (preset_id) REFERENCES presets(id) ON DELETE CASCADE
+        )
+        )",
+        "CREATE INDEX IF NOT EXISTS idx_preset_entries_preset ON preset_entries(preset_id, sort_order)"
+    };
+
+    QSqlQuery q(db);
+    for (const QString& sql : ddl) {
+        if (!q.exec(sql)) {
+            m_lastError = "Schema migration v6 failed: " + q.lastError().text();
             if (errorOut) *errorOut = m_lastError;
             return false;
         }

@@ -119,6 +119,8 @@ QString DataPaths::contentIconsCacheDir() const { return cacheDir() + "/content_
 QString DataPaths::remoteMediaCacheDir() const { return cacheDir() + "/remote_media"; }
 QString DataPaths::contentStagingDir() const { return cacheDir() + "/staging"; }
 QString DataPaths::contentJournalsDir() const { return cacheDir() + "/journals"; }
+QString DataPaths::modpackStagingDir() const { return cacheDir() + "/modpack_staging"; }
+QString DataPaths::presetsStorageDir() const { return m_rootDir + "/presets"; }
 QString DataPaths::providerSecretsFilePath() const { return databaseDir() + "/provider_secrets.ini"; }
 QString DataPaths::manifestCacheFilePath() const { return cacheDir() + "/mojang_version_manifest_v2.json"; }
 QString DataPaths::logsDir() const { return m_rootDir + "/logs"; }

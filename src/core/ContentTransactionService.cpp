@@ -270,9 +270,14 @@ bool ContentTransactionService::prepareJournalOps(const ContentTransactionPlan& 
         op.providerId = act.project.providerId;
         op.projectId = act.project.projectId;
         op.versionId = act.selectedVersion.versionId;
-        op.sourceUrl = act.selectedVersion.officialPageUrl.isEmpty()
-                           ? act.project.websiteUrl
-                           : act.selectedVersion.officialPageUrl;
+        const QString dlUrl = !act.selectedFile.downloadUrl.trimmed().isEmpty()
+                                  ? act.selectedFile.downloadUrl.trimmed()
+                                  : (act.selectedVersion.primaryFile() ? act.selectedVersion.primaryFile()->downloadUrl.trimmed() : QString());
+        op.sourceUrl = (act.project.providerId == ProviderId::Modrinth && dlUrl.contains("cdn.modrinth.com/data/", Qt::CaseInsensitive))
+                           ? dlUrl
+                           : (act.selectedVersion.officialPageUrl.isEmpty()
+                                  ? act.project.websiteUrl
+                                  : act.selectedVersion.officialPageUrl);
 
         if (act.kind == PlannedActionKind::EnableDisabledDependency) {
             op.opKind = "enable_disabled";

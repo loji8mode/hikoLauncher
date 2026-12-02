@@ -3003,8 +3003,8 @@ versionRange="[1.21.1,1.21.2)"
         QTemporaryDir v5Dir;
         hiko::Database db;
         QString err;
-        CHECK(db.open(v5Dir.path() + "/v5.sqlite", &err) && db.schemaVersion() == 5,
-              "Database opens cleanly at schema v5");
+        CHECK(db.open(v5Dir.path() + "/v5.sqlite", &err) && db.schemaVersion() >= 5,
+              "Database opens cleanly at schema v5+");
         QSqlQuery q(db.connection());
         CHECK(q.exec("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('content_pins','content_update_cache')"),
               "Query v5 tables");
@@ -3930,6 +3930,414 @@ versionRange="[1.21.1,1.21.2)"
         CHECK(warnsOnApp.isEmpty(), "Removing leaf mod Iris produces no dependent warnings");
     }
 
-    std::cout << "hiko_models_test PASSED (all 69 Milestone 2.0–3.1C persistence, resolver, transaction, update, pin & crash-recovery suites verified)\n";
+    // ================= MILESTONE 3.2A: MODPACK FORMATS, SAFETY, STAGED INSTALL, RECOVERY & EXPORT =================
+
+    // 70. Additive SQLite Schema v5 -> v6 Migration (modpack_provenance, presets, preset_entries)
+    {
+        QTemporaryDir v6Dir;
+        hiko::Database db;
+        QString err;
+        CHECK(db.open(v6Dir.path() + "/v6.sqlite", &err) && db.schemaVersion() == 6,
+              "Database opens cleanly at schema v6");
+        QSqlQuery q(db.connection());
+        CHECK(q.exec("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('modpack_provenance','presets','preset_entries')"),
+              "Query v6 tables");
+        int found = 0;
+        while (q.next()) ++found;
+        CHECK(found == 3, "All 3 v6 tables (modpack_provenance, presets, preset_entries) created cleanly");
+    }
+
+    // 71. Modrinth .mrpack Manifest Parsing, Env Filtering, Override Ordering & Safety Guards
+    {
+        QTemporaryDir mrDir;
+        const QString mrPath = mrDir.path() + "/sample.mrpack";
+        const QByteArray indexJson = R"JSON({
+            "formatVersion": 1,
+            "game": "minecraft",
+            "versionId": "1.2.3",
+            "name": "Hiko Test Pack",
+            "summary": "Lightweight test pack",
+            "dependencies": {
+                "minecraft": "1.21.1",
+                "fabric-loader": "0.16.10"
+            },
+            "files": [
+                {
+                    "path": "mods/sodium-0.6.0.jar",
+                    "hashes": { "sha1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "sha512": "bbbb" },
+                    "env": { "client": "required", "server": "unsupported" },
+                    "downloads": ["https://cdn.modrinth.com/data/AANobbMI/versions/ver1/sodium-0.6.0.jar"],
+                    "fileSize": 1024
+                },
+                {
+                    "path": "mods/optional-zoom.jar",
+                    "hashes": { "sha1": "cccccccccccccccccccccccccccccccccccccccc" },
+                    "env": { "client": "optional", "server": "unsupported" },
+                    "downloads": ["https://cdn.modrinth.com/data/zoom1234/versions/ver2/optional-zoom.jar"],
+                    "fileSize": 512
+                },
+                {
+                    "path": "mods/server-only.jar",
+                    "hashes": { "sha1": "dddddddddddddddddddddddddddddddddddddddd" },
+                    "env": { "client": "unsupported", "server": "required" },
+                    "downloads": ["https://cdn.modrinth.com/data/srv12345/versions/ver3/server-only.jar"],
+                    "fileSize": 256
+                }
+            ]
+        })JSON";
+
+        CHECK(makeZipArchive(mrPath, {
+            {"modrinth.index.json", indexJson},
+            {"overrides/config/pack.cfg", "mode=general\n"},
+            {"client-overrides/config/pack.cfg", "mode=client\n"},
+            {"server-overrides/config/server.cfg", "server=only\n"}
+        }), "Create test .mrpack");
+
+        const auto m = hiko::ModpackManifestParser::inspectArchive(mrPath);
+        CHECK(m.valid && m.format == hiko::ModpackFormat::ModrinthMrpack
+                  && m.mcVersion == "1.21.1" && m.loader == hiko::LoaderType::Fabric && m.loaderVersion == "0.16.10",
+              "Parsed Modrinth .mrpack dependencies & metadata accurately");
+        CHECK(m.requiredFileCount() == 1 && m.optionalFileCount() == 1 && m.excludedServerOnlyFileCount == 1,
+              "Separated required, optional, and excluded server-only files accurately");
+        CHECK(m.overrides.size() == 2 && !m.overrides[0].isClientSpecific && m.overrides[1].isClientSpecific
+                  && m.excludedServerOverrideCount == 1,
+              "Collected overrides/ before client-overrides/ and excluded server-overrides/");
+        CHECK(m.files[0].hasProviderIdentity && m.files[0].projectId == "AANobbMI" && m.files[0].versionId == "ver1",
+              "Extracted Modrinth CDN projectId & versionId attribution hint");
+
+        // Traversal path inside manifest files[] must be rejected
+        const QByteArray badTrav = R"JSON({
+            "formatVersion": 1, "game": "minecraft", "name": "Bad",
+            "dependencies": { "minecraft": "1.21.1" },
+            "files": [{ "path": "../evil.jar", "downloads": ["https://cdn.modrinth.com/evil.jar"] }]
+        })JSON";
+        CHECK(!hiko::ModpackManifestParser::parseModrinthIndexJson(badTrav).valid,
+              "Rejected path traversal inside modrinth.index.json");
+
+        // Quilt loader honestly rejected
+        const QByteArray quiltJson = R"JSON({
+            "formatVersion": 1, "game": "minecraft", "name": "QuiltPack",
+            "dependencies": { "minecraft": "1.21.1", "quilt-loader": "0.26.0" },
+            "files": []
+        })JSON";
+        const auto mq = hiko::ModpackManifestParser::parseModrinthIndexJson(quiltJson);
+        CHECK(!mq.valid && mq.errorMessage.contains("Quilt", Qt::CaseInsensitive),
+              "Honestly rejected unsupported Quilt loader in .mrpack");
+    }
+
+    // 72. CurseForge manifest.json Parsing & Deterministic Distribution-Restriction Resolution
+    {
+        const QByteArray cfJson = R"JSON({
+            "minecraft": {
+                "version": "1.20.1",
+                "recommendedRam": 4096,
+                "modLoaders": [{ "id": "forge-47.3.0", "primary": true }]
+            },
+            "manifestType": "minecraftModpack",
+            "manifestVersion": 1,
+            "name": "CF Forge Pack",
+            "version": "2.0",
+            "author": "Tester",
+            "files": [
+                { "projectID": 238222, "fileID": 5100001, "required": true },
+                { "projectID": 999999, "fileID": 5100002, "required": true },
+                { "projectID": 888888, "fileID": 5100003, "required": false }
+            ],
+            "overrides": "overrides"
+        })JSON";
+        const auto m = hiko::ModpackManifestParser::parseCurseForgeManifestJson(cfJson);
+        CHECK(m.valid && m.format == hiko::ModpackFormat::CurseForgeZip
+                  && m.mcVersion == "1.20.1" && m.loader == hiko::LoaderType::Forge && m.loaderVersion == "47.3.0"
+                  && m.recommendedJavaMajor == 17 && m.recommendedRamMb == 4096
+                  && m.requiredFileCount() == 2 && m.optionalFileCount() == 1,
+              "Parsed CurseForge manifest.json accurately");
+
+        // Apply deterministic metadata: file 5100001 downloadable, 5100002 restricted (allowModDistribution=false)
+        hiko::RemoteVersionInfo okVer;
+        okVer.providerId = hiko::ProviderId::CurseForge; okVer.projectId = "238222"; okVer.versionId = "5100001";
+        okVer.name = "JEI 15.2"; okVer.allowsDirectDownload = true;
+        {
+            hiko::RemoteVersionFile rf;
+            rf.fileName = "jei-1.20.1.jar";
+            rf.downloadUrl = "https://edge.forgecdn.net/files/5100/1/jei-1.20.1.jar";
+            rf.sha1 = "abc";
+            rf.sizeBytes = 2048;
+            rf.primary = true;
+            okVer.files = {rf};
+        }
+
+        hiko::RemoteVersionInfo restVer;
+        restVer.providerId = hiko::ProviderId::CurseForge; restVer.projectId = "999999"; restVer.versionId = "5100002";
+        restVer.name = "RestrictedMod"; restVer.allowsDirectDownload = false;
+        restVer.officialPageUrl = "https://www.curseforge.com/projects/999999/files/5100002";
+        {
+            hiko::RemoteVersionFile rf;
+            rf.fileName = "restricted.jar";
+            rf.sha1 = "def";
+            rf.sizeBytes = 1024;
+            rf.primary = true;
+            restVer.files = {rf};
+        }
+
+        const auto resolved = hiko::ModpackService::applyCurseForgeFileMetadata(m, {{"5100001", okVer}, {"5100002", restVer}});
+        CHECK(resolved.files[0].allowsDirectDownload && resolved.files[0].relativePath == "mods/jei-1.20.1.jar",
+              "Resolved downloadable CurseForge manifest entry");
+        CHECK(!resolved.files[1].allowsDirectDownload && !resolved.files[1].officialPageUrl.isEmpty(),
+              "Preserved CurseForge allowModDistribution restriction with official URL");
+    }
+
+    // 73. Unsupported Modpack Format Detection & Arbitrary ZIP Refusal
+    {
+        QTemporaryDir unsDir;
+        const QString prismZip = unsDir.path() + "/prism.zip";
+        CHECK(makeZipArchive(prismZip, {{"mmc-pack.json", "{}"}}), "Create Prism fixture");
+        const auto mPrism = hiko::ModpackManifestParser::inspectArchive(prismZip);
+        CHECK(!mPrism.valid && mPrism.format == hiko::ModpackFormat::UnsupportedPrismMultiMC,
+              "Explicitly identified unsupported Prism/MultiMC archive");
+
+        const QString pwZip = unsDir.path() + "/packwiz.zip";
+        CHECK(makeZipArchive(pwZip, {{"pack.toml", "name = 'x'"}}), "Create packwiz fixture");
+        const auto mPw = hiko::ModpackManifestParser::inspectArchive(pwZip);
+        CHECK(!mPw.valid && mPw.format == hiko::ModpackFormat::UnsupportedPackwiz,
+              "Explicitly identified unsupported packwiz archive");
+
+        const QString randZip = unsDir.path() + "/random.zip";
+        CHECK(makeZipArchive(randZip, {{"hello.txt", "world"}}), "Create arbitrary ZIP");
+        const auto mRand = hiko::ModpackManifestParser::inspectArchive(randZip);
+        CHECK(!mRand.valid && mRand.format == hiko::ModpackFormat::Unknown,
+              "Refused arbitrary non-modpack ZIP archive");
+    }
+
+    // 74. Staged Modpack Install, Override Precedence, Provenance & Profile Isolation
+    {
+        QTemporaryDir mpDir;
+        hiko::AppState st(mpDir.path(), false);
+        hiko::GameProfile existingProf;
+        existingProf.name = "Existing Vanilla";
+        existingProf.mcVersion = "1.21.4";
+        existingProf.loader = hiko::LoaderType::Vanilla;
+        const QString origPid = st.addProfile(existingProf, true);
+
+        const QString srcJar = mpDir.path() + "/demo-mod-1.0.jar";
+        CHECK(makeZipArchive(srcJar, {{"fabric.mod.json", R"({"schemaVersion":1,"id":"demomod","version":"1.0.0","name":"DemoMod"})"}}),
+              "Create valid mod JAR for modpack test");
+        const QString sha1 = hiko::DownloadManager::computeFileSha1(srcJar);
+        const QString sha512 = hiko::DownloadManager::computeFileSha512(srcJar);
+        const qint64 sz = QFileInfo(srcJar).size();
+
+        const QString mrPath = mpDir.path() + "/installable.mrpack";
+        const QByteArray idx = QString(R"JSON({
+            "formatVersion": 1, "game": "minecraft", "versionId": "1.0.0", "name": "Hiko Pack",
+            "dependencies": { "minecraft": "1.21.1", "fabric-loader": "0.16.10" },
+            "files": [{
+                "path": "mods/demo-mod-1.0.jar",
+                "hashes": { "sha1": "%1", "sha512": "%2" },
+                "env": { "client": "required", "server": "required" },
+                "downloads": ["https://cdn.modrinth.com/data/demoProj1/versions/demoVer1/demo-mod-1.0.jar"],
+                "fileSize": %3
+            }]
+        })JSON").arg(sha1, sha512).arg(sz).toUtf8();
+        CHECK(makeZipArchive(mrPath, {
+            {"modrinth.index.json", idx},
+            {"overrides/config/test.cfg", "from=general\n"},
+            {"client-overrides/config/test.cfg", "from=client\n"},
+            {"server-overrides/config/server_only.cfg", "nope=1\n"}
+        }), "Build installable .mrpack");
+
+        const auto manifest = hiko::ModpackManifestParser::inspectArchive(mrPath);
+        CHECK(manifest.valid, "Inspect installable .mrpack");
+
+        hiko::ModpackInstallOptions opts;
+        opts.profileName = "Hiko Pack Installed";
+        hiko::ModpackInstallResult res;
+        CHECK(st.modpackService().executeLocalModpackInstall(manifest, opts, {{"mods/demo-mod-1.0.jar", srcJar}}, &res)
+                  && res.ok && !res.createdProfileId.isEmpty(),
+              "Staged modpack installation created independent profile cleanly");
+
+        const auto* created = st.findTarget(res.createdProfileId);
+        CHECK(created != nullptr && created->origin == hiko::ProfileOrigin::Modpack
+                  && created->mcVersion == "1.21.1" && created->loader == hiko::LoaderType::Fabric
+                  && created->installState == hiko::ProfileInstallState::NotInstalled,
+              "Created profile registered as Modpack with exact MC/loader and honest NotInstalled runtime state");
+        CHECK(st.selectedTargetId() == origPid, "Current Home launch selection preserved unless user explicitly switches");
+
+        // Verify client-overrides overrode general overrides, and server-overrides excluded!
+        QFile cfg(created->gameDir + "/config/test.cfg");
+        CHECK(cfg.open(QIODevice::ReadOnly) && cfg.readAll() == "from=client\n",
+              "client-overrides/ applied cleanly after general overrides/");
+        CHECK(!QFileInfo::exists(created->gameDir + "/config/server_only.cfg"),
+              "server-overrides/ excluded from client modpack installation");
+
+        // Verify modpack provenance & file attribution
+        const auto prov = st.modpackService().provenanceForProfile(res.createdProfileId);
+        CHECK(prov.isValid() && prov.format == hiko::ModpackFormat::ModrinthMrpack
+                  && st.modpackService().isModpackManagedFile(res.createdProfileId, "mods/demo-mod-1.0.jar"),
+              "Modpack provenance persisted and distinguishes originally managed files");
+        const auto snap = st.installedContentService().snapshot(res.createdProfileId);
+        CHECK(snap.mods.size() == 1 && snap.mods[0].providerId == "modrinth"
+                  && snap.mods[0].projectId == "demoProj1" && snap.mods[0].versionId == "demoVer1",
+              "Modpack installed file recorded verified Modrinth attribution");
+    }
+
+    // 75. Modpack Failure Rollback & Interrupted Staged Profile Publication Startup Recovery
+    {
+        QTemporaryDir failDir;
+        const QString srcJar = failDir.path() + "/ok.jar";
+        CHECK(makeZipArchive(srcJar, {{"fabric.mod.json", R"({"schemaVersion":1,"id":"ok","version":"1.0"})"}}), "Create jar");
+        const QString mrPath = failDir.path() + "/pack.mrpack";
+        const QByteArray idx = QString(R"JSON({
+            "formatVersion": 1, "game": "minecraft", "versionId": "1.0", "name": "FailPack",
+            "dependencies": { "minecraft": "1.21.1", "fabric-loader": "0.16.10" },
+            "files": [{
+                "path": "mods/ok.jar",
+                "hashes": { "sha1": "%1" },
+                "downloads": ["https://cdn.modrinth.com/data/ok1/versions/v1/ok.jar"],
+                "fileSize": %2
+            }]
+        })JSON").arg(hiko::DownloadManager::computeFileSha1(srcJar)).arg(QFileInfo(srcJar).size()).toUtf8();
+        CHECK(makeZipArchive(mrPath, {{"modrinth.index.json", idx}}), "Create fail test mrpack");
+        const auto manifest = hiko::ModpackManifestParser::inspectArchive(mrPath);
+
+        {
+            hiko::AppState st(failDir.path(), false);
+            const int beforeCount = st.targets().size();
+
+            // 75a: Fault during Publishing rolls back staging & leaves zero partial profiles
+            st.modpackService().setTestFailAtPhase("Publishing");
+            hiko::ModpackInstallResult rPub;
+            CHECK(!st.modpackService().executeLocalModpackInstall(manifest, {}, {{"mods/ok.jar", srcJar}}, &rPub)
+                      && rPub.rolledBack && st.targets().size() == beforeCount,
+                  "Publishing failure rolled back cleanly without leaving partial profile");
+            st.modpackService().setTestFailAtPhase({});
+
+            // 75b: Simulate an interrupted startup journal + partial staged dir
+            const QString crashPid = "crash-modpack-id-1234";
+            const QString crashStage = st.dataPaths().modpackStagingDir() + "/mp-crash";
+            const QString crashProfDir = st.dataPaths().profileRootDir(crashPid);
+            QDir().mkpath(crashStage + "/game");
+            QDir().mkpath(crashProfDir + "/game");
+            QDir().mkpath(st.dataPaths().contentJournalsDir());
+            QJsonObject jo;
+            jo.insert("type", "modpack_install");
+            jo.insert("journalId", "mp-crash");
+            jo.insert("stagedProfileId", crashPid);
+            jo.insert("stagingDir", crashStage);
+            jo.insert("phase", "Publishing");
+            jo.insert("profileName", "Interrupted Pack");
+            QFile jf(st.dataPaths().contentJournalsDir() + "/modpack-mp-crash.json");
+            CHECK(jf.open(QIODevice::WriteOnly), "Write simulated interrupted modpack journal");
+            jf.write(QJsonDocument(jo).toJson());
+        }
+
+        // Reopen AppState -> startup recovery cleans both staging & partial profile dir!
+        hiko::AppState stReopen(failDir.path(), false);
+        CHECK(!QDir(stReopen.dataPaths().modpackStagingDir() + "/mp-crash").exists()
+                  && !QDir(stReopen.dataPaths().profileRootDir("crash-modpack-id-1234")).exists()
+                  && !QFileInfo::exists(stReopen.dataPaths().contentJournalsDir() + "/modpack-mp-crash.json"),
+              "Startup crash recovery cleaned interrupted modpack journal, staging dir, and incomplete profile dir");
+    }
+
+    // 76. Native hikoLauncher Profile Export & Import Round-Trip (Zero Secrets/Worlds by Default)
+    {
+        QTemporaryDir expDir;
+        hiko::AppState st(expDir.path(), false);
+        hiko::GameProfile p;
+        p.name = "Export Source";
+        p.mcVersion = "1.21.1";
+        p.loader = hiko::LoaderType::Fabric;
+        p.loaderVersion = "0.16.10";
+        const QString pid = st.addProfile(p, true);
+        const QString gDir = st.dataPaths().profileGameDir(pid);
+        QDir().mkpath(gDir + "/mods");
+        QDir().mkpath(gDir + "/config");
+        QDir().mkpath(gDir + "/saves/PrivateWorld");
+        QDir().mkpath(gDir + "/logs");
+
+        CHECK(makeZipArchive(gDir + "/mods/my-mod.jar", {{"fabric.mod.json", R"({"schemaVersion":1,"id":"mymod","version":"1.2.0","name":"MyMod"})"}}), "Create mod");
+        { QFile f(gDir + "/config/mymod.toml"); CHECK(f.open(QIODevice::WriteOnly), "Create config"); f.write("enabled = true\n"); }
+        { QFile f(gDir + "/saves/PrivateWorld/level.dat"); CHECK(f.open(QIODevice::WriteOnly), "Create private world"); f.write("world-bytes"); }
+        { QFile f(gDir + "/launcher_accounts.json"); CHECK(f.open(QIODevice::WriteOnly), "Create sensitive file"); f.write("SECRET_TOKEN"); }
+        st.installedContentService().refreshProfileSync(pid, true);
+
+        hiko::ProfileExportOptions eOpts;
+        eOpts.format = hiko::ProfileExportFormat::HikoProfileNative;
+        eOpts.destinationPath = expDir.path() + "/export.hikoprofile.zip";
+        eOpts.packName = "Exported Profile";
+        eOpts.includeWorlds = false; // Default excluded!
+        const auto eRes = st.modpackService().exportProfile(pid, eOpts);
+        CHECK(eRes.ok && eRes.embeddedFilesCount >= 2, "Native .hikoprofile.zip export succeeded");
+
+        const auto entries = hiko::ContentArchiveReader::listZipEntries(eOpts.destinationPath);
+        bool hasWorld = false, hasSecret = false, hasConfig = false;
+        for (const QString& e : entries) {
+            if (e.contains("PrivateWorld")) hasWorld = true;
+            if (e.contains("launcher_accounts.json") || e.contains("provider_secrets")) hasSecret = true;
+            if (e == "game/config/mymod.toml") hasConfig = true;
+        }
+        CHECK(!hasWorld && !hasSecret && hasConfig,
+              "Export excluded worlds by default and stripped sensitive files while preserving config");
+
+        // Re-import into isolated AppState
+        QTemporaryDir impDir;
+        hiko::AppState stImp(impDir.path(), false);
+        const auto impManifest = hiko::ModpackManifestParser::inspectArchive(eOpts.destinationPath);
+        CHECK(impManifest.valid && impManifest.format == hiko::ModpackFormat::HikoProfile
+                  && impManifest.mcVersion == "1.21.1" && impManifest.loader == hiko::LoaderType::Fabric,
+              "Inspected exported native profile archive cleanly");
+        hiko::ModpackInstallResult impRes;
+        CHECK(stImp.modpackService().executeLocalModpackInstall(impManifest, {}, {}, &impRes) && impRes.ok,
+              "Re-imported native profile cleanly into isolated environment");
+        const auto* impProf = stImp.findTarget(impRes.createdProfileId);
+        CHECK(impProf && QFileInfo::exists(impProf->gameDir + "/mods/my-mod.jar")
+                  && QFileInfo::exists(impProf->gameDir + "/config/mymod.toml"),
+              "Imported profile contains original mod and configuration file intact");
+    }
+
+    // 77. Modrinth .mrpack Export & Honest Unattributed File Reporting
+    {
+        QTemporaryDir mrExpDir;
+        hiko::AppState st(mrExpDir.path(), false);
+        hiko::GameProfile p;
+        p.name = "MR Export";
+        p.mcVersion = "1.21.1";
+        p.loader = hiko::LoaderType::Fabric;
+        p.loaderVersion = "0.16.10";
+        const QString pid = st.addProfile(p, true);
+        const QString gDir = st.dataPaths().profileGameDir(pid);
+        QDir().mkpath(gDir + "/mods");
+        QDir().mkpath(gDir + "/config");
+
+        const QString mrJar = gDir + "/mods/lithium-0.15.4.jar";
+        const QString locJar = gDir + "/mods/private-custom.jar";
+        CHECK(makeZipArchive(mrJar, {{"fabric.mod.json", R"({"schemaVersion":1,"id":"lithium","version":"0.15.4"})"}}), "Create attributed jar");
+        CHECK(makeZipArchive(locJar, {{"fabric.mod.json", R"({"schemaVersion":1,"id":"priv","version":"1.0"})"}}), "Create unattributed jar");
+        { QFile f(gDir + "/config/lithium.properties"); CHECK(f.open(QIODevice::WriteOnly), "Create config"); f.write("mixin=true\n"); }
+
+        st.installedContentService().refreshProfileSync(pid, true);
+        st.contentInstallService().recordProviderAttribution(
+            pid, hiko::LocalContentType::Mod, "mods/lithium-0.15.4.jar",
+            hiko::ProviderId::Modrinth, "gvQqBUqZ", "v154",
+            "https://cdn.modrinth.com/data/gvQqBUqZ/versions/v154/lithium-0.15.4.jar",
+            hiko::DownloadManager::computeFileSha1(mrJar),
+            hiko::DownloadManager::computeFileSha512(mrJar));
+        st.installedContentService().refreshProfileSync(pid, false);
+
+        hiko::ProfileExportOptions opts;
+        opts.format = hiko::ProfileExportFormat::ModrinthMrpack;
+        opts.destinationPath = mrExpDir.path() + "/out.mrpack";
+        opts.packName = "My MR Pack";
+        opts.includeUnattributedInOverrides = false;
+        const auto res = st.modpackService().exportProfile(pid, opts);
+        CHECK(res.ok && res.manifestReferencedCount == 1 && res.skippedUnexportableCount == 1
+                  && res.embeddedFilesCount == 1,
+              "Modrinth .mrpack export referenced Modrinth mod, embedded config, and honestly reported unattributed local mod");
+
+        const auto reInsp = hiko::ModpackManifestParser::inspectArchive(opts.destinationPath);
+        CHECK(reInsp.valid && reInsp.format == hiko::ModpackFormat::ModrinthMrpack
+                  && reInsp.files.size() == 1 && reInsp.overrides.size() == 1,
+              "Exported .mrpack re-parsed cleanly via ModpackManifestParser");
+    }
+
+    std::cout << "hiko_models_test PASSED (all 77 Milestone 2.0–3.2A persistence, resolver, transaction, update, modpack & export suites verified)\n";
     return 0;
 }

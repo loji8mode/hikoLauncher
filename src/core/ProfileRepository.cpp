@@ -159,7 +159,9 @@ QString ProfileRepository::createProfile(const GameProfile& input, QString* erro
     }
 
     GameProfile p = input;
-    p.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    if (p.id.trimmed().isEmpty() || !DataPaths::isValidProfileId(p.id) || findById(p.id) != nullptr) {
+        p.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    }
     p.name = cleanName;
     p.mcVersion = cleanVer;
     p.isInstance = (p.origin != ProfileOrigin::StandardVersion);

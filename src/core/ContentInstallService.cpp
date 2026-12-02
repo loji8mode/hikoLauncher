@@ -385,9 +385,10 @@ void ContentInstallService::finalizeStagedDownload(const DownloadBatchResult& dl
         m_contentService->refreshProfileSync(prev.profileId, false);
     }
 
-    const QString sourceUrl = !prev.project.websiteUrl.isEmpty()
-        ? prev.project.websiteUrl
-        : prev.selectedFile.downloadUrl;
+    const QString dlUrl = prev.selectedFile.downloadUrl.trimmed();
+    const QString sourceUrl = (prev.project.providerId == ProviderId::Modrinth && dlUrl.contains("cdn.modrinth.com/data/", Qt::CaseInsensitive))
+        ? dlUrl
+        : (!prev.project.websiteUrl.isEmpty() ? prev.project.websiteUrl : dlUrl);
     recordProviderAttribution(prev.profileId, res.localType, relPath,
                               prev.project.providerId, prev.project.projectId, prev.version.versionId,
                               sourceUrl, actualSha1, actualSha512);

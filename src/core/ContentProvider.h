@@ -110,6 +110,7 @@ public:
     // Secure local API key storage (0600 file; never logged or written to SQLite cache).
     bool setCurseForgeApiKey(const QString& apiKey, QString* errorOut = nullptr);
     bool hasCurseForgeApiKey() const;
+    QString curseForgeApiKeyForAuth() const { return m_curseForgeApiKey; }
     QString maskedCurseForgeApiKey() const;
     QString redactSecrets(const QString& text) const;
 

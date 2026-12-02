@@ -13,6 +13,15 @@ struct ZipReadResult {
     QString error;
 };
 
+struct ZipEntryInfo {
+    QString rawPath;
+    QString normalizedPath;
+    qint64 uncompressedSize = 0;
+    bool isDirectory = false;
+    bool isSymlink = false;
+    bool isSafePath = false;
+};
+
 struct WorldLevelDatInfo {
     bool valid = false;
     QString levelName;
@@ -49,6 +58,13 @@ public:
                                       int maxEntries = 8192,
                                       QString* errorOut = nullptr);
 
+    // Inspect ZIP entries with size, symlink, and path-safety details in one bounded pass.
+    static bool inspectZipEntries(const QString& zipPath,
+                                  QVector<ZipEntryInfo>* entriesOut,
+                                  int maxEntries = kDefaultMaxExtractFiles,
+                                  qint64 maxTotalBytes = kDefaultMaxExtractBytes,
+                                  QString* errorOut = nullptr);
+
     // Read a single entry from a ZIP/JAR with strict uncompressed byte limit.
     static ZipReadResult readZipEntry(const QString& zipPath,
                                       const QString& entryPath,
@@ -77,6 +93,13 @@ public:
                                        const QString& destZipPath,
                                        const QString& rootFolderNameInZip,
                                        QString* errorOut = nullptr);
+
+    // Safely package explicit in-memory entries (archivePath -> bytes) and disk files (archivePath -> absolutePath)
+    // into an atomic ZIP archive (rejects symlinks & unsafe entry paths).
+    static bool createZipFromEntries(const QString& destZipPath,
+                                     const QVector<QPair<QString, QByteArray>>& memoryEntries,
+                                     const QVector<QPair<QString, QString>>& diskFileEntries,
+                                     QString* errorOut = nullptr);
 
     // Bounded GZip decompression & compression (zlib).
     static bool gunzipBounded(const QByteArray& compressed,

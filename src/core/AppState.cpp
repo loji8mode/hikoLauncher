@@ -219,6 +219,65 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
     m_browserManager->setOfflineMode(m_offlineMode);
     m_updateService = std::make_unique<ContentUpdateService>(&m_database, &m_profileRepo, &m_contentService, m_browserManager.get(), this);
     connect(m_updateService.get(), &ContentUpdateService::logMessage, this, &AppState::addLog);
+    m_modpackService = std::make_unique<ModpackService>(&m_database, &m_paths, &m_profileRepo, &m_contentService, m_browserManager.get(), this);
+    connect(m_modpackService.get(), &ModpackService::logMessage, this, &AppState::addLog);
+    m_modpackService->recoverInterruptedModpackInstalls();
+    connect(m_modpackService.get(), &ModpackService::modpackInstallProgress, this,
+            [this](const QString& statusText, int percent, const DownloadBatchProgress& prog) {
+                TaskItem* existing = nullptr;
+                for (auto& t : m_tasks) {
+                    if (t.id == "task-modpack-install") { existing = &t; break; }
+                }
+                if (!existing) {
+                    TaskItem item;
+                    item.id = "task-modpack-install";
+                    item.category = "Modpack";
+                    m_tasks.prepend(item);
+                    existing = &m_tasks.first();
+                }
+                existing->title = statusText;
+                existing->targetName = "Modpack";
+                existing->state = TaskState::Active;
+                existing->progress = percent;
+                existing->downloadedText = QString("%1 MB").arg(prog.downloadedBytes / (1024.0 * 1024.0), 0, 'f', 2);
+                existing->totalText = prog.totalBytes > 0
+                                          ? QString("%1 MB").arg(prog.totalBytes / (1024.0 * 1024.0), 0, 'f', 2)
+                                          : QString("%1 files").arg(prog.totalFiles);
+                existing->speedText = prog.bytesPerSecond > 1024.0
+                                          ? QString("%1 MB/s").arg(prog.bytesPerSecond / (1024.0 * 1024.0), 0, 'f', 2)
+                                          : "Installing...";
+                existing->etaText = "—";
+                existing->errorDetails.clear();
+                emit tasksChanged();
+            });
+    connect(m_modpackService.get(), &ModpackService::modpackInstallFinished, this,
+            [this](const ModpackInstallResult& res) {
+                for (auto& t : m_tasks) {
+                    if (t.id == "task-modpack-install") {
+                        if (res.ok) {
+                            t.state = TaskState::Completed;
+                            t.progress = 100;
+                            t.speedText = "Done";
+                            t.etaText = "00:00";
+                            t.errorDetails.clear();
+                        } else if (res.cancelled) {
+                            t.state = TaskState::Cancelled;
+                            t.speedText = "—";
+                            t.etaText = "Cancelled";
+                        } else {
+                            t.state = TaskState::Failed;
+                            t.speedText = res.rolledBack ? "Rolled Back" : "Failed";
+                            t.etaText = "—";
+                            t.errorDetails = res.errorMessage;
+                        }
+                        emit tasksChanged();
+                        break;
+                    }
+                }
+                if (res.ok && !res.createdProfileId.isEmpty()) {
+                    emit targetsChanged();
+                }
+            });
     connect(m_browserManager.get(), &ContentBrowserManager::logMessage, this, &AppState::addLog);
     connect(&m_browserManager->registry(), &ContentProviderRegistry::providersChanged, this, &AppState::providersChanged);
     connect(&m_browserManager->installService(), &ContentInstallService::installProgress, this,

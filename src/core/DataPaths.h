@@ -48,6 +48,8 @@ public:
     QString remoteMediaCacheDir() const;
     QString contentStagingDir() const;
     QString contentJournalsDir() const;
+    QString modpackStagingDir() const;
+    QString presetsStorageDir() const;
     QString providerSecretsFilePath() const;
     QString manifestCacheFilePath() const;
     QString logsDir() const;

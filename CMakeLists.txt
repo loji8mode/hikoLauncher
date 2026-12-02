@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(hikoLauncher VERSION 0.3.1 LANGUAGES CXX)
+project(hikoLauncher VERSION 0.3.2 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -67,6 +67,11 @@ set(HIKO_CORE_SOURCES
     src/core/ContentTransactionService.cpp
     src/core/ContentUpdateService.h
     src/core/ContentUpdateService.cpp
+    src/core/ModpackModels.h
+    src/core/ModpackManifestParser.h
+    src/core/ModpackManifestParser.cpp
+    src/core/ModpackService.h
+    src/core/ModpackService.cpp
     src/core/MinecraftLaunchBuilder.h
     src/core/MinecraftLaunchBuilder.cpp
     src/core/MinecraftLauncherService.h
