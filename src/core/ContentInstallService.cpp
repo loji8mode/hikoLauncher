@@ -427,6 +427,7 @@ bool ContentInstallService::recordProviderAttribution(const QString& profileId,
                                                       const QString& sha1,
                                                       const QString& sha512) {
     if (!m_db || !m_db->isOpen() || profileId.isEmpty() || relativePath.isEmpty()) return false;
+    auto nonNull = [](const QString& s) -> QString { return s.isNull() ? QStringLiteral("") : s; };
     QSqlQuery q(m_db->connection());
     q.prepare("UPDATE content_metadata_cache SET "
               "provider_id = ?, project_id = ?, version_id = ?, source_url = ?, "
@@ -434,18 +435,18 @@ bool ContentInstallService::recordProviderAttribution(const QString& profileId,
               "sha512 = CASE WHEN length(?) > 0 THEN ? ELSE sha512 END, "
               "updated_at = ? "
               "WHERE profile_id = ? AND content_type = ? AND relative_path = ?");
-    q.addBindValue(providerIdKey(providerId));
-    q.addBindValue(projectId);
-    q.addBindValue(versionId);
-    q.addBindValue(sourceUrl);
-    q.addBindValue(sha1);
-    q.addBindValue(sha1);
-    q.addBindValue(sha512);
-    q.addBindValue(sha512);
+    q.addBindValue(nonNull(providerIdKey(providerId)));
+    q.addBindValue(nonNull(projectId));
+    q.addBindValue(nonNull(versionId));
+    q.addBindValue(nonNull(sourceUrl));
+    q.addBindValue(nonNull(sha1));
+    q.addBindValue(nonNull(sha1));
+    q.addBindValue(nonNull(sha512));
+    q.addBindValue(nonNull(sha512));
     q.addBindValue(QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
-    q.addBindValue(profileId);
+    q.addBindValue(nonNull(profileId));
     q.addBindValue(static_cast<int>(type));
-    q.addBindValue(relativePath);
+    q.addBindValue(nonNull(relativePath));
     return q.exec() && q.numRowsAffected() > 0;
 }
 

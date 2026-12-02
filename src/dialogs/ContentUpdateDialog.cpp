@@ -80,10 +80,10 @@ ContentUpdateDialog::ContentUpdateDialog(AppState* state,
     m_tree->setRootIsDecorated(true);
     m_tree->setAlternatingRowColors(true);
     m_tree->header()->setStretchLastSection(true);
-    m_tree->setColumnWidth(0, 215);
-    m_tree->setColumnWidth(1, 100);
-    m_tree->setColumnWidth(2, 115);
-    m_tree->setColumnWidth(3, 85);
+    m_tree->setColumnWidth(0, 185);
+    m_tree->setColumnWidth(1, 145);
+    m_tree->setColumnWidth(2, 165);
+    m_tree->setColumnWidth(3, 80);
     m_tree->setColumnWidth(4, 72);
     splitter->addWidget(m_tree);
 

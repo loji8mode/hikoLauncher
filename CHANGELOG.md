@@ -1,26 +1,31 @@
 # Changelog
 
+## [0.3.1] — 2026-12-02 — Milestone 3.1: Automatic Dependency Resolution and Safe Content Updates
+
+### Added
+- **Deterministic Dependency Resolver (`src/core/DependencyModels.h`, `DependencyResolver.h/.cpp`):**
+  - Unified normalized dependency model (`Required`, `Optional`, `Incompatible`, `Embedded`, `Unknown`), SemVer/Fabric and Maven version constraint matching, strict profile MC-version / loader / release-channel enforcement, and conservative provider-keyed matching (never matching solely by display name).
+  - Bounded deterministic backtracking solver (`DependencyResolver::solve`) handling transitive chains, deduplicated diamonds, consistent cycles, already-installed compatible dependency reuse, explicit confirmation for disabled dependencies, version-pin conflict protection, explicit incompatibilities, duplicate `modId` detection, topological install ordering, and `findDependentInstalledMods()` removal/disable warnings.
+  - Async BFS `DependencyResolutionCoordinator` wired to `ContentBrowserManager`.
+- **Journaled Transactional Multi-File Content Engine (`src/core/ContentTransactionService.h/.cpp`):**
+  - Reusable staged install/update transaction engine with per-profile lock, running-profile refusal, SHA-512/SHA-1 & ZIP/JAR archive validation, `QSaveFile` persistent journals (`cache/journals/txn-*.json`), backup-before-replace preserving `.jar.disabled` state, full automatic rollback on mid-commit failure, startup crash recovery (`recoverInterruptedTransactions()`), and post-commit verified SQLite attribution + `content_pins` path migration.
+- **Safe Compatible Content Updates, Pinning & SQLite Schema v5 (`src/core/ContentUpdateService.h/.cpp`, `Database.h/.cpp`):**
+  - Additive transactional SQLite **schema v4 → v5** migration adding `content_pins` and `content_update_cache`.
+  - Pure deterministic `ContentUpdateService::evaluateItemUpdate` respecting profile MC version, loader, and global/per-item Release/Beta/Alpha channel preferences, ordering releases by authoritative ISO-8601 `publishedAt` (immune to lexicographic filename traps), preserving pins (`Pinned` status excludes item from bulk while surfacing newer releases), never silently switching providers, and honestly classifying `UnknownSource`, `ManualOnly`, `DistributionRestricted`, and `UnavailableOffline` (never claiming "Up to date" offline).
+  - Unified `buildUpdateResolutionRequest()` resolving individual and bulk `Update All` changes together through `DependencyResolutionCoordinator` and `ContentTransactionService`.
+- **Upgraded Native Qt Widgets UI (Zero Web Views):**
+  - Upgraded `DependencyDialog` to grouped preview sections (Main Content, New Required Dependencies, Updates/Enabling, checkable Optional Dependencies, Already Satisfied, Conflicts & Unresolved), wired from both Browse `Install` and `ContentDetailDialog::Install Selected Version`.
+  - Added `ContentUpdateDialog` (unified Individual & Bulk `Update All` preview with grouped tree, combined dependency plan summary, and native rendered Markdown release changelog).
+  - Wired real `Check Updates`, `Update All (N)`, inline `Update`, `[Pinned]`, per-item `Pin / Unpin` & `Allowed Release Channels`, and dependent-mod disable/remove warnings into both **Browse** and **Profile Editor → Mods**.
+  - Added persistent **Default Update Release Channels** selector into **Settings → Content Sources**.
+- **Verification & M3.0 Gap Closures:**
+  - Expanded automated test suite from 53 to **69 suites** (`0` compiler warnings, `0` runtime warnings).
+  - Live-verified on Arch Linux / KohikoDE (`--verify-m31`): 5 real Minecraft launches (Fabric `1.21.1` Iris+Sodium auto-dep, Forge `1.20.1` Waystones+Balm auto-dep with managed Java 17, NeoForge `1.21.1` Waystones+Balm auto-dep, Fabric `1.21.1` post-update after Bulk Update with pinned FerriteCore + Individual Update, and Vanilla `1.21.4` regression), mid-commit rollback + disposable world/config preservation, actual GitHub & Direct HTTPS JAR download + local inspection, disposable world Export/Delete/Re-Import, KohikoDE `DirectoryOpener`, and 6 visually inspected Dark & Light screenshots.
+
 ## [0.3.0] — 2026-12-02 — Milestone 3.0: Real Unified Content Browser
 
 ### Added
-- **Unified Online Content Provider Infrastructure (`src/core/ContentProviderModels.h`, `ProviderCache.*`, `RemoteMediaCache.*`, `ContentProvider.*`, `ContentInstallService.*`, `ContentBrowserManager.*`):**
-  - Additive transactional SQLite **schema v4** migration adding `provider_api_cache` (bounded 32 MiB TTL/offline cache), `provider_configs` (persisted enable/priority), and `project_identity_links`.
-  - Bounded 64 MiB asynchronous HTTPS image cache (`RemoteMediaCache`) with magic-byte validation and zero `Qt6::Gui` dependency inside `hiko_core`.
-  - `ContentProviderRegistry` with owner-only `0600` local secret storage (`provider_secrets.ini`), environment variable support (`HIKO_CURSEFORGE_API_KEY`), secret redaction, and conservative `CanonicalIdentityMatcher` (merges cross-provider cards ONLY on verified links or identical normalized upstream repository URLs, never by name).
-  - 11-step staged `ContentInstallService` reusing `DownloadManager` (now with streaming SHA-512 + custom headers + safe destructor cleanup) and `InstalledContentService`: preview, dependency inspection, running-profile lock, Modpack Milestone 3.2 refusal, collision refusal, offline refusal, SHA-512/SHA-1/ZIP verification, atomic publish, SQLite attribution, and immediate UI sync.
-- **Modrinth API v2 Provider (`src/core/ModrinthProvider.*`):**
-  - Real search, facets (Mods, Shaders, Resource Packs, Data Packs, Modpacks), sorting, pagination, project details + team members + gallery, versions + dependencies + SHA-512/SHA-1 files, `POST /v2/version_files` batch hash identification, rate-limit handling, cancellation, stale-response rejection, live `testConnection()`, and offline cache fallback.
-- **CurseForge Core API v1 Provider (`src/core/CurseForgeProvider.*`):**
-  - Legitimate user-configured `x-api-key` authentication (zero embedded/borrowed keys; honest `Requires Configuration` state when absent), search/details/files parsing, HTML `<script>`/`<style>`/`<iframe>` stripping to safe plain text, strict `allowModDistribution == false` & null `downloadUrl` handling (`Open Official Page`), and whitespace-stripped MurmurHash2 fingerprinting.
-- **GitHub Releases, GitLab Releases & Direct HTTPS URL Sources (`src/core/RepoDirectProvider.*`):**
-  - GitHub REST API v3 repo/release inspection (`owner/repo` or HTTPS URL), GitLab REST API v4 project/subgroup release inspection, and strict `https://` Direct URL validation (rejecting `http://`, `file://`, credentials, traversal, and non-archive extensions), marking compatibility honestly as `Unknown` until locally inspected.
-- **Real Unified Browse UI, Native Project Details & Settings → Content Sources:**
-  - Replaced mock Browse catalog with live debounced `ContentBrowserManager` search, async icons, pagination, `Repo / URL...` workflow, dynamic offline/cache/rate-limit/filter-override banners, and live `Installed <ver>` badges synced with the independent right-side Installed Content panel.
-  - Upgraded `ContentDetailDialog` (native Qt Widgets only — zero web views; safe Markdown/plain rendering, clickable gallery, release selector, honest dependency inspector with `View Dependency` drill-down, verified source switcher) and `DependencyDialog` (real async download & install confirmation).
-  - Wired **Settings → Content Sources** to `ContentProviderRegistry` (real toggle, priority swap, live `Test Connection`, `Clear Provider Cache`, `Reset Defaults`, masked CurseForge API key Save/Clear) and wired content download progress/cancellation into the bottom-bar **Downloads** queue.
-- **Verification & M2.4 Gap Closures:**
-  - Expanded automated test suite from 44 to **53 suites** (`0` compiler warnings, `0` runtime warnings).
-  - Live-verified on Arch Linux / KohikoDE (`--verify-browser`): Modrinth search (`210 ms` cold / `0 ms` cached), Modrinth Mod/Resource Pack/Shader Pack installs, SHA-512 hash lookup, GitHub `CaffeineMC/lithium` (24 releases), offline cache fallback, real Fabric `1.21.1` + Lithium launch, real **Forge `1.20.1`** FerriteCore enable → disable → re-enable launches, real **NeoForge `1.21.1`** (`21.1.219`) FerriteCore enable → disable → re-enable launches, and Vanilla `1.21.4` regression.
+- Unified `hiko_core` provider infrastructure, SQLite schema v4, Modrinth API v2, CurseForge Core API v1 adapter, GitHub/GitLab/Direct HTTPS sources, `RemoteMediaCache`, `ContentInstallService`, real Browse UI & Settings → Content Sources, 53 automated suites, and 8 live Minecraft launches.
 
 ## [0.2.4] — 2026-12-02 — Milestone 2.4: Real Installed Content Management
 

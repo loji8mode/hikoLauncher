@@ -175,13 +175,14 @@ bool ContentUpdateService::pinItemVersion(const QString& profileId,
             exclude_from_bulk_updates = excluded.exclude_from_bulk_updates,
             updated_at = excluded.updated_at
     )");
-    q.addBindValue(profileId);
+    auto nonNull = [](const QString& s) -> QString { return s.isNull() ? QStringLiteral("") : s; };
+    q.addBindValue(nonNull(profileId));
     q.addBindValue(static_cast<int>(item.type));
-    q.addBindValue(item.relativePath);
-    q.addBindValue(item.providerId);
-    q.addBindValue(item.projectId);
-    q.addBindValue(verId);
-    q.addBindValue(verNum);
+    q.addBindValue(nonNull(item.relativePath));
+    q.addBindValue(nonNull(item.providerId));
+    q.addBindValue(nonNull(item.projectId));
+    q.addBindValue(nonNull(verId));
+    q.addBindValue(nonNull(verNum));
     q.addBindValue(excludeFromBulk ? 1 : 0);
     q.addBindValue(existing.allowedChannels.toInt() > 0 ? existing.allowedChannels.toInt() : m_defaultChannels.toInt());
     q.addBindValue(QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
@@ -229,13 +230,14 @@ bool ContentUpdateService::setItemAllowedChannels(const QString& profileId,
             allowed_channels = excluded.allowed_channels,
             updated_at = excluded.updated_at
     )");
-    q.addBindValue(profileId);
+    auto nonNull = [](const QString& s) -> QString { return s.isNull() ? QStringLiteral("") : s; };
+    q.addBindValue(nonNull(profileId));
     q.addBindValue(static_cast<int>(item.type));
-    q.addBindValue(item.relativePath);
-    q.addBindValue(item.providerId);
-    q.addBindValue(item.projectId);
-    q.addBindValue(existing.pinnedVersionId);
-    q.addBindValue(existing.pinnedVersionNumber);
+    q.addBindValue(nonNull(item.relativePath));
+    q.addBindValue(nonNull(item.providerId));
+    q.addBindValue(nonNull(item.projectId));
+    q.addBindValue(nonNull(existing.pinnedVersionId));
+    q.addBindValue(nonNull(existing.pinnedVersionNumber));
     q.addBindValue(existing.excludeFromBulkUpdates ? 1 : 0);
     q.addBindValue(channels.toInt());
     q.addBindValue(QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
@@ -623,14 +625,15 @@ void ContentUpdateService::saveReportToDb(const ProfileUpdateReport& report) {
                 payload_json = excluded.payload_json,
                 checked_at_ms = excluded.checked_at_ms
         )");
-        q.addBindValue(report.profileId);
+        auto nonNull = [](const QString& s) -> QString { return s.isNull() ? QStringLiteral("") : s; };
+        q.addBindValue(nonNull(report.profileId));
         q.addBindValue(static_cast<int>(e.installedItem.type));
-        q.addBindValue(e.installedItem.relativePath);
-        q.addBindValue(e.installedItem.providerId);
-        q.addBindValue(e.installedItem.projectId);
-        q.addBindValue(e.currentVersionId);
-        q.addBindValue(e.latestEligibleVersion.versionId);
-        q.addBindValue(e.latestEligibleVersion.versionNumber);
+        q.addBindValue(nonNull(e.installedItem.relativePath));
+        q.addBindValue(nonNull(e.installedItem.providerId));
+        q.addBindValue(nonNull(e.installedItem.projectId));
+        q.addBindValue(nonNull(e.currentVersionId));
+        q.addBindValue(nonNull(e.latestEligibleVersion.versionId));
+        q.addBindValue(nonNull(e.latestEligibleVersion.versionNumber));
         q.addBindValue(static_cast<int>(e.latestEligibleVersion.channel));
         q.addBindValue(static_cast<int>(e.status));
         q.addBindValue(QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact)));

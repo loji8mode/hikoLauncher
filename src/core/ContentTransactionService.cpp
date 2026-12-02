@@ -738,8 +738,21 @@ ContentTransactionResult ContentTransactionService::validateAndCommit(JournalSta
             ++res.installedCount;
         }
         res.installedRelativePaths << op.newRelativePath;
+    }
 
-        if (m_installService) {
+    j.phase = "Committed";
+    writeJournalFile(j);
+    cleanupJournalArtifacts(j);
+
+    // 1) Scan committed files into SQLite content_metadata_cache so rows exist before writing attribution
+    if (m_contentService) {
+        m_contentService->refreshProfileSync(j.profileId, false);
+    }
+
+    // 2) Record verified provider attribution (provider_id, project_id, version_id, source_url, sha1, sha512)
+    if (m_installService) {
+        for (const auto& op : j.ops) {
+            if (op.opKind == "enable_disabled") continue;
             const QString sha1 = op.expectedSha1.isEmpty() ? DownloadManager::computeFileSha1(op.targetPath) : op.expectedSha1;
             const QString sha512 = op.expectedSha512.isEmpty() ? DownloadManager::computeFileSha512(op.targetPath) : op.expectedSha512;
             m_installService->recordProviderAttribution(j.profileId, op.localType, op.newRelativePath,
@@ -748,10 +761,7 @@ ContentTransactionResult ContentTransactionService::validateAndCommit(JournalSta
         }
     }
 
-    j.phase = "Committed";
-    writeJournalFile(j);
-    cleanupJournalArtifacts(j);
-
+    // 3) Reload in-memory snapshot with freshly persisted provider attribution
     if (m_contentService) {
         m_contentService->refreshProfileSync(j.profileId, false);
     }

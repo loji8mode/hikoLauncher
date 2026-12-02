@@ -614,13 +614,14 @@ QWidget* InstanceVersionEditorDialog::buildModsPage() {
 
     // Action Bar
     auto* bar = new QHBoxLayout();
-    bar->setSpacing(6);
+    bar->setSpacing(4);
     auto* addLocalBtn = new QPushButton("+ Local JAR", page);
     addLocalBtn->setObjectName("PrimaryBtn");
     auto* refreshModsBtn = new QPushButton("Refresh", page);
     auto* enableBtn = new QPushButton("Enable", page);
     auto* disableBtn = new QPushButton("Disable", page);
-    auto* copyBtn = new QPushButton("Copy to Profile...", page);
+    auto* copyBtn = new QPushButton("Copy...", page);
+    copyBtn->setToolTip("Copy selected mod(s) to another profile");
     auto* detailsBtn = new QPushButton("Details", page);
     m_checkModUpdatesBtn = new QPushButton("Check Updates", page);
     m_checkModUpdatesBtn->setToolTip("Check Modrinth & configured providers for compatible updates");
@@ -629,7 +630,8 @@ QWidget* InstanceVersionEditorDialog::buildModsPage() {
     m_updateAllModsBtn->setToolTip("Preview and apply all compatible unpinned updates together");
     auto* removeBtn = new QPushButton("Remove", page);
     removeBtn->setObjectName("DangerBtn");
-    auto* openModsDir = new QPushButton("Open Mods Folder", page);
+    auto* openModsDir = new QPushButton("Folder", page);
+    openModsDir->setToolTip("Open this profile's mods folder in file manager");
 
     bar->addWidget(addLocalBtn);
     bar->addWidget(refreshModsBtn);

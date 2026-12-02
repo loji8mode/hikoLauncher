@@ -107,10 +107,10 @@ DependencyDialog::DependencyDialog(const RemoteProjectSummary& project,
     m_planTree->setAlternatingRowColors(true);
     m_planTree->setUniformRowHeights(false);
     m_planTree->header()->setStretchLastSection(true);
-    m_planTree->setColumnWidth(0, 210);
-    m_planTree->setColumnWidth(1, 95);
-    m_planTree->setColumnWidth(2, 115);
-    m_planTree->setColumnWidth(3, 85);
+    m_planTree->setColumnWidth(0, 195);
+    m_planTree->setColumnWidth(1, 80);
+    m_planTree->setColumnWidth(2, 185);
+    m_planTree->setColumnWidth(3, 82);
     m_planTree->setColumnWidth(4, 72);
     root->addWidget(m_planTree, 1);
 

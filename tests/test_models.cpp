@@ -3385,6 +3385,15 @@ versionRange="[1.21.1,1.21.2)"
                   && !QFileInfo::exists(modsDir + "/cool-mod-2.0.jar")
                   && QFileInfo::exists(modsDir + "/cool-mod-2.0.jar.disabled"),
               "Old version removed (no duplicates) and disabled state preserved (.jar.disabled)");
+        const auto postUpdSnap = st.installedContentService().snapshot(pid);
+        bool foundAttributed = false;
+        for (const auto& m : postUpdSnap.mods) {
+            if (m.relativePath == "mods/cool-mod-2.0.jar.disabled"
+                && m.providerId == "modrinth" && m.projectId == "coolMod" && m.versionId == "cm2") {
+                foundAttributed = true;
+            }
+        }
+        CHECK(foundAttributed, "Transaction persisted verified SQLite provider attribution immediately on commit");
     }
 
     // 61. Checksum Mismatch Refusal & Mid-Commit Partial Failure Full Rollback
