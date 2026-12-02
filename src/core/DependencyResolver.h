@@ -55,6 +55,7 @@ public:
     void startResolution(const DependencyResolutionRequest& request);
     void cancel();
     bool isRunning() const { return m_running; }
+    const DependencyCandidateCatalog& catalog() const { return m_catalog; }
 
 signals:
     void progressMessage(const QString& statusText);

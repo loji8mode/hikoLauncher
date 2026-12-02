@@ -394,29 +394,25 @@ ContentBrowserPage::ContentBrowserPage(AppState* state, QWidget* parent)
 
     connect(m_applyPresetBtn, &QPushButton::clicked, this, [this]() {
         const QString pid = m_presetCombo->currentData().toString();
-        for (const auto& tpl : m_state->templates()) {
-            if (tpl.id == pid) {
-                ApplyTemplatePreviewDialog dlg(tpl, m_state, m_targetProfileId, this);
-                if (dlg.exec() == QDialog::Accepted) {
-                    QMessageBox::information(
-                        this, "Preset Application (Planned)",
-                        QString("Preset '%1' preview confirmed for %2.\nReal online content downloads and dependency resolution are planned for a future milestone.")
-                            .arg(tpl.name, dlg.selectedTargetName()));
-                }
-                return;
-            }
-        }
+        const auto* preset = m_state->presetService().findPreset(pid);
+        if (!preset) return;
+        ApplyTemplatePreviewDialog dlg(*preset, m_state, m_targetProfileId, this);
+        dlg.exec();
     });
 
     connect(presetMenuBtn, &QPushButton::clicked, this, [this, presetMenuBtn]() {
         const QString pid = m_presetCombo->currentData().toString();
-        const TemplateItem* curTpl = nullptr;
-        for (const auto& t : m_state->templates()) if (t.id == pid) { curTpl = &t; break; }
+        const ContentPreset* curPreset = m_state->presetService().findPreset(pid);
 
         QMenu menu(this);
         menu.addAction("Create New Preset...", [this]() {
-            TemplateEditorDialog dlg(nullptr, this);
-            if (dlg.exec() == QDialog::Accepted) m_state->addTemplate(dlg.resultTemplate());
+            TemplateEditorDialog dlg(m_state, nullptr, this);
+            if (dlg.exec() == QDialog::Accepted) {
+                QString err;
+                if (m_state->presetService().createPreset(dlg.resultPreset(), &err).isEmpty()) {
+                    QMessageBox::warning(this, "Create Preset Failed", err);
+                }
+            }
         });
         menu.addAction("Create Preset from Current Profile...", [this]() {
             const auto* prof = targetProfile();
@@ -425,28 +421,96 @@ ContentBrowserPage::ContentBrowserPage(AppState* state, QWidget* parent)
             const QString name = QInputDialog::getText(this, "Create Preset from Profile", "Preset name:",
                                                        QLineEdit::Normal, prof->name + " Preset", &ok);
             if (ok && !name.trimmed().isEmpty()) {
-                m_state->createPresetFromProfile(prof->id, name);
+                QString err;
+                if (m_state->presetService().createPresetFromProfile(prof->id, name.trimmed(), false, &err).isEmpty()) {
+                    QMessageBox::warning(this, "Create Preset Failed", err);
+                } else {
+                    emit m_state->toastRequested("Preset Created", QString("Saved reusable preset '%1'.").arg(name.trimmed()));
+                }
             }
         });
+        QStringList selInstalledRels;
+        for (auto* it : m_installedList->selectedItems()) selInstalledRels << it->data(Qt::UserRole).toString();
+        if (!selInstalledRels.isEmpty()) {
+            menu.addAction(QString("Create Preset from Selected Content (%1)...").arg(selInstalledRels.size()),
+                           [this, selInstalledRels]() {
+                               const auto* prof = targetProfile();
+                               if (!prof) return;
+                               bool ok = false;
+                               const QString name = QInputDialog::getText(this, "Create Preset from Selection", "Preset name:",
+                                                                          QLineEdit::Normal, "Custom Selection Preset", &ok);
+                               if (ok && !name.trimmed().isEmpty()) {
+                                   QString err;
+                                   if (m_state->presetService().createPresetFromSelectedItems(
+                                           prof->id, selInstalledRels, name.trimmed(), &err).isEmpty()) {
+                                       QMessageBox::warning(this, "Create Preset Failed", err);
+                                   }
+                               }
+                           });
+        }
         menu.addSeparator();
-        if (curTpl) {
-            TemplateItem copy = *curTpl;
-            menu.addAction("Edit Selected Preset...", [this, copy]() {
-                TemplateEditorDialog dlg(&copy, this);
-                if (dlg.exec() == QDialog::Accepted) m_state->updateTemplate(dlg.resultTemplate());
+        menu.addAction("Import Preset (.hikopreset.zip)...", [this]() {
+            const QString f = QFileDialog::getOpenFileName(
+                this, "Import Preset Archive", QString(), "hikoLauncher Presets (*.hikopreset.zip *.zip);;All Files (*)");
+            if (f.isEmpty()) return;
+            const auto res = m_state->presetService().importPreset(f);
+            if (!res.ok) {
+                QMessageBox::warning(this, "Import Preset Failed", res.errorMessage);
+                return;
+            }
+            QString msg = QString("Imported preset '%1' (%2 entries).").arg(res.preset.name).arg(res.preset.entries.size());
+            if (!res.missingLocalFiles.isEmpty()) {
+                msg += QString("\n\nWarning — %1 local file(s) were missing from the archive:\n• %2")
+                           .arg(res.missingLocalFiles.size()).arg(res.missingLocalFiles.join("\n• "));
+            }
+            QMessageBox::information(this, "Preset Imported", msg);
+        });
+        if (curPreset) {
+            ContentPreset copy = *curPreset;
+            menu.addAction("Export Selected Preset...", [this, pid, copy]() {
+                const QString defName = QDir::homePath() + "/" + copy.name.simplified().replace(' ', '_') + ".hikopreset.zip";
+                const QString dst = QFileDialog::getSaveFileName(this, "Export Preset Archive", defName,
+                                                                 "hikoLauncher Presets (*.hikopreset.zip *.zip)");
+                if (dst.isEmpty()) return;
+                QString err;
+                if (!m_state->presetService().exportPreset(pid, dst, &err)) {
+                    QMessageBox::warning(this, "Export Preset Failed", err);
+                } else {
+                    emit m_state->toastRequested("Preset Exported", QString("Exported '%1'.").arg(copy.name));
+                }
             });
-            menu.addAction("Rename Preset...", [this, copy]() mutable {
+            menu.addSeparator();
+            menu.addAction("Edit Selected Preset...", [this, copy]() {
+                TemplateEditorDialog dlg(m_state, &copy, this);
+                if (dlg.exec() == QDialog::Accepted) {
+                    QString err;
+                    if (!m_state->presetService().updatePreset(dlg.resultPreset(), &err)) {
+                        QMessageBox::warning(this, "Update Preset Failed", err);
+                    }
+                }
+            });
+            menu.addAction("Rename Preset...", [this, pid, copy]() {
                 bool ok = false;
                 const QString n = QInputDialog::getText(this, "Rename Preset", "New preset name:",
                                                         QLineEdit::Normal, copy.name, &ok);
-                if (ok && !n.trimmed().isEmpty()) { copy.name = n.trimmed(); m_state->updateTemplate(copy); }
+                if (ok && !n.trimmed().isEmpty()) {
+                    QString err;
+                    if (!m_state->presetService().renamePreset(pid, n.trimmed(), &err)) {
+                        QMessageBox::warning(this, "Rename Preset Failed", err);
+                    }
+                }
             });
-            menu.addAction("Duplicate Preset", [this, pid]() { m_state->duplicateTemplate(pid); });
+            menu.addAction("Duplicate Preset", [this, pid]() {
+                QString err;
+                if (m_state->presetService().duplicatePreset(pid, QString(), &err).isEmpty()) {
+                    QMessageBox::warning(this, "Duplicate Preset Failed", err);
+                }
+            });
             menu.addSeparator();
-            const QString name = curTpl->name;
+            const QString name = curPreset->name;
             menu.addAction("Delete Preset", [this, pid, name]() {
                 if (QMessageBox::question(this, "Delete Preset", "Delete preset '" + name + "'?") == QMessageBox::Yes) {
-                    m_state->removeTemplate(pid);
+                    m_state->presetService().deletePreset(pid);
                 }
             });
         }
@@ -979,14 +1043,20 @@ void ContentBrowserPage::rebuildPresetSelector() {
     const QString prev = m_presetCombo->currentData().toString();
     m_presetCombo->blockSignals(true);
     m_presetCombo->clear();
+    const auto& list = m_state->presetService().presets();
     int idx = 0;
-    for (int i = 0; i < m_state->templates().size(); ++i) {
-        const auto& tpl = m_state->templates()[i];
-        m_presetCombo->addItem(tpl.name, tpl.id);
-        if (tpl.id == prev) idx = i;
+    for (int i = 0; i < list.size(); ++i) {
+        const auto& p = list[i];
+        m_presetCombo->addItem(QString("%1 (%2)").arg(p.name).arg(p.entries.size()), p.id);
+        if (p.id == prev) idx = i;
     }
-    if (m_presetCombo->count() > 0) m_presetCombo->setCurrentIndex(idx);
-    m_applyPresetBtn->setEnabled(m_presetCombo->count() > 0);
+    if (m_presetCombo->count() == 0) {
+        m_presetCombo->addItem("No Presets Yet", QString());
+        m_applyPresetBtn->setEnabled(false);
+    } else {
+        m_presetCombo->setCurrentIndex(idx);
+        m_applyPresetBtn->setEnabled(true);
+    }
     m_presetCombo->blockSignals(false);
 }
 

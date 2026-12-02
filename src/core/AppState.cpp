@@ -222,6 +222,9 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
     m_modpackService = std::make_unique<ModpackService>(&m_database, &m_paths, &m_profileRepo, &m_contentService, m_browserManager.get(), this);
     connect(m_modpackService.get(), &ModpackService::logMessage, this, &AppState::addLog);
     m_modpackService->recoverInterruptedModpackInstalls();
+    m_presetService = std::make_unique<PresetService>(&m_database, &m_paths, &m_profileRepo, &m_contentService, m_updateService.get(), m_browserManager.get(), this);
+    connect(m_presetService.get(), &PresetService::logMessage, this, &AppState::addLog);
+    connect(m_presetService.get(), &PresetService::presetsChanged, this, &AppState::templatesChanged);
     connect(m_modpackService.get(), &ModpackService::modpackInstallProgress, this,
             [this](const QString& statusText, int percent, const DownloadBatchProgress& prog) {
                 TaskItem* existing = nullptr;

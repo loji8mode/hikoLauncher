@@ -199,7 +199,7 @@ void DownloadManager::startTransfer(const DownloadRequest& req, int attempt) {
     QNetworkRequest netReq((QUrl(req.url)));
     netReq.setTransferTimeout(30000);
     netReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    netReq.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.3.1 (Linux; Qt6)");
+    netReq.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.3.2 (Linux; Qt6)");
     for (const auto& hdr : req.customHeaders) {
         if (!hdr.first.isEmpty()) netReq.setRawHeader(hdr.first, hdr.second);
     }

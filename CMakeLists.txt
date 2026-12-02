@@ -72,6 +72,9 @@ set(HIKO_CORE_SOURCES
     src/core/ModpackManifestParser.cpp
     src/core/ModpackService.h
     src/core/ModpackService.cpp
+    src/core/PresetModels.h
+    src/core/PresetService.h
+    src/core/PresetService.cpp
     src/core/MinecraftLaunchBuilder.h
     src/core/MinecraftLaunchBuilder.cpp
     src/core/MinecraftLauncherService.h

@@ -230,7 +230,7 @@ void ContentBrowserManager::testProviderConnection(ProviderId pid) {
         res.providerId = pid;
         res.ok = false;
         res.resultingState = ProviderRuntimeState::NotImplemented;
-        res.message = QString("%1 is not implemented in v0.3.1.").arg(providerDisplayName(pid));
+        res.message = QString("%1 is not implemented in v0.3.2.").arg(providerDisplayName(pid));
         emit connectionTestFinished(res);
         return;
     }

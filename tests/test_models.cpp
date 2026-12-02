@@ -4338,6 +4338,296 @@ versionRange="[1.21.1,1.21.2)"
               "Exported .mrpack re-parsed cleanly via ModpackManifestParser");
     }
 
-    std::cout << "hiko_models_test PASSED (all 77 Milestone 2.0–3.2A persistence, resolver, transaction, update, modpack & export suites verified)\n";
+    // ================= MILESTONE 3.2C: REUSABLE CONTENT PRESETS & CROSS-VERSION RESOLUTION =================
+
+    // 78. Persistent SQLite v6 Preset CRUD, Creation from Profile, Source-Profile Survival & Duplication
+    {
+        QTemporaryDir pDir;
+        QString presetId, dupId;
+        {
+            hiko::AppState st(pDir.path(), false);
+            hiko::GameProfile srcProf;
+            srcProf.name = "Source Fabric";
+            srcProf.mcVersion = "1.21.1";
+            srcProf.loader = hiko::LoaderType::Fabric;
+            srcProf.loaderVersion = "0.16.10";
+            const QString srcPid = st.addProfile(srcProf, true);
+            const QString gDir = st.dataPaths().profileGameDir(srcPid);
+            QDir().mkpath(gDir + "/mods");
+            QDir().mkpath(gDir + "/config");
+
+            const QString localJar = gDir + "/mods/custom-tweak.jar";
+            CHECK(makeZipArchive(localJar, {{"fabric.mod.json", R"({"schemaVersion":1,"id":"ctweak","version":"1.0","name":"CustomTweak"})"}}),
+                  "Create local mod JAR");
+            { QFile f(gDir + "/config/tweak.cfg"); CHECK(f.open(QIODevice::WriteOnly), "Create config"); f.write("k=v\n"); }
+            st.installedContentService().refreshProfileSync(srcPid, true);
+
+            presetId = st.presetService().createPresetFromProfile(srcPid, "My Reusable Preset", true);
+            CHECK(!presetId.isEmpty(), "Created preset from profile with configs");
+            const auto* p = st.presetService().findPreset(presetId);
+            CHECK(p != nullptr && p->modCount() == 1 && p->configCount() == 1,
+                  "Preset captured mod and config without worlds");
+
+            // Delete the original source profile on disk -> preset's retained local files MUST survive! (§16)
+            CHECK(st.profileRepository().deleteProfile(srcPid, true), "Delete source profile including disk files");
+            const QString storedMod = st.dataPaths().resolveManagedPath(p->entries[0].managedLocalPath);
+            CHECK(QFileInfo::exists(storedMod), "Retained preset file survived source profile deletion intact");
+
+            // Presets MUST NOT appear in Home launch profiles (§3)
+            CHECK(st.targets().isEmpty(), "Presets never appear as launchable Home profiles");
+
+            // Duplicate preset independently
+            dupId = st.presetService().duplicatePreset(presetId, "Preset Copy");
+            CHECK(!dupId.isEmpty() && dupId != presetId, "Duplicated preset cleanly");
+            CHECK(st.presetService().renamePreset(dupId, "Renamed Copy"), "Renamed preset cleanly");
+        }
+
+        // Reload AppState from disk and verify SQLite v6 persistence
+        hiko::AppState st2(pDir.path(), false);
+        CHECK(st2.presetService().presets().size() == 2, "Both presets persisted across SQLite reload");
+        const auto* renamed = st2.presetService().findPreset(dupId);
+        CHECK(renamed != nullptr && renamed->name == "Renamed Copy" && renamed->entries.size() == 2,
+              "Duplicated & renamed preset reloaded accurately");
+    }
+
+    // 79. Versioned .hikopreset.zip Export & Import Round-Trip + Missing Local File Honesty
+    {
+        QTemporaryDir exDir;
+        const QString zipOut = exDir.path() + "/opt.hikopreset.zip";
+        {
+            hiko::AppState st(exDir.path() + "/src", false);
+            hiko::ContentPreset pr;
+            pr.name = "Exported Preset";
+            pr.description = "Cross-version optimization";
+            hiko::PresetEntry e1;
+            e1.contentType = hiko::ContentType::Mod;
+            e1.displayName = "FerriteCore";
+            e1.providerId = hiko::ProviderId::Modrinth;
+            e1.hasProviderIdentity = true;
+            e1.projectId = "uXXizFIs";
+            e1.versionPolicy = hiko::PresetVersionPolicy::CompatibleVersions;
+            e1.required = true;
+            pr.entries.push_back(e1);
+            const QString pid = st.presetService().createPreset(pr);
+            CHECK(!pid.isEmpty() && st.presetService().exportPreset(pid, zipOut), "Exported .hikopreset.zip cleanly");
+        }
+
+        hiko::AppState stImp(exDir.path() + "/dst", false);
+        const auto impRes = stImp.presetService().importPreset(zipOut);
+        CHECK(impRes.ok && impRes.preset.name == "Exported Preset" && impRes.preset.entries.size() == 1
+                  && impRes.preset.entries[0].projectId == "uXXizFIs",
+              "Imported .hikopreset.zip cleanly into isolated environment");
+
+        // Archive referencing missing local file reports it honestly (§24)
+        const QString brokenZip = exDir.path() + "/missing_local.hikopreset.zip";
+        CHECK(makeZipArchive(brokenZip, {{"hikopreset.json", R"JSON({
+            "format": "hikoLauncher.preset", "formatVersion": 1, "name": "MissingLocal",
+            "entries": [{"contentType": 0, "displayName": "GhostMod", "fileName": "ghost.jar", "archiveFileEntry": "files/ghost.jar"}]
+        })JSON"}}), "Create broken preset fixture");
+        const auto missRes = stImp.presetService().importPreset(brokenZip);
+        CHECK(missRes.ok && missRes.missingLocalFiles.size() == 1,
+              "Imported preset honestly reported missing embedded local file");
+    }
+
+    // 80. Cross-Version & Cross-Loader Resolution (Same Preset -> Forge 1.20.1 vs Fabric 1.21.1 + Auto Deps!)
+    {
+        hiko::ContentPreset opt;
+        opt.id = "pr-opt";
+        opt.name = "Optimization Pack";
+
+        hiko::PresetEntry eFc;
+        eFc.id = "e-fc"; eFc.contentType = hiko::ContentType::Mod; eFc.displayName = "FerriteCore";
+        eFc.providerId = hiko::ProviderId::Modrinth; eFc.hasProviderIdentity = true; eFc.projectId = "uXXizFIs";
+        eFc.versionPolicy = hiko::PresetVersionPolicy::CompatibleVersions; eFc.required = true;
+
+        hiko::PresetEntry eIris;
+        eIris.id = "e-iris"; eIris.contentType = hiko::ContentType::Mod; eIris.displayName = "Iris";
+        eIris.providerId = hiko::ProviderId::Modrinth; eIris.hasProviderIdentity = true; eIris.projectId = "YL57xq9U";
+        eIris.versionPolicy = hiko::PresetVersionPolicy::CompatibleVersions; eIris.required = false; // Optional!
+        opt.entries = {eFc, eIris};
+
+        hiko::DependencyCandidateCatalog cat;
+        cat.insert(makeMockProj("uXXizFIs", "FerriteCore"), {
+            makeMockVer("uXXizFIs", "fc-fab-1211", "7.0.3-fabric", {"1.21.1"}, {"Fabric"}),
+            makeMockVer("uXXizFIs", "fc-frg-1201", "6.0.1-forge", {"1.20.1"}, {"Forge"})
+        });
+        // Iris is Fabric 1.21.1 ONLY and requires Sodium!
+        cat.insert(makeMockProj("YL57xq9U", "Iris"), {
+            makeMockVer("YL57xq9U", "iris-fab", "1.8.0", {"1.21.1"}, {"Fabric"}, {makeDep("AANobbMI")})
+        });
+        cat.insert(makeMockProj("AANobbMI", "Sodium"), {
+            makeMockVer("AANobbMI", "sod-fab", "0.6.0", {"1.21.1"}, {"Fabric"})
+        });
+
+        hiko::GameProfile pForge;
+        pForge.id = "p-forge"; pForge.name = "Forge 1.20.1"; pForge.mcVersion = "1.20.1"; pForge.loader = hiko::LoaderType::Forge;
+        const auto planForge = hiko::PresetService::evaluatePresetForProfile(opt, pForge, {}, {}, cat, nullptr);
+        CHECK(!planForge.hasBlockingIssues && planForge.dependencyResult.solved
+                  && planForge.dependencyResult.actions.size() == 1
+                  && planForge.dependencyResult.actions[0].selectedVersion.versionId == "fc-frg-1201"
+                  && planForge.items[1].status == hiko::PresetItemPlanStatus::UnavailableForTarget,
+              "Forge 1.20.1 picked Forge FerriteCore and cleanly skipped Fabric-only optional Iris");
+
+        hiko::GameProfile pFabric;
+        pFabric.id = "p-fab"; pFabric.name = "Fabric 1.21.1"; pFabric.mcVersion = "1.21.1"; pFabric.loader = hiko::LoaderType::Fabric;
+        const auto planFab = hiko::PresetService::evaluatePresetForProfile(opt, pFabric, {}, {}, cat, nullptr);
+        CHECK(!planFab.hasBlockingIssues && planFab.dependencyResult.solved
+                  && planFab.dependencyResult.actions.size() == 3,
+              "Fabric 1.21.1 independently resolved Fabric FerriteCore + Iris + auto-required Sodium (3 actions)");
+    }
+
+    // 81. ExactVersion Policy (No Silent Substitution) & Required Unavailable Blocker
+    {
+        hiko::ContentPreset exactPr;
+        exactPr.id = "pr-exact"; exactPr.name = "Strict Preset";
+        hiko::PresetEntry e;
+        e.id = "e-1"; e.contentType = hiko::ContentType::Mod; e.displayName = "Lithium";
+        e.providerId = hiko::ProviderId::Modrinth; e.hasProviderIdentity = true; e.projectId = "gvQqBUqZ";
+        e.preferredVersionId = "lith-1201"; e.preferredVersionNumber = "0.11.2";
+        e.versionPolicy = hiko::PresetVersionPolicy::ExactVersion;
+        e.required = true;
+        exactPr.entries = {e};
+
+        hiko::DependencyCandidateCatalog cat;
+        cat.insert(makeMockProj("gvQqBUqZ", "Lithium"), {
+            makeMockVer("gvQqBUqZ", "lith-1211", "0.15.4", {"1.21.1"}, {"Fabric"}),
+            makeMockVer("gvQqBUqZ", "lith-1201", "0.11.2", {"1.20.1"}, {"Fabric"})
+        });
+
+        hiko::GameProfile pFab1211;
+        pFab1211.id = "p1"; pFab1211.mcVersion = "1.21.1"; pFab1211.loader = hiko::LoaderType::Fabric;
+        const auto plan = hiko::PresetService::evaluatePresetForProfile(exactPr, pFab1211, {}, {}, cat, nullptr);
+        CHECK(plan.hasBlockingIssues && plan.items[0].status == hiko::PresetItemPlanStatus::UnavailableForTarget,
+              "ExactVersion policy blocked cleanly instead of silently substituting lith-1211 for lith-1201");
+    }
+
+    // 82. Existing Pinned Content Protection & Already-Installed Compatible Reuse
+    {
+        hiko::ContentPreset pr;
+        pr.id = "pr-pin"; pr.name = "PinTest";
+        hiko::PresetEntry e1;
+        e1.id = "e1"; e1.contentType = hiko::ContentType::Mod; e1.displayName = "FerriteCore";
+        e1.providerId = hiko::ProviderId::Modrinth; e1.hasProviderIdentity = true; e1.projectId = "uXXizFIs";
+        e1.preferredVersionId = "fc-new"; e1.versionPolicy = hiko::PresetVersionPolicy::ExactVersion; e1.required = true;
+        hiko::PresetEntry e2;
+        e2.id = "e2"; e2.contentType = hiko::ContentType::Mod; e2.displayName = "Sodium";
+        e2.providerId = hiko::ProviderId::Modrinth; e2.hasProviderIdentity = true; e2.projectId = "AANobbMI";
+        e2.versionPolicy = hiko::PresetVersionPolicy::CompatibleVersions; e2.required = true;
+        pr.entries = {e1, e2};
+
+        hiko::GameProfile prof;
+        prof.id = "p-pin"; prof.mcVersion = "1.21.1"; prof.loader = hiko::LoaderType::Fabric;
+
+        hiko::ProfileContentSnapshot snap;
+        hiko::InstalledContentItem fcInst;
+        fcInst.relativePath = "mods/fc-old.jar"; fcInst.displayName = "FerriteCore"; fcInst.version = "7.0.2";
+        fcInst.providerId = "modrinth"; fcInst.projectId = "uXXizFIs"; fcInst.versionId = "fc-old";
+        fcInst.compatStatus = hiko::LocalCompatStatus::Compatible; fcInst.enabled = true;
+        hiko::InstalledContentItem sodInst;
+        sodInst.relativePath = "mods/sodium.jar"; sodInst.displayName = "Sodium"; sodInst.version = "0.6.0";
+        sodInst.providerId = "modrinth"; sodInst.projectId = "AANobbMI"; sodInst.versionId = "sod-1";
+        sodInst.compatStatus = hiko::LocalCompatStatus::Compatible; sodInst.enabled = true;
+        snap.mods = {fcInst, sodInst};
+
+        hiko::ContentPinRecord pin;
+        pin.profileId = prof.id; pin.relativePath = fcInst.relativePath; pin.pinnedVersionId = "fc-old";
+        pin.pinnedVersionNumber = "7.0.2"; pin.excludeFromBulkUpdates = true;
+
+        hiko::DependencyCandidateCatalog cat;
+        cat.insert(makeMockProj("uXXizFIs", "FerriteCore"), {makeMockVer("uXXizFIs", "fc-new", "7.0.3", {"1.21.1"}, {"Fabric"})});
+        cat.insert(makeMockProj("AANobbMI", "Sodium"), {makeMockVer("AANobbMI", "sod-2", "0.8.0", {"1.21.1"}, {"Fabric"})});
+
+        const auto plan = hiko::PresetService::evaluatePresetForProfile(pr, prof, snap, {pin}, cat, nullptr);
+        CHECK(plan.hasBlockingIssues && plan.items[0].status == hiko::PresetItemPlanStatus::PinnedConflict
+                  && plan.items[1].status == hiko::PresetItemPlanStatus::AlreadyInstalled,
+              "Respected user version pin (PinnedConflict) and reused compatible Sodium (AlreadyInstalled)");
+    }
+
+    // 83. Config Overwrite Protection & Non-Destructive Preservation of Unrelated Mods & Worlds
+    {
+        QTemporaryDir cfgDir;
+        hiko::AppState st(cfgDir.path(), false);
+        hiko::GameProfile prof;
+        prof.name = "Target"; prof.mcVersion = "1.21.1"; prof.loader = hiko::LoaderType::Fabric;
+        const QString pid = st.addProfile(prof, true);
+        const QString gDir = st.dataPaths().profileGameDir(pid);
+        QDir().mkpath(gDir + "/config");
+        QDir().mkpath(gDir + "/mods");
+        QDir().mkpath(gDir + "/saves/MyWorld");
+
+        // Pre-existing config, unrelated mod, and world
+        { QFile f(gDir + "/config/app.cfg"); CHECK(f.open(QIODevice::WriteOnly), "Write existing cfg"); f.write("ORIGINAL_CFG"); }
+        { QFile f(gDir + "/mods/unrelated.jar"); CHECK(f.open(QIODevice::WriteOnly), "Write unrelated mod"); f.write("UNRELATED"); }
+        { QFile f(gDir + "/saves/MyWorld/level.dat"); CHECK(f.open(QIODevice::WriteOnly), "Write world"); f.write("WORLD_DATA"); }
+
+        // Preset with a new version of config/app.cfg
+        const QString newCfgSrc = cfgDir.path() + "/new_app.cfg";
+        { QFile f(newCfgSrc); CHECK(f.open(QIODevice::WriteOnly), "Write preset cfg"); f.write("PRESET_CFG"); }
+
+        hiko::ContentPreset pr;
+        pr.id = "preset-cfgtest"; pr.name = "CfgPreset";
+        hiko::PresetEntry ce;
+        ce.id = "ce1"; ce.isConfigFile = true; ce.configRelativePath = "config/app.cfg"; ce.displayName = "config/app.cfg";
+        ce.managedLocalPath = st.presetService().storeManagedFileForPreset(pr.id, newCfgSrc, "config/app.cfg");
+        pr.entries = {ce};
+        st.presetService().createPreset(pr);
+
+        const auto planNoOverwrite = hiko::PresetService::evaluatePresetForProfile(
+            *st.presetService().findPreset(pr.id), *st.findTarget(pid),
+            st.installedContentService().snapshot(pid), {}, {}, &st.dataPaths(), {}, {}, false);
+        CHECK(planNoOverwrite.items[0].status == hiko::PresetItemPlanStatus::ConfigConflict,
+              "Detected existing config file as ConfigConflict");
+
+        int applied1 = 0;
+        CHECK(st.presetService().applyStagedPresetExtras(planNoOverwrite, false, &applied1) && applied1 == 0,
+              "Preserved existing config when overwrite not confirmed");
+        { QFile f(gDir + "/config/app.cfg"); CHECK(f.open(QIODevice::ReadOnly) && f.readAll() == "ORIGINAL_CFG", "Original config bytes intact"); }
+
+        // Now confirm overwrite -> replaces config while keeping unrelated mod & world untouched!
+        int applied2 = 0;
+        CHECK(st.presetService().applyStagedPresetExtras(planNoOverwrite, true, &applied2) && applied2 == 1,
+              "Replaced config cleanly when explicitly confirmed");
+        { QFile f(gDir + "/config/app.cfg"); CHECK(f.open(QIODevice::ReadOnly) && f.readAll() == "PRESET_CFG", "Preset config applied"); }
+        CHECK(QFileInfo::exists(gDir + "/mods/unrelated.jar") && QFileInfo::exists(gDir + "/saves/MyWorld/level.dat"),
+              "Unrelated mods and worlds remain completely untouched after preset application");
+    }
+
+    // 84. Multi-Profile Isolation (Running Lock on Profile A Does Not Corrupt Profile B)
+    {
+        QTemporaryDir isoDir;
+        hiko::AppState st(isoDir.path(), false);
+        hiko::GameProfile pA; pA.name = "Prof A"; pA.mcVersion = "1.21.1"; pA.loader = hiko::LoaderType::Fabric;
+        hiko::GameProfile pB; pB.name = "Prof B"; pB.mcVersion = "1.21.1"; pB.loader = hiko::LoaderType::Fabric;
+        const QString idA = st.addProfile(pA, true);
+        const QString idB = st.addProfile(pB, false);
+
+        const QString cfgSrc = isoDir.path() + "/shared_preset.cfg";
+        { QFile f(cfgSrc); CHECK(f.open(QIODevice::WriteOnly), "Write cfg"); f.write("ok=1"); }
+        hiko::ContentPreset pr;
+        pr.id = "preset-isotest"; pr.name = "IsoPreset";
+        hiko::PresetEntry ce;
+        ce.id = "ce-iso"; ce.isConfigFile = true; ce.configRelativePath = "config/iso.cfg"; ce.displayName = "config/iso.cfg";
+        ce.managedLocalPath = st.presetService().storeManagedFileForPreset(pr.id, cfgSrc, "config/iso.cfg");
+        pr.entries = {ce};
+        st.presetService().createPreset(pr);
+
+        const auto planA = hiko::PresetService::evaluatePresetForProfile(*st.presetService().findPreset(pr.id), *st.findTarget(idA), {}, {}, {}, &st.dataPaths());
+        const auto planB = hiko::PresetService::evaluatePresetForProfile(*st.presetService().findPreset(pr.id), *st.findTarget(idB), {}, {}, {}, &st.dataPaths());
+
+        // Lock Profile A as running -> Profile A refuses safely, Profile B applies cleanly & independently!
+        st.installedContentService().setTestLockedProfileId(idA);
+        QString errA;
+        CHECK(!st.presetService().applyStagedPresetExtras(planA, false, nullptr, nullptr, &errA),
+              "Locked running Profile A refused preset application cleanly");
+        int appliedB = 0;
+        CHECK(st.presetService().applyStagedPresetExtras(planB, false, &appliedB) && appliedB == 1,
+              "Unlocked Profile B succeeded independently without corruption");
+        CHECK(!QFileInfo::exists(st.dataPaths().profileGameDir(idA) + "/config/iso.cfg")
+                  && QFileInfo::exists(st.dataPaths().profileGameDir(idB) + "/config/iso.cfg"),
+              "Verified complete isolation between Profile A and Profile B");
+        st.installedContentService().setTestLockedProfileId({});
+    }
+
+    std::cout << "hiko_models_test PASSED (all 84 Milestone 2.0–3.2C persistence, resolver, transaction, update, modpack & preset suites verified)\n";
     return 0;
 }

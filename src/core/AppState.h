@@ -15,6 +15,7 @@
 #include "MinecraftVersionService.h"
 #include "Models.h"
 #include "ModpackService.h"
+#include "PresetService.h"
 #include "ProfileRepository.h"
 
 #include <QObject>
@@ -85,6 +86,8 @@ public:
     const ContentUpdateService& contentUpdateService() const { return *m_updateService; }
     ModpackService& modpackService() { return *m_modpackService; }
     const ModpackService& modpackService() const { return *m_modpackService; }
+    PresetService& presetService() { return *m_presetService; }
+    const PresetService& presetService() const { return *m_presetService; }
 
     // System & Real Java Runtimes (Milestone 2.1)
     const SystemProbeInfo& systemInfo() const { return m_systemInfo; }
@@ -261,6 +264,7 @@ private:
     std::unique_ptr<ContentBrowserManager> m_browserManager;
     std::unique_ptr<ContentUpdateService> m_updateService;
     std::unique_ptr<ModpackService> m_modpackService;
+    std::unique_ptr<PresetService> m_presetService;
 
     SystemProbeInfo m_systemInfo;
     GlobalSettings m_settings;
