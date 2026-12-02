@@ -55,3 +55,8 @@ Executed via `/home/nelyvant/hikoLauncher/build/hikoLauncher --data-dir /tmp/hik
 - **Ready-Made Modpack Installation & Preset Application:** Scheduled for **Milestone 3.2** (modpacks can be browsed and inspected; installation is honestly deferred).
 - **CurseForge Live API Key:** Requires a user-supplied personal CurseForge API key in **Settings → Content Sources**.
 - **Microsoft OAuth, Real Local Dedicated Server Hosting, Backup Archiving & Self-Updating:** Remain deferred to upcoming milestones.
+
+## Milestone 3.2 (v0.3.2) Status
+- Automated: 84/84 suites, 0 warnings. Live `--verify-m32` passed all steps (see CHANGELOG).
+- **Known limitations / honest gaps:** no personal CurseForge API key, so CurseForge is not live-verified; disposable world has a synthetic `level.dat` so world loading in-game, resource-pack and shader activation via GUI were not exercised (Iris/Sodium appear in game log only); running-profile lock during preset apply covered only by automated tests; installed Sodium 0.8.13 shows a "Missing Dep" badge in the installed panel despite launching fine (suspected dependency-analysis false positive, not fixed); the Browse preset selector can clip long names in Dark theme; a downloaded-archive cache folder remains in `cache/modpack_staging` after a Browse install.
+- Not implemented: server hosting, Microsoft OAuth, self-update.

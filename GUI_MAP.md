@@ -19,3 +19,8 @@ Exact location of every feature in the approved **4-Tab** graphical interface (u
 | Settings — Content Sources | Real `ContentProviderRegistry` table, **`Enable / Disable Selected`**, **`Priority ↑`**, **`Priority ↓`**, live async **`Test Connection`**, **`Clear Provider Cache`**, **`Reset Defaults`**, masked **CurseForge API Key** (`0600` `provider_secrets.ini`), and persistent **Default Update Release Channels** (`Release Only (Recommended)`, `Release + Beta`, `Release + Beta + Alpha`) | **Settings → Content Sources** (`SettingsPage`) |
 | Settings — Accounts, Java, Network & Storage | Real persistent local accounts (**Accounts**), Linux JVM scan + Adoptium Temurin installer (**Java & Performance**), real Offline Mode toggle (**Network & ZeroTier**), real XDG paths + `Schema v5 (Healthy)` (**Storage**) | **Settings** (`SettingsPage`) |
 | Local Servers | `+ Create Server`, resource usage graph, compact server list & Server Editor (prototype UI) | **Local Servers** (`LocalServersPage`) |
+
+## Milestone 3.2 additions (no new permanent tabs)
+- Browse: Modpacks category -> `Install` opens `ModpackInstallDialog`; `Repo / URL...` -> Import Local Modpack; top preset selector + `Apply` + `Presets ▾` menu (create/import/export/edit/rename/duplicate/delete).
+- Home: `Import` button and `Export Profile...` context action; modpack profiles carry a Modpack badge.
+- Dialogs: `ModpackInstallDialog`, `ProfileExportDialog`, `TemplateEditorDialog`, `ApplyTemplatePreviewDialog`.

@@ -107,3 +107,10 @@ Official Prism Launcher (`https://github.com/PrismLauncher/PrismLauncher`) commi
 
 - **Milestone 3.2:** Ready-made Modpack import/installation (`.mrpack` / CurseForge manifests) and Preset application.
 - **Future:** Real Microsoft OAuth authentication, real local dedicated Minecraft server `QProcess` hosting, and automated backup archiving.
+
+## Milestone 3.2 — Modpacks & Presets
+- **Schema v6:** adds `modpack_provenance`, `presets`, `preset_entries`.
+- **ModpackManifestParser / ModpackService (hiko_core):** format detection, staged install in `cache/modpack_staging`, journals `cache/journals/modpack-*.json`, rollback + `recoverInterruptedModpackInstalls()`, native/mrpack export.
+- **PresetService / PresetApplicationCoordinator (hiko_core):** managed files under `<data>/presets/<id>/files/`; `evaluatePresetForProfile()` is pure/deterministic; remote items go through `DependencyResolver` + `ContentTransactionService`; config/local extras via `applyStagedPresetExtras()`.
+- **Formats:** `.hikoprofile.zip` (`hikoprofile.json`), `.hikopreset.zip` (`hikopreset.json`).
+- **Upstream reference:** Prism Launcher `da6a4bb22b831e35ef7290f608e6a38c40039c4c` (read-only study; Modrinth/Flame pack handling concepts only).

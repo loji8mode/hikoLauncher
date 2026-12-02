@@ -28,3 +28,12 @@ Legend:
 | Microsoft Authentication | Microsoft OAuth device-code sign-in | **Planned backend functionality** | Honestly labeled `(Planned)`; never fabricates tokens |
 | Local Servers & Backups | Server list, usage graph, 3-step Wizard, Server Editor, Backup Manager | **Interactive mock** | Real `QProcess` server hosting & backup archiving scheduled for future milestone |
 | Background, Tray, Logs & Diagnostics | `CloseBehaviorDialog`, `QSystemTrayIcon`, `LogViewerWidget` | **Implemented and working** | Self-updater remains **Deferred functionality** |
+
+| Feature (v0.3.2) | Status |
+|---|---|
+| Modrinth `.mrpack` install (Browse + local) | Live-verified |
+| CurseForge manifest `.zip` | Fixture-verified only; live needs user API key |
+| Native `.hikoprofile.zip` export/import | Live-verified |
+| Modrinth `.mrpack` export | Live-verified (re-parse); not imported into another launcher |
+| Reusable presets, cross-version apply | Live-verified (Forge 1.20.1 + Fabric 1.21.1) |
+| Prism/MultiMC, packwiz, Technic, ATLauncher, FTB | Identified, unsupported |

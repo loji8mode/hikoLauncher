@@ -16,6 +16,7 @@
 #include "pages/ContentBrowserPage.h"
 #include "pages/SettingsPage.h"
 #include "theme/ThemeManager.h"
+#include "VerifyM32.h"
 #include "widgets/ProfileMediaManager.h"
 
 #include <QApplication>
@@ -80,6 +81,10 @@ int main(int argc, char* argv[]) {
     QCommandLineOption verifyM31Opt("verify-m31",
                                     "Run real Milestone 3.1 live auto-dependency install, compatible updates, pinning, bulk updates, rollback, Forge/NeoForge/Fabric/Vanilla launches & screenshot verification.",
                                     "dir");
+    QCommandLineOption verifyM32Opt("verify-m32",
+                                    "Run real Milestone 3.2 live modpack install/import/export, preset application, rollback & screenshot verification.",
+                                    "dir");
+    parser.addOption(verifyM32Opt);
     parser.addOption(dataDirOpt);
     parser.addOption(startupUpdateOpt);
     parser.addOption(tourDirOpt);
@@ -3929,6 +3934,12 @@ int main(int argc, char* argv[]) {
             win.forceCloseWithoutPrompt();
             app.quit();
         });
+    }
+
+    if (parser.isSet(verifyM32Opt)) {
+        const QString outDir32 = parser.value(verifyM32Opt);
+        QDir().mkpath(outDir32);
+        QTimer::singleShot(450, [&, outDir32]() { runVerifyM32(app, state, win, themeManager, outDir32); });
     }
 
     return app.exec();

@@ -65,3 +65,6 @@ Optional CLI flags:
 ## License & Attribution
 
 Licensed under **GPL-3.0-only** (see [LICENSE](LICENSE)). Architectural references for Mojang rule evaluation, component library merging, native extraction, shared asset layouts, launch argument building, offline UUIDv3 identity, local mod/pack/world metadata parsing, Modrinth v2 / CurseForge v1 API conventions, and dependency/update metadata handling are informed by **Prism Launcher** (`https://github.com/PrismLauncher/PrismLauncher`, commits `5c7ad67daa624687dc9a2e798f498af0082216fb`, `19b7e82232d4993633a6075bd77506efec4cf298`, and `da6a4bb22b831e35ef7290f608e6a38c40039c4c`, GPL-3.0-only) and **MultiMC** (Apache-2.0). hikoLauncher uses its own independent identity, branding, UI, and never reuses upstream authentication credentials or API secrets.
+
+## Modpacks & Presets (v0.3.2)
+Install Modrinth `.mrpack` modpacks from Browse -> Modpacks, import local `.mrpack` / CurseForge `.zip` / `.hikoprofile.zip`, export profiles (`.hikoprofile.zip`, `.mrpack`), and create reusable content presets (Browse top bar) applied to any compatible profile. Modpacks are ordinary independent profiles; presets are not launchable. CurseForge needs your own API key.

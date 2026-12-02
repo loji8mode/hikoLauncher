@@ -49,3 +49,6 @@ Optional verification flags:
 
 1. **Milestone 3.2 — Ready-Made Modpack Installation (`.mrpack` / CurseForge Manifests) & Preset Application** (building directly on `ContentTransactionService`, `DependencyResolver`, `ContentBrowserManager`, and `InstalledContentService`).
 2. **Future — Microsoft OAuth Authentication, Real Local Dedicated Server `QProcess` Hosting, and Automated Backups.**
+
+## Current State: v0.3.2 (supersedes section 2 above)
+Tag `milestone-3.2-modpacks-presets`; checkpoints `milestone-3.2a-modpack-core`, `3.2b-modpack-install`, `3.2c-presets`; schema v6; 84 suites; archive `archives/hikoLauncher-milestone3.2-src.tar.gz`. Run live verification: `build/hikoLauncher --data-dir /tmp/hiko-m32-live --verify-m32 <dir>` (needs network, KohikoDE workspace 3). Next: Milestone 4.0 (local server management) after user review. See DEVELOPMENT_STATUS.md for open issues.

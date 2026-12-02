@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.3.2] — 2026-12-02 — Milestone 3.2: Modpack Installation and Reusable Content Presets
+
+### Added
+- **Modpack formats (`ModpackModels.h`, `ModpackManifestParser`):** Modrinth `.mrpack`, CurseForge manifest `.zip` (needs user's own CurseForge API key), native `.hikoprofile.zip`; Prism/MultiMC, packwiz, Technic, ATLauncher, FTB and arbitrary ZIPs are identified and honestly rejected. Bounded, untrusted-archive-safe inspection.
+- **`ModpackService`:** staged independent-profile creation, journaled rollback and startup crash recovery, provenance (`modpack_provenance`), `.hikoprofile.zip` and `.mrpack` export (worlds optional/off by default; no credentials or absolute paths).
+- **Presets (`PresetService`, `PresetModels.h`):** persistent `presets`/`preset_entries` (SQLite **schema v6**), creation from profile or selection, edit/rename/duplicate/delete, `.hikopreset.zip` import/export, per-profile cross-version/cross-loader resolution via `DependencyResolver`, transactional application through `ContentTransactionService`, existing configs preserved unless overwrite is enabled. Presets never appear in the Home library.
+- **UI (no new tabs):** `ModpackInstallDialog`, `ProfileExportDialog`, `TemplateEditorDialog` (preset editor), `ApplyTemplatePreviewDialog` (multi-profile), Browse Modpacks tab + preset bar, Home Import / Export Profile.
+- Automated suites: 69 -> **84** (0 warnings).
+- Live verification harness `--verify-m32 <dir>` (`src/VerifyM32.cpp`).
+
+### Verified live (Arch Linux / KohikoDE)
+Real Modrinth modpack "Simply Optimized & Up to Date" 1.21.1 (Fabric 0.18.4): 15 files + 22 overrides, 15.3 MB, launched (15/15 mod IDs in game log); local `.mrpack` import into isolated 2nd profile; native export (no worlds/credentials) -> re-import -> launch; `.mrpack` export re-parsed; preset applied to Forge 1.20.1 (FerriteCore; Lithium/Iris reported Unavailable) and Fabric 1.21.1 (Lithium + Iris + auto Sodium; pinned FerriteCore, existing config and world untouched) with real launches of both; invalid archive, 400/missing file and injected `Publishing` failure rolled back; Vanilla 1.21.4 regression; `DirectoryOpener`. 6 screenshots in `archives/screenshots-m3.2/`.
+
+### Reference
+Prism Launcher studied at `da6a4bb22b831e35ef7290f608e6a38c40039c4c` (`ModrinthInstanceCreationTask`, `ModrinthPackExportTask`, `Flame/PackManifest`); no upstream code or credentials copied.
+
 ## [0.3.1] — 2026-12-02 — Milestone 3.1: Automatic Dependency Resolution and Safe Content Updates
 
 ### Added
