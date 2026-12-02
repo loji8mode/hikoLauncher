@@ -2,6 +2,7 @@
 
 #include "ContentInstallService.h"
 #include "ContentProvider.h"
+#include "ContentTransactionService.h"
 #include "CurseForgeProvider.h"
 #include "ModrinthProvider.h"
 #include "ProviderCache.h"
@@ -52,6 +53,9 @@ public:
 
     ContentInstallService& installService() { return m_installService; }
     const ContentInstallService& installService() const { return m_installService; }
+
+    ContentTransactionService& transactionService() { return m_transactionService; }
+    const ContentTransactionService& transactionService() const { return m_transactionService; }
 
     void setOfflineMode(bool offline);
     bool isOfflineMode() const { return m_offlineMode; }
@@ -120,6 +124,7 @@ private:
     RemoteMediaCache m_mediaCache;
     ContentProviderRegistry m_registry;
     ContentInstallService m_installService;
+    ContentTransactionService m_transactionService;
 
     bool m_offlineMode = false;
     quint64 m_nextRequestId = 1;

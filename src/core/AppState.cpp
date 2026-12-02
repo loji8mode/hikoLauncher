@@ -274,6 +274,61 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
                     }
                 }
             });
+    connect(&m_browserManager->transactionService(), &ContentTransactionService::transactionProgress, this,
+            [this](const QString& label, const DownloadBatchProgress& prog) {
+                TaskItem* existing = nullptr;
+                for (auto& t : m_tasks) {
+                    if (t.id == "task-content-txn") { existing = &t; break; }
+                }
+                if (!existing) {
+                    TaskItem item;
+                    item.id = "task-content-txn";
+                    item.category = "Content";
+                    m_tasks.prepend(item);
+                    existing = &m_tasks.first();
+                }
+                existing->title = label;
+                existing->targetName = browseTargetProfile() ? browseTargetProfile()->name : QString("Profile");
+                existing->state = TaskState::Active;
+                existing->progress = prog.totalBytes > 0
+                                         ? qBound(0, static_cast<int>((prog.downloadedBytes * 100) / prog.totalBytes), 99)
+                                         : (prog.totalFiles > 0 ? qBound(0, (prog.completedFiles * 100) / prog.totalFiles, 99) : 0);
+                existing->downloadedText = QString("%1 MB").arg(prog.downloadedBytes / (1024.0 * 1024.0), 0, 'f', 2);
+                existing->totalText = prog.totalBytes > 0
+                                          ? QString("%1 MB").arg(prog.totalBytes / (1024.0 * 1024.0), 0, 'f', 2)
+                                          : QString("%1 files").arg(prog.totalFiles);
+                existing->speedText = prog.bytesPerSecond > 1024.0
+                                          ? QString("%1 MB/s").arg(prog.bytesPerSecond / (1024.0 * 1024.0), 0, 'f', 2)
+                                          : "Downloading...";
+                existing->etaText = "—";
+                existing->errorDetails.clear();
+                emit tasksChanged();
+            });
+    connect(&m_browserManager->transactionService(), &ContentTransactionService::transactionFinished, this,
+            [this](const ContentTransactionResult& res) {
+                for (auto& t : m_tasks) {
+                    if (t.id == "task-content-txn") {
+                        if (res.ok) {
+                            t.state = TaskState::Completed;
+                            t.progress = 100;
+                            t.speedText = "Done";
+                            t.etaText = "00:00";
+                            t.errorDetails.clear();
+                        } else if (res.cancelled) {
+                            t.state = TaskState::Cancelled;
+                            t.speedText = "—";
+                            t.etaText = "Cancelled";
+                        } else {
+                            t.state = TaskState::Failed;
+                            t.speedText = res.rolledBack ? "Rolled Back" : "Failed";
+                            t.etaText = "—";
+                            t.errorDetails = res.errorMessage;
+                        }
+                        emit tasksChanged();
+                        break;
+                    }
+                }
+            });
 
     // 3. Load cached Minecraft version metadata immediately, then refresh asynchronously if online
     m_versionService.loadFromCache();
@@ -988,6 +1043,8 @@ void AppState::cancelTask(const QString& id) {
         m_launcherService.cancelActiveOperation();
     } else if (id == "task-content-install" && m_browserManager) {
         m_browserManager->installService().cancelInstall();
+    } else if (id == "task-content-txn" && m_browserManager) {
+        m_browserManager->transactionService().cancelActiveTransaction();
     }
     for (auto& t : m_tasks) {
         if (t.id == id) { t.state = TaskState::Cancelled; t.speedText = "—"; t.etaText = "Cancelled"; emit tasksChanged(); return; }

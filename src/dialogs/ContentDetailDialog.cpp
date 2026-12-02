@@ -1,4 +1,5 @@
 #include "ContentDetailDialog.h"
+#include "DependencyDialog.h"
 #include "../widgets/IconFactory.h"
 
 #include <QDesktopServices>
@@ -632,6 +633,20 @@ void ContentDetailDialog::onInstallClicked() {
     if (idx < 0 || idx >= m_versions.size() || !m_state) return;
 
     const RemoteProjectSummary& sum = m_detailsLoaded ? m_details.summary : m_summary;
+
+    // For Modrinth & CurseForge projects, route through the unified DependencyDialog
+    // so required & optional dependencies are automatically resolved and transactionally installed!
+    if ((sum.providerId == ProviderId::Modrinth || sum.providerId == ProviderId::CurseForge)
+        && sum.contentType != ContentType::Modpack) {
+        DependencyDialog depDlg(sum, m_state, m_targetProfileId, m_versions[idx].versionId, this);
+        if (depDlg.exec() == QDialog::Accepted) {
+            m_installStatusLbl->setVisible(true);
+            m_installStatusLbl->setText(QString::fromUtf8("✓ Installed %1 and resolved dependencies.").arg(sum.name));
+            updateSelectedVersionDetails();
+        }
+        return;
+    }
+
     const QString worldFolder = (sum.contentType == ContentType::DataPack)
                                     ? m_worldCombo->currentData().toString()
                                     : QString();

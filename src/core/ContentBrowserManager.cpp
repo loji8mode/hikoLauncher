@@ -18,7 +18,8 @@ ContentBrowserManager::ContentBrowserManager(Database* db,
       m_cache(db),
       m_mediaCache(paths, this),
       m_registry(paths, &m_cache, this),
-      m_installService(db, paths, profileRepo, contentService, this) {
+      m_installService(db, paths, profileRepo, contentService, this),
+      m_transactionService(db, paths, profileRepo, contentService, &m_installService, this) {
     // Register all supported Milestone 3.0 providers
     auto* mr = new ModrinthProvider(&m_cache, &m_registry);
     auto* cf = new CurseForgeProvider(&m_cache, &m_registry);
@@ -40,6 +41,10 @@ ContentBrowserManager::ContentBrowserManager(Database* db,
 
     connect(&m_registry, &ContentProviderRegistry::logMessage, this, &ContentBrowserManager::logMessage);
     connect(&m_installService, &ContentInstallService::logMessage, this, &ContentBrowserManager::logMessage);
+    connect(&m_transactionService, &ContentTransactionService::logMessage, this, &ContentBrowserManager::logMessage);
+
+    // Recover any interrupted multi-file content transaction journals on startup (§11)
+    m_transactionService.recoverInterruptedTransactions();
 }
 
 void ContentBrowserManager::wireProviderSignals(IContentProvider* prov) {

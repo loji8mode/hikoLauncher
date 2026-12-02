@@ -19,6 +19,7 @@
 #include "core/ContentInstallService.h"
 #include "core/DependencyModels.h"
 #include "core/DependencyResolver.h"
+#include "core/ContentTransactionService.h"
 #include "core/JavaInstallerService.h"
 #include "core/JavaRuntimeService.h"
 #include "core/LaunchConfig.h"
@@ -39,6 +40,9 @@
 #include <QFile>
 #include <QGuiApplication>
 #include <QImage>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QProcess>
 #include <QSqlDatabase>
 #include <QSqlQuery>
@@ -3297,6 +3301,286 @@ versionRange="[1.21.1,1.21.2)"
               "Removal/disable impact analysis identifies dependent installed mods");
     }
 
-    std::cout << "hiko_models_test PASSED (all 59 Milestone 2.0–3.1A persistence, providers, SQLite v5 & deterministic dependency solver suites verified)\n";
+    // ================= Milestone 3.1B: Transactional Multi-File Install, Rollback & Crash Recovery Tests =================
+
+    // 60. Multi-File Transactional Install + Disabled-State Preserving Update Replacement (Zero Duplicate Versions)
+    {
+        QTemporaryDir txDir;
+        hiko::AppState st(txDir.path(), false);
+        hiko::GameProfile prof;
+        prof.name = "Txn Profile";
+        prof.mcVersion = "1.21.1";
+        prof.loader = hiko::LoaderType::Fabric;
+        const QString pid = st.addProfile(prof, true);
+        const QString modsDir = st.installedContentService().contentDirectoryPath(pid, hiko::LocalContentType::Mod);
+        QDir().mkpath(modsDir);
+
+        // Prepare two valid local JARs in a separate source folder
+        const QString srcDir = txDir.path() + "/src_jars";
+        QDir().mkpath(srcDir);
+        const QString depJarSrc = srcDir + "/dep-lib-1.0.jar";
+        const QString mainJarSrc = srcDir + "/cool-mod-1.0.jar";
+        CHECK(makeZipArchive(depJarSrc, {{"fabric.mod.json", R"({"schemaVersion":1,"id":"deplib","version":"1.0","name":"DepLib"})"}}), "Create dep JAR");
+        CHECK(makeZipArchive(mainJarSrc, {{"fabric.mod.json", R"({"schemaVersion":1,"id":"coolmod","version":"1.0","name":"CoolMod"})"}}), "Create main JAR");
+
+        hiko::PlannedContentAction aDep;
+        aDep.kind = hiko::PlannedActionKind::InstallRequiredDependency;
+        aDep.project = makeMockProj("depLib", "DepLib");
+        aDep.selectedVersion = makeMockVer("depLib", "dl1", "1.0", {"1.21.1"}, {"Fabric"});
+        aDep.selectedFile = *aDep.selectedVersion.primaryFile();
+        aDep.selectedFile.fileName = "dep-lib-1.0.jar";
+        aDep.selectedFile.sha1 = hiko::DownloadManager::computeFileSha1(depJarSrc);
+        aDep.selectedFile.sha512 = hiko::DownloadManager::computeFileSha512(depJarSrc);
+        aDep.selectedFile.sizeBytes = QFileInfo(depJarSrc).size();
+
+        hiko::PlannedContentAction aMain;
+        aMain.kind = hiko::PlannedActionKind::InstallMain;
+        aMain.project = makeMockProj("coolMod", "CoolMod");
+        aMain.selectedVersion = makeMockVer("coolMod", "cm1", "1.0", {"1.21.1"}, {"Fabric"});
+        aMain.selectedFile = *aMain.selectedVersion.primaryFile();
+        aMain.selectedFile.fileName = "cool-mod-1.0.jar";
+        aMain.selectedFile.sha1 = hiko::DownloadManager::computeFileSha1(mainJarSrc);
+        aMain.selectedFile.sha512 = hiko::DownloadManager::computeFileSha512(mainJarSrc);
+        aMain.selectedFile.sizeBytes = QFileInfo(mainJarSrc).size();
+
+        hiko::ContentTransactionPlan plan;
+        plan.profileId = pid;
+        plan.summaryLabel = "Install CoolMod + DepLib";
+        plan.actions = {aDep, aMain};
+
+        hiko::ContentTransactionResult res;
+        CHECK(st.contentTransactionService().executeLocalStagedTransaction(plan, {{0, depJarSrc}, {1, mainJarSrc}}, &res)
+                  && res.ok && res.installedCount == 2,
+              "Multi-file transaction installs both dependency and main mod");
+        CHECK(QFileInfo::exists(modsDir + "/dep-lib-1.0.jar") && QFileInfo::exists(modsDir + "/cool-mod-1.0.jar"),
+              "Both JARs published to mods/");
+
+        // Disable cool-mod-1.0.jar, then update it to cool-mod-2.0.jar preserving disabled state & removing old version!
+        CHECK(st.installedContentService().setModEnabled(pid, "mods/cool-mod-1.0.jar", false), "Disable cool-mod-1.0");
+        const QString mainJarV2 = srcDir + "/cool-mod-2.0.jar";
+        CHECK(makeZipArchive(mainJarV2, {{"fabric.mod.json", R"({"schemaVersion":1,"id":"coolmod","version":"2.0","name":"CoolMod"})"}}), "Create v2 JAR");
+
+        hiko::PlannedContentAction aUpd = aMain;
+        aUpd.kind = hiko::PlannedActionKind::UpdateExisting;
+        aUpd.existingRelativePath = "mods/cool-mod-1.0.jar.disabled";
+        aUpd.existingVersion = "1.0";
+        aUpd.existingWasDisabled = true;
+        aUpd.preserveDisabledState = true;
+        aUpd.selectedVersion.versionId = "cm2";
+        aUpd.selectedVersion.versionNumber = "2.0";
+        aUpd.selectedFile.fileName = "cool-mod-2.0.jar";
+        aUpd.selectedFile.sha1 = hiko::DownloadManager::computeFileSha1(mainJarV2);
+        aUpd.selectedFile.sha512 = hiko::DownloadManager::computeFileSha512(mainJarV2);
+        aUpd.selectedFile.sizeBytes = QFileInfo(mainJarV2).size();
+
+        hiko::ContentTransactionPlan updPlan;
+        updPlan.profileId = pid;
+        updPlan.summaryLabel = "Update CoolMod";
+        updPlan.actions = {aUpd};
+        hiko::ContentTransactionResult updRes;
+        CHECK(st.contentTransactionService().executeLocalStagedTransaction(updPlan, {{0, mainJarV2}}, &updRes)
+                  && updRes.ok && updRes.updatedCount == 1,
+              "Update transaction succeeded");
+        CHECK(!QFileInfo::exists(modsDir + "/cool-mod-1.0.jar.disabled")
+                  && !QFileInfo::exists(modsDir + "/cool-mod-2.0.jar")
+                  && QFileInfo::exists(modsDir + "/cool-mod-2.0.jar.disabled"),
+              "Old version removed (no duplicates) and disabled state preserved (.jar.disabled)");
+    }
+
+    // 61. Checksum Mismatch Refusal & Mid-Commit Partial Failure Full Rollback
+    {
+        QTemporaryDir rbDir;
+        hiko::AppState st(rbDir.path(), false);
+        hiko::GameProfile prof;
+        prof.name = "Rollback Profile";
+        prof.mcVersion = "1.21.1";
+        prof.loader = hiko::LoaderType::Fabric;
+        const QString pid = st.addProfile(prof, true);
+        const QString modsDir = st.installedContentService().contentDirectoryPath(pid, hiko::LocalContentType::Mod);
+        QDir().mkpath(modsDir);
+
+        // Create sentinel existing v1 mod + unrelated config/world file
+        const QString existingV1 = modsDir + "/alpha-1.0.jar";
+        CHECK(makeZipArchive(existingV1, {{"fabric.mod.json", R"({"schemaVersion":1,"id":"alpha","version":"1.0","name":"Alpha"})"}}), "Create original alpha v1");
+        const QString origSha1 = hiko::DownloadManager::computeFileSha1(existingV1);
+
+        const QString srcDir = rbDir.path() + "/src";
+        QDir().mkpath(srcDir);
+        const QString alphaV2 = srcDir + "/alpha-2.0.jar";
+        const QString betaV1 = srcDir + "/beta-1.0.jar";
+        CHECK(makeZipArchive(alphaV2, {{"fabric.mod.json", R"({"schemaVersion":1,"id":"alpha","version":"2.0","name":"Alpha"})"}}), "Create alpha v2");
+        CHECK(makeZipArchive(betaV1, {{"fabric.mod.json", R"({"schemaVersion":1,"id":"beta","version":"1.0","name":"Beta"})"}}), "Create beta v1");
+
+        // 61a: Invalid checksum must abort before touching filesystem
+        hiko::PlannedContentAction badAct;
+        badAct.kind = hiko::PlannedActionKind::UpdateExisting;
+        badAct.existingRelativePath = "mods/alpha-1.0.jar";
+        badAct.project = makeMockProj("alpha", "Alpha");
+        badAct.selectedVersion = makeMockVer("alpha", "av2", "2.0", {"1.21.1"}, {"Fabric"});
+        badAct.selectedFile = *badAct.selectedVersion.primaryFile();
+        badAct.selectedFile.fileName = "alpha-2.0.jar";
+        badAct.selectedFile.sha1 = "0000000000000000000000000000000000000000"; // Deliberately wrong SHA-1!
+
+        hiko::ContentTransactionPlan badPlan;
+        badPlan.profileId = pid;
+        badPlan.actions = {badAct};
+        hiko::ContentTransactionResult badRes;
+        CHECK(!st.contentTransactionService().executeLocalStagedTransaction(badPlan, {{0, alphaV2}}, &badRes)
+                  && !badRes.ok && badRes.errorMessage.contains("Checksum", Qt::CaseInsensitive),
+              "Invalid checksum aborts transaction cleanly");
+        CHECK(QFileInfo::exists(existingV1) && hiko::DownloadManager::computeFileSha1(existingV1) == origSha1
+                  && !QFileInfo::exists(modsDir + "/alpha-2.0.jar"),
+              "Original file remains byte-for-byte intact after checksum failure");
+
+        // 61b: Fault injected at step 1 AFTER step 0 already replaced alpha-1.0 -> alpha-2.0 MUST roll back step 0!
+        hiko::PlannedContentAction goodA = badAct;
+        goodA.selectedFile.sha1 = hiko::DownloadManager::computeFileSha1(alphaV2);
+        goodA.selectedFile.sizeBytes = QFileInfo(alphaV2).size();
+
+        hiko::PlannedContentAction goodB;
+        goodB.kind = hiko::PlannedActionKind::InstallMain;
+        goodB.project = makeMockProj("beta", "Beta");
+        goodB.selectedVersion = makeMockVer("beta", "bv1", "1.0", {"1.21.1"}, {"Fabric"});
+        goodB.selectedFile = *goodB.selectedVersion.primaryFile();
+        goodB.selectedFile.fileName = "beta-1.0.jar";
+        goodB.selectedFile.sha1 = hiko::DownloadManager::computeFileSha1(betaV1);
+        goodB.selectedFile.sizeBytes = QFileInfo(betaV1).size();
+
+        hiko::ContentTransactionPlan rbPlan;
+        rbPlan.profileId = pid;
+        rbPlan.actions = {goodA, goodB};
+
+        st.contentTransactionService().setTestFailAfterStep(1);
+        hiko::ContentTransactionResult rbRes;
+        CHECK(!st.contentTransactionService().executeLocalStagedTransaction(rbPlan, {{0, alphaV2}, {1, betaV1}}, &rbRes)
+                  && !rbRes.ok && rbRes.rolledBack,
+              "Mid-commit failure triggers automatic rollback");
+        st.contentTransactionService().setTestFailAfterStep(-1);
+
+        CHECK(QFileInfo::exists(existingV1) && hiko::DownloadManager::computeFileSha1(existingV1) == origSha1
+                  && !QFileInfo::exists(modsDir + "/alpha-2.0.jar")
+                  && !QFileInfo::exists(modsDir + "/beta-1.0.jar"),
+              "Rollback restored original alpha-1.0.jar intact and removed partially published alpha-2.0.jar");
+    }
+
+    // 62. Crash Recovery from Interrupted 'Committing' Journal on Startup
+    {
+        QTemporaryDir crDir;
+        QString pid, modsDir, origPath, partialNewPath, backupPath, stageDir;
+        QString origSha1;
+        {
+            hiko::AppState st(crDir.path(), false);
+            hiko::GameProfile prof;
+            prof.name = "Crash Recovery Profile";
+            prof.mcVersion = "1.21.1";
+            prof.loader = hiko::LoaderType::Fabric;
+            pid = st.addProfile(prof, true);
+            modsDir = st.installedContentService().contentDirectoryPath(pid, hiko::LocalContentType::Mod);
+            QDir().mkpath(modsDir);
+
+            // Simulate a crash midway through replacing old-mod.jar -> new-mod.jar:
+            // old-mod.jar was moved to staging/txn-crash1/backup/0_old-mod.jar, new-mod.jar was published to mods/
+            stageDir = st.dataPaths().contentStagingDir() + "/txn-crash1";
+            QDir().mkpath(stageDir + "/backup");
+            QDir().mkpath(st.dataPaths().contentJournalsDir());
+
+            origPath = modsDir + "/old-mod.jar";
+            partialNewPath = modsDir + "/new-mod.jar";
+            backupPath = stageDir + "/backup/0_old-mod.jar";
+
+            CHECK(makeZipArchive(backupPath, {{"fabric.mod.json", R"({"schemaVersion":1,"id":"oldmod","version":"1.0","name":"OldMod"})"}}),
+                  "Create backed-up original mod");
+            origSha1 = hiko::DownloadManager::computeFileSha1(backupPath);
+            CHECK(makeZipArchive(partialNewPath, {{"fabric.mod.json", R"({"schemaVersion":1,"id":"oldmod","version":"2.0","name":"OldMod"})"}}),
+                  "Create partially published new mod");
+
+            // Write interrupted Committing journal
+            QJsonObject op;
+            op.insert("opKind", "replace_existing");
+            op.insert("targetPath", partialNewPath);
+            op.insert("oldAbsPath", origPath);
+            op.insert("backupPath", backupPath);
+            op.insert("movedOldToBackup", true);
+            op.insert("publishedNew", true);
+            op.insert("enabledRenamed", false);
+            QJsonObject root;
+            root.insert("transactionId", "txn-crash1");
+            root.insert("profileId", pid);
+            root.insert("phase", "Committing");
+            root.insert("stagingDir", stageDir);
+            root.insert("backupDir", stageDir + "/backup");
+            root.insert("ops", QJsonArray{op});
+
+            QFile jf(st.dataPaths().contentJournalsDir() + "/txn-crash1.json");
+            CHECK(jf.open(QIODevice::WriteOnly), "Write simulated crash journal");
+            jf.write(QJsonDocument(root).toJson());
+        }
+
+        // Reopen AppState -> startup crash recovery must automatically roll back txn-crash1!
+        hiko::AppState stReopen(crDir.path(), false);
+        CHECK(QFileInfo::exists(origPath) && hiko::DownloadManager::computeFileSha1(origPath) == origSha1,
+              "Crash recovery restored original old-mod.jar intact");
+        CHECK(!QFileInfo::exists(partialNewPath), "Crash recovery removed partially published new-mod.jar");
+        CHECK(!QFileInfo::exists(stReopen.dataPaths().contentJournalsDir() + "/txn-crash1.json")
+                  && !QDir(stageDir).exists(),
+              "Crash recovery cleaned up journal and staging directory");
+    }
+
+    // 63. Running-Profile Protection & Filename Collision Preservation in Transactions
+    {
+        QTemporaryDir lkDir;
+        hiko::AppState st(lkDir.path(), false);
+        hiko::GameProfile prof;
+        prof.name = "Lock Profile";
+        prof.mcVersion = "1.21.1";
+        prof.loader = hiko::LoaderType::Fabric;
+        const QString pid = st.addProfile(prof, true);
+        const QString modsDir = st.installedContentService().contentDirectoryPath(pid, hiko::LocalContentType::Mod);
+        QDir().mkpath(modsDir);
+
+        const QString existingFile = modsDir + "/collide.jar";
+        {
+            QFile f(existingFile);
+            CHECK(f.open(QIODevice::WriteOnly), "Create colliding file");
+            f.write("KEEP-ORIGINAL-BYTES");
+        }
+        const QString newSrc = lkDir.path() + "/collide.jar";
+        CHECK(makeZipArchive(newSrc, {{"fabric.mod.json", R"({"schemaVersion":1,"id":"col","version":"1.0"})"}}), "Create new src");
+
+        hiko::PlannedContentAction act;
+        act.kind = hiko::PlannedActionKind::InstallMain;
+        act.project = makeMockProj("col", "CollideMod");
+        act.selectedVersion = makeMockVer("col", "v1", "1.0", {"1.21.1"}, {"Fabric"});
+        act.selectedFile = *act.selectedVersion.primaryFile();
+        act.selectedFile.fileName = "collide.jar";
+        act.selectedFile.sha1 = hiko::DownloadManager::computeFileSha1(newSrc);
+
+        hiko::ContentTransactionPlan plan;
+        plan.profileId = pid;
+        plan.actions = {act};
+        plan.allowReplaceExistingCollision = false;
+
+        // Collision without confirmation must refuse and preserve existing file
+        hiko::ContentTransactionResult r1;
+        CHECK(!st.contentTransactionService().executeLocalStagedTransaction(plan, {{0, newSrc}}, &r1)
+                  && r1.errorMessage.contains("exists", Qt::CaseInsensitive),
+              "Transaction refuses unconfirmed filename collision");
+        {
+            QFile f(existingFile);
+            CHECK(f.open(QIODevice::ReadOnly) && f.readAll() == "KEEP-ORIGINAL-BYTES",
+                  "Original colliding file preserved untouched");
+        }
+
+        // Running-profile lock must refuse transaction even if replace is enabled
+        plan.allowReplaceExistingCollision = true;
+        st.installedContentService().setTestLockedProfileId(pid);
+        hiko::ContentTransactionResult r2;
+        CHECK(!st.contentTransactionService().executeLocalStagedTransaction(plan, {{0, newSrc}}, &r2)
+                  && r2.errorMessage.contains("running", Qt::CaseInsensitive),
+              "Running-profile lock refuses transaction cleanly");
+        st.installedContentService().setTestLockedProfileId({});
+    }
+
+    std::cout << "hiko_models_test PASSED (all 63 Milestone 2.0–3.1B persistence, resolver, transaction, rollback & crash-recovery suites verified)\n";
     return 0;
 }

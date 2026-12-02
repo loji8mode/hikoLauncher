@@ -63,6 +63,8 @@ set(HIKO_CORE_SOURCES
     src/core/DependencyModels.h
     src/core/DependencyResolver.h
     src/core/DependencyResolver.cpp
+    src/core/ContentTransactionService.h
+    src/core/ContentTransactionService.cpp
     src/core/MinecraftLaunchBuilder.h
     src/core/MinecraftLaunchBuilder.cpp
     src/core/MinecraftLauncherService.h

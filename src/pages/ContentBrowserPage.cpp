@@ -1199,7 +1199,7 @@ void ContentBrowserPage::installProject(const RemoteProjectSummary& proj) {
                                  "Create or select a destination Minecraft profile at the top of Browse before installing content.");
         return;
     }
-    DependencyDialog dlg(proj, m_state, prof->id, this);
+    DependencyDialog dlg(proj, m_state, prof->id, QString(), this);
     dlg.exec();
 }
 

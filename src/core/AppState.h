@@ -78,6 +78,7 @@ public:
     const ContentProviderRegistry& providerRegistry() const { return m_browserManager->registry(); }
     RemoteMediaCache& remoteMediaCache() { return m_browserManager->mediaCache(); }
     ContentInstallService& contentInstallService() { return m_browserManager->installService(); }
+    ContentTransactionService& contentTransactionService() { return m_browserManager->transactionService(); }
 
     // System & Real Java Runtimes (Milestone 2.1)
     const SystemProbeInfo& systemInfo() const { return m_systemInfo; }
