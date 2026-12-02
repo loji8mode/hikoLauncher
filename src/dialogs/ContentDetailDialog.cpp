@@ -1,5 +1,6 @@
 #include "ContentDetailDialog.h"
 #include "DependencyDialog.h"
+#include "ModpackInstallDialog.h"
 #include "../widgets/IconFactory.h"
 
 #include <QDesktopServices>
@@ -601,18 +602,20 @@ void ContentDetailDialog::updateSelectedVersionDetails() {
         }
     }
 
-    const bool canInstall = !m_targetProfileId.isEmpty()
-                            && sum.contentType != ContentType::Modpack
-                            && prev.directDownloadAllowed
-                            && !prev.profileRunning
-                            && !prev.targetFilePath.isEmpty()
-                            && !m_installingHere;
+    const bool isModpack = (sum.contentType == ContentType::Modpack);
+    const bool canInstall = isModpack
+                                ? (v.allowsDirectDownload && !m_installingHere)
+                                : (!m_targetProfileId.isEmpty()
+                                   && prev.directDownloadAllowed
+                                   && !prev.profileRunning
+                                   && !prev.targetFilePath.isEmpty()
+                                   && !m_installingHere);
     m_installBtn->setEnabled(canInstall);
     if (!v.allowsDirectDownload) {
         m_installBtn->setText("External Download Only");
         m_officialBtn->setVisible(true);
-    } else if (sum.contentType == ContentType::Modpack) {
-        m_installBtn->setText("Modpack Install (Milestone 3.2)");
+    } else if (isModpack) {
+        m_installBtn->setText("Install Modpack...");
     } else {
         m_installBtn->setText("Install Selected Version");
     }
@@ -634,10 +637,19 @@ void ContentDetailDialog::onInstallClicked() {
 
     const RemoteProjectSummary& sum = m_detailsLoaded ? m_details.summary : m_summary;
 
+    // Ready-made Modpack installation creates a brand-new independent profile (§9-§11)
+    if (sum.contentType == ContentType::Modpack) {
+        ModpackInstallDialog mpDlg(sum, m_state, m_versions[idx].versionId, this);
+        if (mpDlg.exec() == QDialog::Accepted) {
+            m_installStatusLbl->setVisible(true);
+            m_installStatusLbl->setText(QString::fromUtf8("✓ Installed modpack '%1' as a new independent profile on Home.").arg(sum.name));
+        }
+        return;
+    }
+
     // For Modrinth & CurseForge projects, route through the unified DependencyDialog
     // so required & optional dependencies are automatically resolved and transactionally installed!
-    if ((sum.providerId == ProviderId::Modrinth || sum.providerId == ProviderId::CurseForge)
-        && sum.contentType != ContentType::Modpack) {
+    if (sum.providerId == ProviderId::Modrinth || sum.providerId == ProviderId::CurseForge) {
         DependencyDialog depDlg(sum, m_state, m_targetProfileId, m_versions[idx].versionId, this);
         if (depDlg.exec() == QDialog::Accepted) {
             m_installStatusLbl->setVisible(true);

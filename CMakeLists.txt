@@ -120,6 +120,10 @@ set(HIKO_GUI_SOURCES
     src/dialogs/DependencyDialog.cpp
     src/dialogs/ContentUpdateDialog.h
     src/dialogs/ContentUpdateDialog.cpp
+    src/dialogs/ModpackInstallDialog.h
+    src/dialogs/ModpackInstallDialog.cpp
+    src/dialogs/ProfileExportDialog.h
+    src/dialogs/ProfileExportDialog.cpp
     src/dialogs/ContentDetailDialog.h
     src/dialogs/ContentDetailDialog.cpp
     src/dialogs/CopyContentDialog.h

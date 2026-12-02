@@ -3,6 +3,8 @@
 #include "../dialogs/CreateInstanceDialog.h"
 #include "../dialogs/CreateServerWizard.h"
 #include "../dialogs/InstanceVersionEditorDialog.h"
+#include "../dialogs/ModpackInstallDialog.h"
+#include "../dialogs/ProfileExportDialog.h"
 #include "../dialogs/SystemDialogs.h"
 #include "../widgets/Badge.h"
 #include "../widgets/EmptyErrorLoading.h"
@@ -120,13 +122,17 @@ HomePlayPage::HomePlayPage(AppState* state, QWidget* parent)
     addBtn->setObjectName("PrimaryBtn");
     addBtn->setToolTip("Create a new persistent Minecraft profile");
 
+    auto* importBtn = new QPushButton("Import", leftPanel);
+    importBtn->setToolTip("Import a local .mrpack, CurseForge .zip, or .hikoprofile.zip archive as a new independent profile");
+
     m_sortCombo = new QComboBox(leftPanel);
     m_sortCombo->addItems({"Updated", "Name", "Version"});
     m_sortCombo->setToolTip("Sort profile library");
-    m_sortCombo->setMinimumWidth(96);
+    m_sortCombo->setMinimumWidth(90);
 
     searchRow->addWidget(m_searchEdit, 1);
     searchRow->addWidget(m_sortCombo);
+    searchRow->addWidget(importBtn);
     searchRow->addWidget(addBtn);
     leftLay->addLayout(searchRow);
 
@@ -269,6 +275,14 @@ HomePlayPage::HomePlayPage(AppState* state, QWidget* parent)
 
     // Connections
     connect(addBtn, &QPushButton::clicked, this, &HomePlayPage::openCreateProfileDialog);
+    connect(importBtn, &QPushButton::clicked, this, [this]() {
+        const QString arch = QFileDialog::getOpenFileName(
+            this, "Import Modpack / Profile Archive", QString(),
+            "Modpack & Profile Archives (*.mrpack *.hikoprofile.zip *.zip);;All Files (*)");
+        if (arch.isEmpty()) return;
+        ModpackInstallDialog dlg(arch, m_state, this);
+        dlg.exec();
+    });
     connect(m_searchEdit, &QLineEdit::textChanged, this, &HomePlayPage::rebuildLibrary);
     connect(m_filterGroup, &QButtonGroup::idClicked, this, [this](int) { rebuildLibrary(); });
     connect(m_sortCombo, &QComboBox::currentIndexChanged, this, &HomePlayPage::rebuildLibrary);
@@ -521,9 +535,9 @@ void HomePlayPage::showProfileContextMenu(const QString& profileId, const QPoint
         CreateServerWizard wiz(m_state, 2, copy.name, this);
         wiz.exec();
     });
-    menu.addAction("Export... (Planned)", [this, copy]() {
-        QMessageBox::information(this, "Export Profile (Planned)",
-                                 QString("Profile archive export for '%1' is planned for a future milestone.").arg(copy.name));
+    menu.addAction("Export Profile...", [this, profileId]() {
+        ProfileExportDialog dlg(m_state, profileId, this);
+        dlg.exec();
     });
     menu.addAction("Backup... (Planned)", [this, copy]() {
         CreateBackupDialog dlg(m_state, copy.name, this);

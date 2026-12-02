@@ -5,6 +5,7 @@
 #include "CopyContentDialog.h"
 #include "CreateServerWizard.h"
 #include "JavaInstallDialog.h"
+#include "ProfileExportDialog.h"
 #include "SystemDialogs.h"
 #include "../widgets/Badge.h"
 #include "../widgets/IconFactory.h"
@@ -536,14 +537,21 @@ QWidget* InstanceVersionEditorDialog::buildOverviewPage() {
     auto* actions = new QHBoxLayout();
     auto* openDir = new QPushButton("Open Game Folder", page);
     auto* repairBtn = new QPushButton("Verify / Repair Files", page);
+    auto* exportBtn = new QPushButton("Export Profile...", page);
     auto* createSrvBtn = new QPushButton("Create Local Server...", page);
     createSrvBtn->setObjectName("PinkBtn");
     actions->addWidget(openDir);
     actions->addWidget(repairBtn);
+    actions->addWidget(exportBtn);
     actions->addWidget(createSrvBtn);
     actions->addStretch();
     lay->addLayout(actions);
     lay->addStretch();
+
+    connect(exportBtn, &QPushButton::clicked, this, [this]() {
+        ProfileExportDialog dlg(m_state, m_targetId, this);
+        dlg.exec();
+    });
 
     connect(openDir, &QPushButton::clicked, this, [this]() {
         const QString targetDir = m_working.gameDir.isEmpty() ? m_working.installPath : m_working.gameDir;
@@ -776,6 +784,14 @@ QWidget* InstanceVersionEditorDialog::buildModsPage() {
             const QString verTxt = updEntry->latestEligibleVersion.versionNumber.isEmpty()
                 ? updEntry->latestEligibleVersion.name : updEntry->latestEligibleVersion.versionNumber;
             menu.addAction(QString("Update to %1...").arg(verTxt), [this, rel]() {
+                if (m_state->modpackService().isModpackManagedFile(m_targetId, rel)) {
+                    const auto ans = QMessageBox::warning(
+                        this, "Modifying Original Modpack Content",
+                        QString("'%1' was installed as part of a managed modpack. Updating it individually may diverge from the original modpack's tested configuration.\n\nProceed to update preview?")
+                            .arg(rel),
+                        QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
+                    if (ans != QMessageBox::Yes) return;
+                }
                 ContentUpdateDialog dlg(m_state, m_targetId, m_lastUpdateReport, rel, this);
                 if (dlg.exec() == QDialog::Accepted) {
                     m_state->contentUpdateService().checkUpdatesForProfile(m_targetId, true);

@@ -5,6 +5,7 @@
 #include "../dialogs/CopyContentDialog.h"
 #include "../dialogs/CreateInstanceDialog.h"
 #include "../dialogs/DependencyDialog.h"
+#include "../dialogs/ModpackInstallDialog.h"
 #include "../dialogs/SecondaryManagerDialogs.h"
 #include "../dialogs/TemplateEditorDialog.h"
 #include "../widgets/Badge.h"
@@ -1196,9 +1197,9 @@ void ContentBrowserPage::renderAvailableCards() {
 
         auto* actCol = new QVBoxLayout();
         actCol->setSpacing(5);
-        QString btnText = isModpackTab ? "Details" : (installed ? "Reinstall" : "Install");
+        const QString btnText = isModpackTab ? "Install" : (installed ? "Reinstall" : "Install");
         auto* instBtn = new QPushButton(btnText, card);
-        instBtn->setObjectName(isModpackTab ? "PinkBtn" : (installed ? "" : "PrimaryBtn"));
+        instBtn->setObjectName(isModpackTab ? "PrimaryBtn" : (installed ? "" : "PrimaryBtn"));
         instBtn->setFixedWidth(78);
         auto* detBtn = new QPushButton("Details", card);
         detBtn->setObjectName("GhostBtn");
@@ -1209,14 +1210,15 @@ void ContentBrowserPage::renderAvailableCards() {
         connect(detBtn, &QPushButton::clicked, this, [this, projCopy]() { openProjectDetails(projCopy); });
         connect(instBtn, &QPushButton::clicked, this, [this, projCopy, isModpackTab]() {
             if (isModpackTab) {
-                openProjectDetails(projCopy);
+                ModpackInstallDialog mpDlg(projCopy, m_state, QString(), this);
+                mpDlg.exec();
             } else {
                 installProject(projCopy);
             }
         });
 
         actCol->addWidget(instBtn);
-        if (!isModpackTab) actCol->addWidget(detBtn);
+        actCol->addWidget(detBtn);
         actCol->addStretch();
         hl->addLayout(actCol);
 
@@ -1302,6 +1304,9 @@ void ContentBrowserPage::openRepoOrUrlDialog() {
     lay->addLayout(form);
 
     auto* btnRow = new QHBoxLayout();
+    auto* importLocalPackBtn = new QPushButton("Import Local Modpack / Profile...", &dlg);
+    importLocalPackBtn->setToolTip("Import a local .mrpack, CurseForge .zip, or .hikoprofile.zip archive as a new independent profile");
+    btnRow->addWidget(importLocalPackBtn);
     btnRow->addStretch();
     auto* okBtn = new QPushButton("Inspect / Install", &dlg);
     okBtn->setObjectName("PrimaryBtn");
@@ -1309,6 +1314,16 @@ void ContentBrowserPage::openRepoOrUrlDialog() {
     btnRow->addWidget(okBtn);
     btnRow->addWidget(cancelBtn);
     lay->addLayout(btnRow);
+
+    connect(importLocalPackBtn, &QPushButton::clicked, &dlg, [&]() {
+        const QString arch = QFileDialog::getOpenFileName(
+            &dlg, "Import Local Modpack / Profile Archive", QString(),
+            "Modpack & Profile Archives (*.mrpack *.hikoprofile.zip *.zip);;All Files (*)");
+        if (arch.isEmpty()) return;
+        dlg.accept();
+        ModpackInstallDialog mpDlg(arch, m_state, this);
+        mpDlg.exec();
+    });
 
     connect(cancelBtn, &QPushButton::clicked, &dlg, &QDialog::reject);
     connect(okBtn, &QPushButton::clicked, &dlg, [&]() {
