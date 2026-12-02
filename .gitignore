@@ -9,3 +9,29 @@ CMakeUserPresets.json
 archives/*.tar.gz
 *.png
 !assets/**/*.png
+
+# Local development artifacts
+/archives/
+*.log
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm
+*.jar
+
+# Credentials and local secrets
+.env
+.env.*
+!.env.example
+provider_secrets.ini
+secrets.ini
+credentials.json
+*.pem
+*.key
+
+# Local data
+/cache/
+/data/
+/tmp/
