@@ -58,6 +58,8 @@ set(HIKO_CORE_SOURCES
     src/core/RepoDirectProvider.cpp
     src/core/ContentInstallService.h
     src/core/ContentInstallService.cpp
+    src/core/ContentBrowserManager.h
+    src/core/ContentBrowserManager.cpp
     src/core/MinecraftLaunchBuilder.h
     src/core/MinecraftLaunchBuilder.cpp
     src/core/MinecraftLauncherService.h

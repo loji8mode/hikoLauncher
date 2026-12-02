@@ -197,6 +197,10 @@ bool ContentInstallService::startInstall(const ContentInstallPreview& preview,
         if (immediateErrorOut) *immediateErrorOut = "Another content installation is already in progress.";
         return false;
     }
+    if (offlineMode) {
+        if (immediateErrorOut) *immediateErrorOut = "Offline mode is enabled. Disable offline mode to download new content.";
+        return false;
+    }
     if (preview.project.contentType == ContentType::Modpack) {
         if (immediateErrorOut) *immediateErrorOut = "Modpack installation is deferred to Milestone 3.2.";
         return false;

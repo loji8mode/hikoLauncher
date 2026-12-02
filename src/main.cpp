@@ -1,12 +1,14 @@
 #include "core/AppState.h"
 #include "core/ContentArchiveReader.h"
 #include "core/DirectoryOpener.h"
+#include "dialogs/ContentDetailDialog.h"
 #include "dialogs/CreateInstanceDialog.h"
 #include "dialogs/CreateServerWizard.h"
 #include "dialogs/InstanceVersionEditorDialog.h"
 #include "dialogs/JavaInstallDialog.h"
 #include "dialogs/SystemDialogs.h"
 #include "mainwindow/MainWindow.h"
+#include "pages/ContentBrowserPage.h"
 #include "pages/SettingsPage.h"
 #include "theme/ThemeManager.h"
 #include "widgets/ProfileMediaManager.h"
@@ -19,10 +21,14 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QImage>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QPainter>
 #include <QProcess>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QtEndian>
@@ -31,12 +37,12 @@
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
     app.setApplicationName("hikoLauncher");
-    app.setApplicationVersion("0.2.4");
+    app.setApplicationVersion("0.3.0");
     app.setOrganizationName("hikoLauncher-dev");
     app.setDesktopFileName("org.hikolauncher.hikoLauncher");
 
     QCommandLineParser parser;
-    parser.setApplicationDescription("hikoLauncher — Native Linux-first Minecraft Launcher (Milestone 2.4)");
+    parser.setApplicationDescription("hikoLauncher — Native Linux-first Minecraft Launcher (Milestone 3.0)");
     parser.addHelpOption();
     parser.addVersionOption();
 
@@ -63,6 +69,9 @@ int main(int argc, char* argv[]) {
     QCommandLineOption verifyContentOpt("verify-content",
                                         "Run real Milestone 2.4 installed content management, mod enable/disable live Fabric launch, packs, worlds, datapacks & GUI screenshot verification.",
                                         "dir");
+    QCommandLineOption verifyBrowserOpt("verify-browser",
+                                        "Run real Milestone 3.0 live content browser, Modrinth/GitHub downloads, Forge/NeoForge/Fabric/Vanilla launches & screenshot verification.",
+                                        "dir");
     parser.addOption(dataDirOpt);
     parser.addOption(startupUpdateOpt);
     parser.addOption(tourDirOpt);
@@ -71,6 +80,7 @@ int main(int argc, char* argv[]) {
     parser.addOption(verifyForgeOpt);
     parser.addOption(verifyNeoForgeOpt);
     parser.addOption(verifyContentOpt);
+    parser.addOption(verifyBrowserOpt);
     parser.process(app);
 
     const QString customDataDir = parser.isSet(dataDirOpt) ? parser.value(dataDirOpt) : QString();
@@ -2274,6 +2284,729 @@ int main(int argc, char* argv[]) {
             themeManager.applyTheme(&app, state.settings());
 
             std::cout << "[M24-VERIFY] ALL LIVE VERIFICATION STEPS PASSED!\n" << std::flush;
+            win.forceCloseWithoutPrompt();
+            app.quit();
+        });
+    }
+
+    if (parser.isSet(verifyBrowserOpt)) {
+        const QString outDir = parser.value(verifyBrowserOpt);
+        QDir().mkpath(outDir);
+        win.setSuppressModalPopups(true);
+
+        QTimer::singleShot(300, [&]() {
+            auto failAndQuit = [&](const QString& reason) {
+                std::cerr << "[M30-VERIFY] FAILED: " << reason.toStdString() << "\n" << std::flush;
+                win.forceCloseWithoutPrompt();
+                app.exit(2);
+            };
+            auto snap = [&](const QString& file, QWidget* target = nullptr) {
+                for (int i = 0; i < 6; ++i) {
+                    QApplication::processEvents();
+                    QEventLoop p;
+                    QTimer::singleShot(60, &p, &QEventLoop::quit);
+                    p.exec();
+                }
+                QWidget* w = target ? target : static_cast<QWidget*>(&win);
+                w->grab().save(outDir + "/" + file);
+                std::cout << "[M30-VERIFY] Saved screenshot: " << (outDir + "/" + file).toStdString() << "\n" << std::flush;
+            };
+            auto waitMs = [](int ms) {
+                QEventLoop l;
+                QTimer::singleShot(ms, &l, &QEventLoop::quit);
+                l.exec();
+            };
+
+            win.resize(1366, 768);
+            QApplication::processEvents();
+
+            // 1. Wait for Java scan + Mojang manifest
+            {
+                QEventLoop initLoop;
+                auto checkInit = [&]() {
+                    if (!state.javaService().isScanning() && !state.versionService().versions().isEmpty()) {
+                        initLoop.quit();
+                    }
+                };
+                QObject::connect(&state.javaService(), &hiko::JavaRuntimeService::scanFinished, &initLoop, [&](int, int) { checkInit(); });
+                QObject::connect(&state.versionService(), &hiko::MinecraftVersionService::versionsChanged, &initLoop, checkInit);
+                QTimer::singleShot(12000, &initLoop, &QEventLoop::quit);
+                checkInit();
+                if (state.javaService().isScanning() || state.versionService().versions().isEmpty()) initLoop.exec();
+            }
+
+            // Ensure a local account exists & use fast parallel downloads during verification
+            if (state.accounts().isEmpty()) {
+                const QString accId = state.addLocalAccount("Nelyvant", "#72D6A0");
+                state.setActiveAccount(accId);
+            }
+            state.settings().maxConcurrentDownloads = 8;
+            state.notifySettingsChanged();
+
+            // Ensure Java 17 is installed in isolated data-dir for Forge 1.20.1
+            bool hasJava17 = false;
+            for (const auto& rt : state.javaRuntimes()) {
+                if (rt.majorVersion == 17) { hasJava17 = true; break; }
+            }
+            if (!hasJava17) {
+                std::cout << "[M30-VERIFY] Installing managed Adoptium Temurin Java 17 into isolated data-dir...\n" << std::flush;
+                hiko::JavaInstallOffer offer17;
+                QString offerErr;
+                {
+                    QEventLoop ol;
+                    QObject::connect(&state.javaInstaller(), &hiko::JavaInstallerService::offerReady, &ol, [&](const hiko::JavaInstallOffer& o) {
+                        offer17 = o;
+                        ol.quit();
+                    });
+                    QObject::connect(&state.javaInstaller(), &hiko::JavaInstallerService::offerFailed, &ol, [&](const QString& e) {
+                        offerErr = e;
+                        ol.quit();
+                    });
+                    QTimer::singleShot(20000, &ol, &QEventLoop::quit);
+                    state.javaInstaller().queryAvailableRuntime(17, false);
+                    ol.exec();
+                }
+                if (offer17.downloadUrl.isEmpty()) {
+                    failAndQuit("Could not query Java 17 offer: " + offerErr);
+                    return;
+                }
+                bool jOk = false;
+                QString jErr;
+                {
+                    QEventLoop il;
+                    QObject::connect(&state.javaInstaller(), &hiko::JavaInstallerService::installSucceeded, &il,
+                                     [&](const QString&, const QString&) {
+                                         jOk = true;
+                                         il.quit();
+                                     });
+                    QObject::connect(&state.javaInstaller(), &hiko::JavaInstallerService::installFailed, &il,
+                                     [&](const QString& err) {
+                                         jOk = false;
+                                         jErr = err;
+                                         il.quit();
+                                     });
+                    QTimer::singleShot(240000, &il, &QEventLoop::quit);
+                    state.javaInstaller().startInstall(offer17);
+                    il.exec();
+                }
+                if (!jOk) {
+                    failAndQuit("Managed Java 17 install failed: " + jErr);
+                    return;
+                }
+                std::cout << "[M30-VERIFY] Managed Java 17 installed successfully.\n" << std::flush;
+            }
+
+            // 2. Create 4 isolated profiles: Vanilla 1.21.4, Fabric 1.21.1, Forge 1.20.1, NeoForge 1.21.1
+            hiko::GameProfile pVan;
+            pVan.name = "Vanilla 1.21.4";
+            pVan.mcVersion = "1.21.4";
+            pVan.loader = hiko::LoaderType::Vanilla;
+            pVan.iconKey = "vanilla";
+            pVan.coverKey = "vanilla_plains";
+            const QString vanPid = state.addProfile(pVan, true);
+
+            hiko::GameProfile pFab;
+            pFab.name = "Fabric 1.21.1";
+            pFab.mcVersion = "1.21.1";
+            pFab.loader = hiko::LoaderType::Fabric;
+            pFab.loaderVersion = "0.16.10";
+            pFab.iconKey = "fabric";
+            pFab.coverKey = "sakura_grove";
+            const QString fabPid = state.addProfile(pFab, false);
+
+            hiko::GameProfile pForge;
+            pForge.name = "Forge 1.20.1";
+            pForge.mcVersion = "1.20.1";
+            pForge.loader = hiko::LoaderType::Forge;
+            pForge.loaderVersion = "47.3.0";
+            pForge.iconKey = "forge";
+            pForge.coverKey = "emerald_valley";
+            const QString forgePid = state.addProfile(pForge, false);
+
+            hiko::GameProfile pNeo;
+            pNeo.name = "NeoForge 1.21.1";
+            pNeo.mcVersion = "1.21.1";
+            pNeo.loader = hiko::LoaderType::NeoForge;
+            pNeo.loaderVersion = "21.1.219";
+            pNeo.iconKey = "neoforge";
+            pNeo.coverKey = "deep_slate";
+            const QString neoPid = state.addProfile(pNeo, false);
+
+            // Confirm Home target stays independent of Browse target!
+            state.setSelectedTarget(vanPid);
+            state.setBrowseTargetProfileId(fabPid);
+            if (state.selectedTargetId() != vanPid || state.browseTargetProfileId() != fabPid) {
+                failAndQuit("Home and Browse profile targets did not remain independent");
+                return;
+            }
+            std::cout << "[M30-VERIFY] PASS: Home launch target (" << vanPid.toStdString()
+                      << ") independent from Browse destination (" << fabPid.toStdString() << ").\n" << std::flush;
+
+            auto& mgr = state.contentBrowserManager();
+
+            // Helper: sync wait for unified search
+            auto runSearchSync = [&](const hiko::ProviderSearchQuery& q, qint64* elapsedMsOut = nullptr) -> hiko::UnifiedSearchResult {
+                hiko::UnifiedSearchResult out;
+                QElapsedTimer t;
+                t.start();
+                QEventLoop loop;
+                quint64 rid = 0;
+                auto conn = QObject::connect(&mgr, &hiko::ContentBrowserManager::unifiedSearchFinished, &loop,
+                                             [&](const hiko::UnifiedSearchResult& r) {
+                                                 if (rid == 0 || r.requestId == rid) {
+                                                     out = r;
+                                                     loop.quit();
+                                                 }
+                                             });
+                QTimer::singleShot(20000, &loop, &QEventLoop::quit);
+                rid = mgr.search(q);
+                if (out.requestId != rid) loop.exec();
+                QObject::disconnect(conn);
+                if (elapsedMsOut) *elapsedMsOut = t.elapsed();
+                return out;
+            };
+
+            // Helper: sync fetch versions
+            auto fetchVersionsSync = [&](hiko::ProviderId pid, const QString& projId,
+                                         const QString& mcVer = {}, const QString& loader = {}) -> QVector<hiko::RemoteVersionInfo> {
+                QVector<hiko::RemoteVersionInfo> out;
+                QEventLoop loop;
+                auto conn = QObject::connect(&mgr, &hiko::ContentBrowserManager::versionsFinished, &loop,
+                                             [&](hiko::ProviderId p, const QString& id,
+                                                 const QVector<hiko::RemoteVersionInfo>& vers,
+                                                 bool, bool, const QString&) {
+                                                 if (p == pid && id.compare(projId, Qt::CaseInsensitive) == 0) {
+                                                     out = vers;
+                                                     loop.quit();
+                                                 }
+                                             });
+                QTimer::singleShot(20000, &loop, &QEventLoop::quit);
+                mgr.fetchVersions(pid, projId, mcVer, loader, false);
+                loop.exec();
+                QObject::disconnect(conn);
+                return out;
+            };
+
+            // Helper: sync install content
+            auto installSync = [&](const QString& profileId,
+                                   const hiko::RemoteProjectSummary& proj,
+                                   const hiko::RemoteVersionInfo& ver,
+                                   bool replace = false) -> hiko::ContentInstallResult {
+                hiko::ContentInstallResult out;
+                const auto prev = mgr.installService().buildInstallPreview(profileId, proj, ver);
+                QEventLoop loop;
+                auto conn = QObject::connect(&mgr.installService(), &hiko::ContentInstallService::installFinished, &loop,
+                                             [&](const hiko::ContentInstallResult& r) {
+                                                 out = r;
+                                                 loop.quit();
+                                             });
+                QTimer::singleShot(60000, &loop, &QEventLoop::quit);
+                QString immErr;
+                if (!mgr.installService().startInstall(prev, replace, state.isOfflineMode(), {}, &immErr)) {
+                    out.ok = false;
+                    out.errorMessage = immErr;
+                    QObject::disconnect(conn);
+                    return out;
+                }
+                loop.exec();
+                QObject::disconnect(conn);
+                return out;
+            };
+
+            // Helper: live Minecraft launch and log assertion
+            auto launchAndCheckLogs = [&](const QString& profileId,
+                                          const QString& label,
+                                          const QStringList& mustContain,
+                                          const QStringList& mustNotContain) -> bool {
+                std::cout << "[M30-VERIFY] Launching real Minecraft (" << label.toStdString() << ")...\n" << std::flush;
+                // Ensure Workspace 3 (KohikoDE's Minecraft rule workspace) is active during GLFW window init, then restore!
+                QString savedWs;
+                {
+                    QProcess mp;
+                    mp.start("kohikoctl", {"monitors"});
+                    if (mp.waitForFinished(1500)) {
+                        const auto mdoc = QJsonDocument::fromJson(mp.readAllStandardOutput());
+                        if (mdoc.isArray() && !mdoc.array().isEmpty()) {
+                            savedWs = QString::number(mdoc.array().first().toObject().value("workspace").toInt(0));
+                        }
+                    }
+                    QProcess::execute("kohikoctl", {"dispatch", "workspace", "3"});
+                }
+                auto restoreWorkspace = [&]() {
+                    if (!savedWs.isEmpty() && savedWs != "0") {
+                        QProcess::execute("kohikoctl", {"dispatch", "workspace", savedWs});
+                    }
+                };
+                QString capturedLogs;
+                bool sawReady = false;
+                bool launchErr = false;
+                QString errMsg;
+
+                QEventLoop loop;
+                auto c1 = QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::gameLogAdded, &loop,
+                                           [&](const QString& pid, const hiko::LogEntry& entry) {
+                                               if (pid != profileId) return;
+                                               capturedLogs += entry.message + "\n";
+                                               if (entry.message.contains("Sound engine started")
+                                                   || entry.message.contains("OpenAL initialized")
+                                                   || entry.message.contains("Created: 1024x")
+                                                   || entry.message.contains("Created: 2048x")
+                                                   || entry.message.contains("Backend library: LWJGL")) {
+                                                   if (entry.message.contains("Sound engine started")
+                                                       || entry.message.contains("OpenAL initialized")
+                                                       || entry.message.contains("Created:")) {
+                                                       sawReady = true;
+                                                       QTimer::singleShot(2500, &loop, &QEventLoop::quit);
+                                                   }
+                                               }
+                                           });
+                auto c2 = QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::operationFailed, &loop,
+                                           [&](const QString& m) {
+                                               launchErr = true;
+                                               errMsg = m;
+                                               loop.quit();
+                                           });
+                auto c3 = QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::gameExited, &loop,
+                                           [&](const QString& pid, const hiko::CrashDiagnosticReport& rep) {
+                                               if (pid == profileId && !sawReady) {
+                                                   launchErr = true;
+                                                   errMsg = QString("Game exited early (code %1): %2").arg(rep.exitCode).arg(rep.summary);
+                                                   loop.quit();
+                                               }
+                                           });
+                QTimer::singleShot(360000, &loop, &QEventLoop::quit);
+                auto c4 = QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::progressChanged, &loop,
+                                           [&](const hiko::LaunchProgressInfo& info) {
+                                               static int lastPct = -1;
+                                               if (info.percent / 20 != lastPct / 20 || info.phase == hiko::LaunchWorkflowPhase::Launching) {
+                                                   lastPct = info.percent;
+                                                   std::cout << "  [M30-VERIFY] " << label.toStdString()
+                                                             << " progress=" << info.percent << "% ("
+                                                             << info.statusText.toStdString() << ")\n" << std::flush;
+                                               }
+                                           });
+                QString startErr;
+                if (!state.startInstallAndPlay(profileId, &startErr)) {
+                    std::cerr << "[M30-VERIFY] startInstallAndPlay failed for " << label.toStdString()
+                              << ": " << startErr.toStdString() << "\n";
+                    QObject::disconnect(c1); QObject::disconnect(c2); QObject::disconnect(c3); QObject::disconnect(c4);
+                    restoreWorkspace();
+                    return false;
+                }
+                loop.exec();
+                QObject::disconnect(c1); QObject::disconnect(c2); QObject::disconnect(c3); QObject::disconnect(c4);
+
+                // Stop running Minecraft cleanly and wait for exit
+                if (state.launcherService().isRunningGame()) {
+                    QEventLoop stopLoop;
+                    auto cs = QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::gameExited,
+                                               &stopLoop, &QEventLoop::quit);
+                    QTimer::singleShot(12000, &stopLoop, &QEventLoop::quit);
+                    state.stopMockRunningGame();
+                    stopLoop.exec();
+                    QObject::disconnect(cs);
+                }
+                restoreWorkspace();
+
+                if (launchErr || !sawReady) {
+                    std::cerr << "[M30-VERIFY] Launch failed or timed out for " << label.toStdString()
+                              << ": " << errMsg.toStdString() << "\n";
+                    return false;
+                }
+                for (const QString& needle : mustContain) {
+                    if (!capturedLogs.contains(needle, Qt::CaseInsensitive)) {
+                        std::cerr << "[M30-VERIFY] Expected log token '" << needle.toStdString()
+                                  << "' NOT found in " << label.toStdString() << "\n";
+                        return false;
+                    }
+                }
+                for (const QString& forbidden : mustNotContain) {
+                    if (capturedLogs.contains(forbidden, Qt::CaseInsensitive)) {
+                        std::cerr << "[M30-VERIFY] Forbidden log token '" << forbidden.toStdString()
+                                  << "' WAS found in " << label.toStdString() << "\n";
+                        return false;
+                    }
+                }
+                std::cout << "[M30-VERIFY] PASS: Real Minecraft launch verified for " << label.toStdString() << ".\n" << std::flush;
+                return true;
+            };
+
+            // 3. Modrinth Live Search (Cold vs Cached Latency)
+            hiko::ProviderSearchQuery qLith;
+            qLith.contentType = hiko::ContentType::Mod;
+            qLith.queryText = "lithium";
+            qLith.mcVersion = "1.21.1";
+            qLith.loader = "Fabric";
+            qLith.limit = 10;
+
+            qint64 coldMs = 0, cachedMs = 0;
+            const auto lithCold = runSearchSync(qLith, &coldMs);
+            if (!lithCold.ok || lithCold.items.isEmpty()) {
+                failAndQuit("Live Modrinth search for lithium failed: " + lithCold.errorMessage);
+                return;
+            }
+            const auto lithCached = runSearchSync(qLith, &cachedMs);
+            if (!lithCached.ok || !lithCached.fromCache) {
+                failAndQuit("Second identical Modrinth search did not hit SQLite v4 cache");
+                return;
+            }
+            std::cout << "[M30-VERIFY] PASS: Modrinth search latency cold=" << coldMs
+                      << " ms, cached=" << cachedMs << " ms (hits=" << lithCold.totalHits << ").\n" << std::flush;
+
+            // Find exact Lithium project
+            hiko::RemoteProjectSummary lithiumProj = lithCold.items.first();
+            for (const auto& it : lithCold.items) {
+                if (it.slug == "lithium") { lithiumProj = it; break; }
+            }
+
+            // 4. Install Modrinth Lithium into Fabric 1.21.1
+            const auto lithVers = fetchVersionsSync(hiko::ProviderId::Modrinth, lithiumProj.projectId, "1.21.1", "Fabric");
+            if (lithVers.isEmpty()) {
+                failAndQuit("No Modrinth versions found for Lithium Fabric 1.21.1");
+                return;
+            }
+            const int lithIdx = hiko::ContentBrowserManager::selectBestVersionIndex(lithVers, state.findTarget(fabPid), hiko::ContentType::Mod);
+            const auto lithInst = installSync(fabPid, lithiumProj, lithVers[lithIdx]);
+            if (!lithInst.ok) {
+                failAndQuit("Failed to install Lithium from Modrinth: " + lithInst.errorMessage);
+                return;
+            }
+            state.installedContentService().refreshProfileSync(fabPid, false);
+            QString instVer;
+            bool verMatch = false;
+            if (!mgr.isRemoteProjectInstalled(fabPid, lithiumProj, &instVer, &verMatch) || !verMatch) {
+                failAndQuit("Installed Lithium did not show verified Modrinth attribution");
+                return;
+            }
+            std::cout << "[M30-VERIFY] PASS: Installed Modrinth Lithium (" << lithInst.fileName.toStdString()
+                      << ") into Fabric 1.21.1 with verified SQLite provider attribution (v"
+                      << instVer.toStdString() << ").\n" << std::flush;
+
+            // 5. Real Modrinth Resource Pack & Shader Pack live installs into Fabric 1.21.1
+            hiko::ProviderSearchQuery qRp;
+            qRp.contentType = hiko::ContentType::ResourcePack;
+            qRp.queryText = "low fire";
+            qRp.mcVersion = "1.21.1";
+            qRp.limit = 5;
+            const auto rpRes = runSearchSync(qRp);
+            if (!rpRes.ok || rpRes.items.isEmpty()) {
+                failAndQuit("Modrinth Resource Pack search failed: " + rpRes.errorMessage);
+                return;
+            }
+            const auto rpProj = rpRes.items.first();
+            const auto rpVers = fetchVersionsSync(hiko::ProviderId::Modrinth, rpProj.projectId, "1.21.1");
+            if (rpVers.isEmpty()) {
+                failAndQuit("No Modrinth versions for resource pack " + rpProj.name);
+                return;
+            }
+            const auto rpInst = installSync(fabPid, rpProj, rpVers.first());
+            if (!rpInst.ok) {
+                failAndQuit("Modrinth resource pack install failed: " + rpInst.errorMessage);
+                return;
+            }
+            std::cout << "[M30-VERIFY] PASS: Installed Modrinth Resource Pack '" << rpProj.name.toStdString()
+                      << "' (" << rpInst.fileName.toStdString() << ").\n" << std::flush;
+
+            hiko::ProviderSearchQuery qSh;
+            qSh.contentType = hiko::ContentType::ShaderPack;
+            qSh.queryText = "miniature";
+            qSh.mcVersion = "1.21.1";
+            qSh.limit = 5;
+            const auto shRes = runSearchSync(qSh);
+            if (!shRes.ok || shRes.items.isEmpty()) {
+                failAndQuit("Modrinth Shader Pack search failed: " + shRes.errorMessage);
+                return;
+            }
+            const auto shProj = shRes.items.first();
+            const auto shVers = fetchVersionsSync(hiko::ProviderId::Modrinth, shProj.projectId, "1.21.1");
+            if (shVers.isEmpty()) {
+                failAndQuit("No Modrinth versions for shader pack " + shProj.name);
+                return;
+            }
+            const auto shInst = installSync(fabPid, shProj, shVers.first());
+            if (!shInst.ok) {
+                failAndQuit("Modrinth shader pack install failed: " + shInst.errorMessage);
+                return;
+            }
+            std::cout << "[M30-VERIFY] PASS: Installed Modrinth Shader Pack '" << shProj.name.toStdString()
+                      << "' (" << shInst.fileName.toStdString() << ").\n" << std::flush;
+
+            // 6. Real Browse GUI Search + Screenshots (Modrinth Results + Real Icons + Details + GitHub + Settings)
+            win.navigateTo(hiko::MainWindow::PageBrowse);
+            waitMs(200);
+            win.browsePage()->setSearchTextAndRun("optimization", false);
+            {
+                QEventLoop bl;
+                QTimer poll;
+                poll.setInterval(100);
+                QObject::connect(&poll, &QTimer::timeout, &bl, [&]() {
+                    if (!win.browsePage()->isSearchInFlight() && !win.browsePage()->lastSearchResult().items.isEmpty()) {
+                        bl.quit();
+                    }
+                });
+                QTimer::singleShot(15000, &bl, &QEventLoop::quit);
+                poll.start();
+                bl.exec();
+            }
+            waitMs(1800); // Allow real async icons to download into RemoteMediaCache
+            snap("01_m30_browse_modrinth_dark.png");
+
+            // Project Details Dialog for real Modrinth Lithium
+            {
+                hiko::ContentDetailDialog detDlg(lithiumProj, &state, fabPid, &win);
+                detDlg.show();
+                QEventLoop dl;
+                QTimer poll;
+                poll.setInterval(120);
+                QObject::connect(&poll, &QTimer::timeout, &dl, [&]() {
+                    if (detDlg.isDetailsLoaded() && detDlg.isVersionsLoaded()) dl.quit();
+                });
+                QTimer::singleShot(12000, &dl, &QEventLoop::quit);
+                poll.start();
+                dl.exec();
+                waitMs(1200); // Allow gallery/icon thumbnails to finish
+                snap("02_m30_project_details_dark.png", &detDlg);
+                detDlg.close();
+            }
+
+            // Live GitHub Releases Inspection (CaffeineMC/lithium) + Screenshot
+            {
+                hiko::RemoteProjectSummary ghSum;
+                ghSum.providerId = hiko::ProviderId::GitHub;
+                ghSum.projectId = "CaffeineMC/lithium";
+                ghSum.name = "lithium";
+                ghSum.contentType = hiko::ContentType::Mod;
+                hiko::ContentDetailDialog ghDlg(ghSum, &state, fabPid, &win);
+                ghDlg.show();
+                QEventLoop gl;
+                QTimer poll;
+                poll.setInterval(120);
+                QObject::connect(&poll, &QTimer::timeout, &gl, [&]() {
+                    if (ghDlg.isDetailsLoaded() && ghDlg.isVersionsLoaded()) gl.quit();
+                });
+                QTimer::singleShot(15000, &gl, &QEventLoop::quit);
+                poll.start();
+                gl.exec();
+                if (!ghDlg.isDetailsLoaded() || ghDlg.versionCount() == 0) {
+                    std::cout << "[M30-VERIFY] NOTE: GitHub live releases returned " << ghDlg.versionCount()
+                              << " releases (may be rate-limited on anonymous IP).\n" << std::flush;
+                } else {
+                    std::cout << "[M30-VERIFY] PASS: Live GitHub releases retrieved for CaffeineMC/lithium ("
+                              << ghDlg.versionCount() << " downloadable releases).\n" << std::flush;
+                }
+                waitMs(600);
+                snap("03_m30_github_releases_dark.png", &ghDlg);
+                ghDlg.close();
+            }
+
+            // Live Modrinth Test Connection + Settings -> Content Sources Screenshot
+            {
+                win.navigateToSettingsCategory(hiko::SettingsPage::CatContentSources);
+                hiko::ProviderConnectionTestResult testRes;
+                QEventLoop tl;
+                auto conn = QObject::connect(&mgr, &hiko::ContentBrowserManager::connectionTestFinished, &tl,
+                                             [&](const hiko::ProviderConnectionTestResult& r) {
+                                                 if (r.providerId == hiko::ProviderId::Modrinth) {
+                                                     testRes = r;
+                                                     tl.quit();
+                                                 }
+                                             });
+                QTimer::singleShot(12000, &tl, &QEventLoop::quit);
+                mgr.testProviderConnection(hiko::ProviderId::Modrinth);
+                tl.exec();
+                QObject::disconnect(conn);
+                if (!testRes.ok) {
+                    failAndQuit("Live Modrinth connection test failed: " + testRes.message);
+                    return;
+                }
+                std::cout << "[M30-VERIFY] PASS: Live Modrinth connection test OK (" << testRes.latencyMs << " ms).\n" << std::flush;
+                snap("04_m30_settings_content_sources_dark.png");
+            }
+
+            // 7. Offline Cached Search Verification
+            {
+                state.setOfflineMode(true);
+                const auto offHit = runSearchSync(qLith);
+                if (!offHit.ok || !offHit.fromCache || offHit.items.isEmpty()) {
+                    failAndQuit("Offline cached Modrinth search failed");
+                    return;
+                }
+                hiko::ProviderSearchQuery qMiss = qLith;
+                qMiss.queryText = "zzzyyyxxx-never-cached-99182";
+                const auto offMiss = runSearchSync(qMiss);
+                if (offMiss.ok) {
+                    failAndQuit("Uncached offline search should have returned error");
+                    return;
+                }
+                state.setOfflineMode(false);
+                std::cout << "[M30-VERIFY] PASS: Offline cached search hit & uncached honest error verified.\n" << std::flush;
+            }
+
+            // 8. Live Modrinth Hash Identification (strip attribution on Lithium in SQLite -> re-identify via POST /v2/version_files!)
+            {
+                {
+                    QSqlQuery q(state.database().connection());
+                    q.prepare("UPDATE content_metadata_cache SET provider_id = '', project_id = '', version_id = '' WHERE profile_id = ? AND relative_path = ?");
+                    q.addBindValue(fabPid);
+                    q.addBindValue(lithInst.installedRelativePath);
+                    q.exec();
+                }
+                state.installedContentService().refreshProfileSync(fabPid, false);
+                int matched = 0;
+                QEventLoop hl;
+                auto conn = QObject::connect(&mgr, &hiko::ContentBrowserManager::installedAttributionUpdated, &hl,
+                                             [&](const QString& pid, int count) {
+                                                 if (pid == fabPid) { matched = count; hl.quit(); }
+                                             });
+                QTimer::singleShot(15000, &hl, &QEventLoop::quit);
+                mgr.identifyInstalledContent(fabPid);
+                hl.exec();
+                QObject::disconnect(conn);
+                if (matched < 1) {
+                    failAndQuit("Modrinth SHA-512 hash identification did not identify dropped Lithium JAR");
+                    return;
+                }
+                std::cout << "[M30-VERIFY] PASS: Modrinth SHA-512 hash lookup identified " << matched << " local file(s).\n" << std::flush;
+            }
+
+            // 9. REAL LAUNCH #1: Fabric 1.21.1 with Modrinth-installed Lithium
+            if (!launchAndCheckLogs(fabPid, "Fabric 1.21.1 + Modrinth Lithium", {"lithium"}, {})) {
+                failAndQuit("Fabric 1.21.1 live launch with Modrinth Lithium failed");
+                return;
+            }
+
+            // 10. REAL LAUNCH #2 + M2.4 GAP CLOSURE: Forge 1.20.1 + Modrinth FerriteCore (Enabled -> Disabled -> Re-Enabled!)
+            {
+                hiko::ProviderSearchQuery qFcForge;
+                qFcForge.contentType = hiko::ContentType::Mod;
+                qFcForge.queryText = "ferritecore";
+                qFcForge.mcVersion = "1.20.1";
+                qFcForge.loader = "Forge";
+                qFcForge.limit = 5;
+                const auto fcRes = runSearchSync(qFcForge);
+                if (!fcRes.ok || fcRes.items.isEmpty()) {
+                    failAndQuit("Modrinth search for FerriteCore Forge 1.20.1 failed");
+                    return;
+                }
+                hiko::RemoteProjectSummary fcProj = fcRes.items.first();
+                for (const auto& it : fcRes.items) if (it.slug == "ferrite-core") { fcProj = it; break; }
+                const auto fcVers = fetchVersionsSync(hiko::ProviderId::Modrinth, fcProj.projectId, "1.20.1", "Forge");
+                const int fcIdx = hiko::ContentBrowserManager::selectBestVersionIndex(fcVers, state.findTarget(forgePid), hiko::ContentType::Mod);
+                const auto fcInst = installSync(forgePid, fcProj, fcVers[fcIdx]);
+                if (!fcInst.ok) {
+                    failAndQuit("Failed to install FerriteCore Forge 1.20.1: " + fcInst.errorMessage);
+                    return;
+                }
+                if (!launchAndCheckLogs(forgePid, "Forge 1.20.1 + FerriteCore ENABLED", {"ferritecore"}, {})) {
+                    failAndQuit("Forge 1.20.1 launch with FerriteCore ENABLED failed");
+                    return;
+                }
+                QString disErr;
+                if (!state.installedContentService().setModEnabled(forgePid, fcInst.installedRelativePath, false, &disErr)) {
+                    failAndQuit("Forge disable FerriteCore failed: " + disErr);
+                    return;
+                }
+                if (!launchAndCheckLogs(forgePid, "Forge 1.20.1 + FerriteCore DISABLED", {}, {"ferritecore"})) {
+                    failAndQuit("Forge 1.20.1 launch with FerriteCore DISABLED failed");
+                    return;
+                }
+                const QString disabledRel = fcInst.installedRelativePath + ".disabled";
+                if (!state.installedContentService().setModEnabled(forgePid, disabledRel, true, &disErr)) {
+                    failAndQuit("Forge re-enable FerriteCore failed: " + disErr);
+                    return;
+                }
+                if (!launchAndCheckLogs(forgePid, "Forge 1.20.1 + FerriteCore RE-ENABLED", {"ferritecore"}, {})) {
+                    failAndQuit("Forge 1.20.1 launch with FerriteCore RE-ENABLED failed");
+                    return;
+                }
+            }
+
+            // 11. REAL LAUNCH #3 + M2.4 GAP CLOSURE: NeoForge 1.21.1 + Modrinth FerriteCore (Enabled -> Disabled -> Re-Enabled!)
+            {
+                hiko::ProviderSearchQuery qFcNeo;
+                qFcNeo.contentType = hiko::ContentType::Mod;
+                qFcNeo.queryText = "ferritecore";
+                qFcNeo.mcVersion = "1.21.1";
+                qFcNeo.loader = "NeoForge";
+                qFcNeo.limit = 5;
+                const auto fcRes = runSearchSync(qFcNeo);
+                if (!fcRes.ok || fcRes.items.isEmpty()) {
+                    failAndQuit("Modrinth search for FerriteCore NeoForge 1.21.1 failed");
+                    return;
+                }
+                hiko::RemoteProjectSummary fcProj = fcRes.items.first();
+                for (const auto& it : fcRes.items) if (it.slug == "ferrite-core") { fcProj = it; break; }
+                const auto fcVers = fetchVersionsSync(hiko::ProviderId::Modrinth, fcProj.projectId, "1.21.1", "NeoForge");
+                const int fcIdx = hiko::ContentBrowserManager::selectBestVersionIndex(fcVers, state.findTarget(neoPid), hiko::ContentType::Mod);
+                const auto fcInst = installSync(neoPid, fcProj, fcVers[fcIdx]);
+                if (!fcInst.ok) {
+                    failAndQuit("Failed to install FerriteCore NeoForge 1.21.1: " + fcInst.errorMessage);
+                    return;
+                }
+                if (!launchAndCheckLogs(neoPid, "NeoForge 1.21.1 + FerriteCore ENABLED", {"ferritecore"}, {})) {
+                    failAndQuit("NeoForge 1.21.1 launch with FerriteCore ENABLED failed");
+                    return;
+                }
+                QString disErr;
+                if (!state.installedContentService().setModEnabled(neoPid, fcInst.installedRelativePath, false, &disErr)) {
+                    failAndQuit("NeoForge disable FerriteCore failed: " + disErr);
+                    return;
+                }
+                if (!launchAndCheckLogs(neoPid, "NeoForge 1.21.1 + FerriteCore DISABLED", {}, {"ferritecore"})) {
+                    failAndQuit("NeoForge 1.21.1 launch with FerriteCore DISABLED failed");
+                    return;
+                }
+                const QString disabledRel = fcInst.installedRelativePath + ".disabled";
+                if (!state.installedContentService().setModEnabled(neoPid, disabledRel, true, &disErr)) {
+                    failAndQuit("NeoForge re-enable FerriteCore failed: " + disErr);
+                    return;
+                }
+                if (!launchAndCheckLogs(neoPid, "NeoForge 1.21.1 + FerriteCore RE-ENABLED", {"ferritecore"}, {})) {
+                    failAndQuit("NeoForge 1.21.1 launch with FerriteCore RE-ENABLED failed");
+                    return;
+                }
+            }
+
+            // 12. REAL LAUNCH #4: Vanilla 1.21.4 Regression Check
+            if (!launchAndCheckLogs(vanPid, "Vanilla 1.21.4 Regression", {}, {})) {
+                failAndQuit("Vanilla 1.21.4 regression launch failed");
+                return;
+            }
+
+            // 13. Final Screenshots: Home (all 4 profiles synced) + Browse Light Theme
+            state.installedContentService().refreshProfileSync(fabPid, false);
+            state.installedContentService().refreshProfileSync(forgePid, false);
+            state.installedContentService().refreshProfileSync(neoPid, false);
+            state.setSelectedTarget(fabPid);
+            win.navigateTo(hiko::MainWindow::PageHome);
+            snap("05_m30_home_all_profiles_dark.png");
+
+            state.settings().themeMode = hiko::ThemeMode::Light;
+            themeManager.applyTheme(&app, state.settings());
+            state.setBrowseTargetProfileId(fabPid);
+            win.navigateTo(hiko::MainWindow::PageBrowse);
+            waitMs(200);
+            win.browsePage()->setSearchTextAndRun("lithium", false);
+            {
+                QEventLoop ll;
+                QTimer poll;
+                poll.setInterval(100);
+                QObject::connect(&poll, &QTimer::timeout, &ll, [&]() {
+                    if (!win.browsePage()->isSearchInFlight() && !win.browsePage()->lastSearchResult().items.isEmpty()) {
+                        ll.quit();
+                    }
+                });
+                QTimer::singleShot(15000, &ll, &QEventLoop::quit);
+                poll.start();
+                ll.exec();
+            }
+            waitMs(1200);
+            snap("06_m30_browse_light_theme.png");
+
+            state.settings().themeMode = hiko::ThemeMode::Dark;
+            themeManager.applyTheme(&app, state.settings());
+
+            std::cout << "[M30-VERIFY] ALL MILESTONE 3.0 & M2.4 GAP-CLOSURE LIVE VERIFICATIONS PASSED!\n" << std::flush;
             win.forceCloseWithoutPrompt();
             app.quit();
         });

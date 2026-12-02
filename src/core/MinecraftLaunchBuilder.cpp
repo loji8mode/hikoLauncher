@@ -138,7 +138,7 @@ BuiltLaunchCommand MinecraftLaunchBuilder::buildCommand(const LaunchBuildInput& 
     QMap<QString, QString> vars;
     vars.insert("natives_directory", input.nativesDirectory);
     vars.insert("launcher_name", "hikoLauncher");
-    vars.insert("launcher_version", "0.2.4");
+    vars.insert("launcher_version", "0.3.0");
     vars.insert("classpath", classpathStr);
     vars.insert("classpath_separator", ":");
     vars.insert("library_directory", input.librariesDirectory);

@@ -1,249 +1,313 @@
 #include "DependencyDialog.h"
-#include "../widgets/Badge.h"
-#include "../widgets/IconFactory.h"
+#include "ContentDetailDialog.h"
 
+#include <QDesktopServices>
 #include <QFrame>
 #include <QHBoxLayout>
-#include <QPushButton>
+#include <QMessageBox>
+#include <QUrl>
 #include <QVBoxLayout>
 
 namespace hiko {
 
-// ---------------- DependencyDialog (§22) ----------------
-DependencyDialog::DependencyDialog(const ContentProject& project,
-                                   const LaunchTarget* target,
+DependencyDialog::DependencyDialog(const RemoteProjectSummary& project,
+                                   AppState* state,
+                                   const QString& targetProfileId,
                                    QWidget* parent)
-    : QDialog(parent) {
-    setWindowTitle(QString("Install %1 — Dependency & Compatibility Preview").arg(project.name));
-    resize(600, 520);
+    : QDialog(parent),
+      m_project(project),
+      m_state(state),
+      m_targetProfileId(targetProfileId) {
+    setWindowTitle(QString("Install %1").arg(project.name));
+    resize(560, 440);
 
     auto* root = new QVBoxLayout(this);
-    root->setContentsMargins(16, 16, 16, 16);
-    root->setSpacing(12);
+    root->setContentsMargins(16, 14, 16, 14);
+    root->setSpacing(10);
 
-    auto* hdr = new QHBoxLayout();
-    auto* title = new QLabel(QString("Install '%1'").arg(project.name), this);
-    title->setObjectName("SectionTitle");
-    hdr->addWidget(title);
-    hdr->addStretch();
-    hdr->addWidget(new Badge("Target Preserved (No Silent Changes)", BadgeTone::Green, this));
-    root->addLayout(hdr);
+    const auto* prof = m_state ? m_state->findTarget(m_targetProfileId) : nullptr;
+    auto* hdr = new QLabel(
+        QString("<b>%1</b> (%2 · %3)<br>Destination: <b>%4</b>")
+            .arg(project.name.toHtmlEscaped(),
+                 providerDisplayName(project.providerId),
+                 contentTypeName(project.contentType),
+                 prof ? QString("%1 (%2 · %3)").arg(prof->name, prof->mcVersion, loaderName(prof->loader)).toHtmlEscaped()
+                      : QString("None")),
+        this);
+    hdr->setWordWrap(true);
+    root->addWidget(hdr);
 
-    const bool isModpack = (project.type == ContentType::Modpack);
-    const QString targetDesc = isModpack
-                                   ? QString("Creates a new independent profile '%1' in Home / Play").arg(project.name)
-                                   : (target
-                                          ? QString("%1 — Minecraft %2 (%3)").arg(target->name, target->mcVersion, loaderName(target->loader))
-                                          : "No profile selected");
-    auto* targetLbl = new QLabel(isModpack ? "Destination: " + targetDesc : "Target Profile: " + targetDesc, this);
-    targetLbl->setObjectName("SecondaryText");
-    root->addWidget(targetLbl);
-
-    // Conflict warning if incompatible
-    const bool isCompat = isModpack || !target ||
-                          ((project.supportedMcVersions.isEmpty() || project.supportedMcVersions.contains(target->mcVersion)) &&
-                           (project.type == ContentType::ResourcePack || project.type == ContentType::ShaderPack ||
-                            project.type == ContentType::DataPack || project.type == ContentType::WorldMap ||
-                            project.supportedLoaders.isEmpty() || project.supportedLoaders.contains(loaderName(target->loader))));
-    if (!isCompat) {
-        auto* conflictBox = new QFrame(this);
-        conflictBox->setObjectName("BannerError");
-        auto* cl = new QVBoxLayout(conflictBox);
-        auto* cTitle = new QLabel("<b>Compatibility / Conflict Notice:</b>", conflictBox);
-        auto* cText = new QLabel(
-            QString("'%1' has no matching release for %2 (%3). hikoLauncher will never silently change your profile's Minecraft version or loader.")
-                .arg(project.name, target ? target->mcVersion : "?", target ? loaderName(target->loader) : "?"),
-            conflictBox);
-        cText->setWordWrap(true);
-        cl->addWidget(cTitle);
-        cl->addWidget(cText);
-        root->addWidget(conflictBox);
-    }
-
-    // Compatible Version Selector
     auto* verRow = new QHBoxLayout();
-    verRow->addWidget(new QLabel("Select Release Version:", this));
+    verRow->addWidget(new QLabel("Release:", this));
     m_versionCombo = new QComboBox(this);
-    for (const auto& r : project.releases) {
-        m_versionCombo->addItem(
-            QString("%1  (%2 • %3 • %4)")
-                .arg(r.versionNumber, r.mcVersions, r.loader, r.source),
-            r.versionNumber);
-    }
-    if (m_versionCombo->count() == 0) m_versionCombo->addItem(project.latestVersion, project.latestVersion);
+    m_versionCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     verRow->addWidget(m_versionCombo, 1);
     root->addLayout(verRow);
 
-    // Required Dependencies
-    auto* reqCard = new QFrame(this);
-    reqCard->setObjectName("Card");
-    auto* rl = new QVBoxLayout(reqCard);
-    rl->addWidget(new QLabel("<b>Required Dependencies</b>", reqCard));
-    if (project.requiredDependencies.isEmpty()) {
-        auto* none = new QLabel("No additional required dependencies.", reqCard);
-        none->setObjectName("MutedText");
-        rl->addWidget(none);
-    } else {
-        auto* warn = new QLabel("Missing required dependencies detected — will be installed automatically upon confirmation:", reqCard);
-        warn->setObjectName("SecondaryText");
-        warn->setWordWrap(true);
-        rl->addWidget(warn);
-        for (const auto& dep : project.requiredDependencies) {
-            auto* row = new QHBoxLayout();
-            row->addWidget(new QLabel("• " + dep, reqCard));
-            row->addStretch();
-            row->addWidget(new Badge("Required", BadgeTone::Warning, reqCard));
-            rl->addLayout(row);
+    m_worldRow = new QWidget(this);
+    auto* wl = new QHBoxLayout(m_worldRow);
+    wl->setContentsMargins(0, 0, 0, 0);
+    wl->addWidget(new QLabel("World:", m_worldRow));
+    m_worldCombo = new QComboBox(m_worldRow);
+    wl->addWidget(m_worldCombo, 1);
+    m_worldRow->setVisible(project.contentType == ContentType::DataPack);
+    if (m_state && project.contentType == ContentType::DataPack) {
+        const auto snap = m_state->installedContentService().snapshot(m_targetProfileId);
+        for (const auto& w : snap.worlds) {
+            m_worldCombo->addItem(QString("%1 (%2)").arg(w.displayName, w.folderName), w.folderName);
+        }
+        if (m_worldCombo->count() == 0) {
+            m_worldCombo->addItem("No worlds found in this profile", QString());
         }
     }
-    root->addWidget(reqCard);
+    root->addWidget(m_worldRow);
 
-    // Optional Dependencies
-    auto* optCard = new QFrame(this);
-    optCard->setObjectName("Card");
-    auto* ol = new QVBoxLayout(optCard);
-    ol->addWidget(new QLabel("<b>Optional Dependencies</b>", optCard));
-    if (project.optionalDependencies.isEmpty()) {
-        auto* none = new QLabel("No optional companion mods listed.", optCard);
-        none->setObjectName("MutedText");
-        ol->addWidget(none);
-    } else {
-        for (const auto& opt : project.optionalDependencies) {
-            auto* cb = new QCheckBox("Install optional: " + opt, optCard);
-            ol->addWidget(cb);
-        }
-    }
-    root->addWidget(optCard);
-
-    // Proposed Changes Summary
-    m_summaryLabel = new QLabel(
-        QString("Proposed Changes (Mock): Add '%1' (%2) + %3 required dependency item(s). Your Minecraft version and mod loader remain untouched.")
-            .arg(project.name, project.latestVersion)
-            .arg(project.requiredDependencies.size()),
-        this);
-    m_summaryLabel->setObjectName("SecondaryText");
+    m_summaryLabel = new QLabel("Fetching compatible releases...", this);
     m_summaryLabel->setWordWrap(true);
     root->addWidget(m_summaryLabel);
 
-    auto* btns = new QHBoxLayout();
-    auto* cancelBtn = new QPushButton("Cancel", this);
-    auto* confirmBtn = new QPushButton(isModpack ? "Create New Profile (Mock)" : (isCompat ? "Confirm && Install (Mock)" : "Install Anyway (Mock)"), this);
-    confirmBtn->setObjectName(isCompat ? "PrimaryBtn" : "DangerBtn");
-    btns->addStretch();
-    btns->addWidget(cancelBtn);
-    btns->addWidget(confirmBtn);
-    root->addLayout(btns);
+    auto* depHdr = new QLabel("Declared Dependencies (Milestone 3.0 reports dependencies honestly; automatic solver arrives in Milestone 3.1):", this);
+    depHdr->setObjectName("MutedLabel");
+    depHdr->setWordWrap(true);
+    root->addWidget(depHdr);
 
-    connect(cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
-    connect(confirmBtn, &QPushButton::clicked, this, &QDialog::accept);
-}
+    m_depList = new QListWidget(this);
+    m_depList->setMinimumHeight(110);
+    root->addWidget(m_depList, 1);
 
-QString DependencyDialog::selectedVersion() const {
-    return m_versionCombo ? m_versionCombo->currentData().toString() : QString();
-}
+    m_replaceCheck = new QCheckBox("Replace existing file with the same name", this);
+    m_replaceCheck->setVisible(false);
+    root->addWidget(m_replaceCheck);
 
-// ---------------- BulkInstallDialog (§23) ----------------
-BulkInstallDialog::BulkInstallDialog(const ContentProject& project, AppState* state, QWidget* parent)
-    : QDialog(parent), m_project(project), m_state(state) {
-    setWindowTitle(QString("Bulk Install '%1' to Multiple Targets").arg(project.name));
-    resize(640, 500);
+    m_overrideCompatCheck = new QCheckBox("Install anyway despite Minecraft version / loader mismatch", this);
+    m_overrideCompatCheck->setVisible(false);
+    root->addWidget(m_overrideCompatCheck);
 
-    auto* root = new QVBoxLayout(this);
-    root->setContentsMargins(16, 16, 16, 16);
-    root->setSpacing(10);
+    m_progress = new QProgressBar(this);
+    m_progress->setRange(0, 100);
+    m_progress->setVisible(false);
+    root->addWidget(m_progress);
 
-    auto* hdr = new QHBoxLayout();
-    auto* title = new QLabel(QString("Choose Installation Targets for %1").arg(project.name), this);
-    title->setObjectName("SectionTitle");
-    auto* selCompatBtn = new QPushButton("Select All Compatible", this);
-    selCompatBtn->setObjectName("PinkBtn");
-    auto* clearSelBtn = new QPushButton("Clear Selection", this);
-    hdr->addWidget(title);
-    hdr->addStretch();
-    hdr->addWidget(clearSelBtn);
-    hdr->addWidget(selCompatBtn);
-    root->addLayout(hdr);
+    m_statusLabel = new QLabel(this);
+    m_statusLabel->setObjectName("MutedLabel");
+    m_statusLabel->setVisible(false);
+    m_statusLabel->setWordWrap(true);
+    root->addWidget(m_statusLabel);
 
-    auto* sub = new QLabel(
-        QString("Supported MC versions: %1  •  Loaders: %2")
-            .arg(project.supportedMcVersions.join(", "), project.supportedLoaders.join(", ")),
-        this);
-    sub->setObjectName("SecondaryText");
-    root->addWidget(sub);
+    auto* foot = new QHBoxLayout();
+    auto* detailsBtn = new QPushButton("Full Details...", this);
+    foot->addWidget(detailsBtn);
+    foot->addStretch();
 
-    m_targetList = new QListWidget(this);
-    m_targetList->setSpacing(3);
-    for (const auto& t : m_state->targets()) {
-        if (!t.installed) continue;
-        const bool verOk = project.supportedMcVersions.contains(t.mcVersion);
-        const bool loaderOk = project.supportedLoaders.contains(loaderName(t.loader));
-        const bool compat = verOk && loaderOk;
+    m_officialBtn = new QPushButton("Open Official Page", this);
+    m_officialBtn->setVisible(false);
+    m_installBtn = new QPushButton("Download && Install", this);
+    m_installBtn->setObjectName("PrimaryBtn");
+    m_installBtn->setEnabled(false);
+    m_cancelBtn = new QPushButton("Cancel", this);
 
-        auto* item = new QListWidgetItem(m_targetList);
-        item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
-        item->setCheckState(Qt::Unchecked);
-        item->setData(Qt::UserRole, t.name);
-        item->setData(Qt::UserRole + 1, compat);
-        item->setText(QString("%1  [%2 • %3]  —  %4")
-                          .arg(t.name, t.mcVersion, loaderName(t.loader),
-                               compat ? "Compatible" : "Incompatible (version/loader mismatch)"));
-        item->setIcon(QIcon(IconFactory::targetIcon(t, 24)));
-        if (!compat) {
-            item->setForeground(QColor("#8B939C"));
-        }
-    }
-    root->addWidget(m_targetList, 1);
+    foot->addWidget(m_officialBtn);
+    foot->addWidget(m_installBtn);
+    foot->addWidget(m_cancelBtn);
+    root->addLayout(foot);
 
-    m_summaryLbl = new QLabel("0 target(s) selected.", this);
-    m_summaryLbl->setObjectName("SecondaryText");
-    root->addWidget(m_summaryLbl);
-
-    auto* btns = new QHBoxLayout();
-    auto* cancelBtn = new QPushButton("Cancel", this);
-    auto* confirmBtn = new QPushButton("Confirm Bulk Install (Mock)", this);
-    confirmBtn->setObjectName("PrimaryBtn");
-    btns->addStretch();
-    btns->addWidget(cancelBtn);
-    btns->addWidget(confirmBtn);
-    root->addLayout(btns);
-
-    connect(selCompatBtn, &QPushButton::clicked, this, [this]() {
-        for (int i = 0; i < m_targetList->count(); ++i) {
-            auto* it = m_targetList->item(i);
-            it->setCheckState(it->data(Qt::UserRole + 1).toBool() ? Qt::Checked : Qt::Unchecked);
-        }
-        updateSummary();
+    connect(m_versionCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &DependencyDialog::onVersionChanged);
+    connect(m_worldCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this]() { refreshPreview(); });
+    connect(m_replaceCheck, &QCheckBox::toggled, this, [this]() { refreshPreview(); });
+    connect(m_overrideCompatCheck, &QCheckBox::toggled, this, [this]() { refreshPreview(); });
+    connect(m_installBtn, &QPushButton::clicked, this, &DependencyDialog::onInstallClicked);
+    connect(m_officialBtn, &QPushButton::clicked, this, [this]() {
+        const int idx = m_versionCombo->currentIndex();
+        QString url = (idx >= 0 && idx < m_versions.size() && !m_versions[idx].officialPageUrl.isEmpty())
+                          ? m_versions[idx].officialPageUrl
+                          : m_project.websiteUrl;
+        const QUrl u(url.trimmed());
+        if (u.isValid() && u.scheme().toLower() == "https") QDesktopServices::openUrl(u);
     });
-    connect(clearSelBtn, &QPushButton::clicked, this, [this]() {
-        for (int i = 0; i < m_targetList->count(); ++i) m_targetList->item(i)->setCheckState(Qt::Unchecked);
-        updateSummary();
+    connect(detailsBtn, &QPushButton::clicked, this, [this]() {
+        ContentDetailDialog dlg(m_project, m_state, m_targetProfileId, this);
+        dlg.exec();
     });
-    connect(m_targetList, &QListWidget::itemChanged, this, &BulkInstallDialog::updateSummary);
-    connect(cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
-    connect(confirmBtn, &QPushButton::clicked, this, &QDialog::accept);
-}
+    connect(m_cancelBtn, &QPushButton::clicked, this, [this]() {
+        if (m_installing && m_state) {
+            m_state->contentInstallService().cancelInstall();
+        } else {
+            reject();
+        }
+    });
 
-QStringList BulkInstallDialog::selectedTargetNames() const {
-    QStringList names;
-    for (int i = 0; i < m_targetList->count(); ++i) {
-        auto* it = m_targetList->item(i);
-        if (it->checkState() == Qt::Checked) names << it->data(Qt::UserRole).toString();
+    if (m_state) {
+        auto& mgr = m_state->contentBrowserManager();
+        connect(&mgr, &ContentBrowserManager::versionsFinished, this, &DependencyDialog::onVersionsFinished);
+        connect(&mgr.installService(), &ContentInstallService::installProgress, this, &DependencyDialog::onInstallProgress);
+        connect(&mgr.installService(), &ContentInstallService::installFinished, this, &DependencyDialog::onInstallFinished);
+        mgr.fetchVersions(m_project.providerId, m_project.projectId);
     }
-    return names;
 }
 
-void BulkInstallDialog::updateSummary() {
-    int compatCnt = 0, incompatCnt = 0;
-    for (int i = 0; i < m_targetList->count(); ++i) {
-        auto* it = m_targetList->item(i);
-        if (it->checkState() == Qt::Checked) {
-            if (it->data(Qt::UserRole + 1).toBool()) ++compatCnt;
-            else ++incompatCnt;
+void DependencyDialog::onVersionsFinished(ProviderId pid,
+                                          const QString& projectId,
+                                          const QVector<RemoteVersionInfo>& versions,
+                                          bool /*fromCache*/,
+                                          bool /*cacheExpired*/,
+                                          const QString& errorMessage) {
+    if (pid != m_project.providerId || projectId.compare(m_project.projectId, Qt::CaseInsensitive) != 0) return;
+
+    m_versions = versions;
+    m_versionCombo->blockSignals(true);
+    m_versionCombo->clear();
+
+    if (!errorMessage.isEmpty()) {
+        m_summaryLabel->setText(QString("Failed to load releases: %1").arg(errorMessage));
+        m_versionCombo->blockSignals(false);
+        return;
+    }
+    if (m_versions.isEmpty()) {
+        m_summaryLabel->setText("No downloadable releases were found for this project.");
+        m_versionCombo->blockSignals(false);
+        return;
+    }
+
+    for (const auto& v : m_versions) {
+        QString label = QString("%1 [%2]").arg(v.versionNumber.isEmpty() ? v.name : v.versionNumber,
+                                               remoteReleaseChannelName(v.channel));
+        if (!v.mcVersions.isEmpty()) label += " · MC " + v.mcVersions.mid(0, 3).join(", ");
+        if (!v.loaders.isEmpty()) label += " · " + v.loaders.join("/");
+        if (!v.allowsDirectDownload) label += " · External Only";
+        m_versionCombo->addItem(label);
+    }
+
+    const GameProfile* prof = m_state ? m_state->findTarget(m_targetProfileId) : nullptr;
+    const int bestIdx = ContentBrowserManager::selectBestVersionIndex(m_versions, prof, m_project.contentType);
+    m_versionCombo->setCurrentIndex(qBound(0, bestIdx, m_versions.size() - 1));
+    m_versionCombo->blockSignals(false);
+    refreshPreview();
+}
+
+void DependencyDialog::onVersionChanged(int /*idx*/) {
+    refreshPreview();
+}
+
+void DependencyDialog::refreshPreview() {
+    const int idx = m_versionCombo->currentIndex();
+    if (idx < 0 || idx >= m_versions.size() || !m_state) {
+        m_installBtn->setEnabled(false);
+        return;
+    }
+
+    const auto& v = m_versions[idx];
+    const QString worldFolder = (m_project.contentType == ContentType::DataPack)
+                                    ? m_worldCombo->currentData().toString()
+                                    : QString();
+    const auto prev = m_state->contentInstallService().buildInstallPreview(m_targetProfileId, m_project, v, worldFolder);
+
+    if (prev.warnings.isEmpty()) {
+        m_summaryLabel->setText(QString::fromUtf8("✓ Ready to install '%1' into %2.")
+                                    .arg(prev.selectedFile.fileName, prev.targetDirectory));
+        m_summaryLabel->setStyleSheet("color: #22c55e; font-weight: 500;");
+    } else {
+        m_summaryLabel->setText(QString::fromUtf8("⚠ ") + prev.warnings.join("\n⚠ "));
+        m_summaryLabel->setStyleSheet("color: #f59e0b; font-weight: 500;");
+    }
+
+    m_replaceCheck->setVisible(prev.filenameCollision);
+    const bool needsCompatOverride = (!prev.matchesProfileMcVersion || !prev.matchesProfileLoader) && !prev.compatibilityUnknown;
+    m_overrideCompatCheck->setVisible(needsCompatOverride);
+    m_officialBtn->setVisible(!prev.directDownloadAllowed);
+
+    m_depList->clear();
+    if (prev.dependencyChecks.isEmpty()) {
+        m_depList->addItem("No declared dependencies.");
+    } else {
+        for (const auto& dc : prev.dependencyChecks) {
+            QString tag;
+            switch (dc.state) {
+                case DependencyCheckState::Satisfied:           tag = "[Satisfied] "; break;
+                case DependencyCheckState::MissingRequired:     tag = "[MISSING REQUIRED] "; break;
+                case DependencyCheckState::MissingOptional:     tag = "[Optional] "; break;
+                case DependencyCheckState::IncompatiblePresent: tag = "[INCOMPATIBLE] "; break;
+                case DependencyCheckState::Embedded:            tag = "[Embedded] "; break;
+                case DependencyCheckState::Unknown:             tag = "[Unknown] "; break;
+            }
+            const QString name = dc.dep.displayName.isEmpty() ? dc.dep.projectId : dc.dep.displayName;
+            m_depList->addItem(tag + name + " — " + dc.explanation);
         }
     }
-    QString txt = QString("Selected: %1 compatible target(s)").arg(compatCnt);
-    if (incompatCnt > 0) txt += QString("  •  Warning: %1 incompatible target(s) also checked!").arg(incompatCnt);
-    m_summaryLbl->setText(txt);
+
+    const bool ready = !m_installing
+                       && m_project.contentType != ContentType::Modpack
+                       && prev.directDownloadAllowed
+                       && !prev.profileRunning
+                       && !prev.targetFilePath.isEmpty()
+                       && (!prev.filenameCollision || m_replaceCheck->isChecked())
+                       && (!needsCompatOverride || m_overrideCompatCheck->isChecked());
+    m_installBtn->setEnabled(ready);
+}
+
+void DependencyDialog::onInstallClicked() {
+    const int idx = m_versionCombo->currentIndex();
+    if (idx < 0 || idx >= m_versions.size() || !m_state) return;
+
+    const QString worldFolder = (m_project.contentType == ContentType::DataPack)
+                                    ? m_worldCombo->currentData().toString()
+                                    : QString();
+    const auto prev = m_state->contentInstallService().buildInstallPreview(m_targetProfileId, m_project, m_versions[idx], worldFolder);
+
+    QString err;
+    m_installing = true;
+    m_installBtn->setEnabled(false);
+    m_versionCombo->setEnabled(false);
+    m_progress->setValue(0);
+    m_progress->setVisible(true);
+    m_statusLabel->setVisible(true);
+    m_statusLabel->setText(QString("Downloading %1...").arg(prev.selectedFile.fileName));
+
+    if (!m_state->contentInstallService().startInstall(prev,
+                                                       m_replaceCheck->isChecked(),
+                                                       m_state->isOfflineMode(),
+                                                       {},
+                                                       &err)) {
+        m_installing = false;
+        m_versionCombo->setEnabled(true);
+        m_progress->setVisible(false);
+        m_statusLabel->setText(err);
+        refreshPreview();
+        QMessageBox::warning(this, "Cannot Install", err);
+    }
+}
+
+void DependencyDialog::onInstallProgress(const QString& fileName, const DownloadBatchProgress& prog) {
+    if (!m_installing) return;
+    const int pct = prog.totalBytes > 0
+                        ? qBound(0, static_cast<int>((prog.downloadedBytes * 100) / prog.totalBytes), 99)
+                        : 0;
+    m_progress->setValue(pct);
+    m_statusLabel->setText(QString("Downloading %1 (%2%)...").arg(fileName).arg(pct));
+}
+
+void DependencyDialog::onInstallFinished(const ContentInstallResult& result) {
+    if (!m_installing) return;
+    m_installing = false;
+    m_versionCombo->setEnabled(true);
+
+    if (result.ok) {
+        m_progress->setValue(100);
+        m_statusLabel->setText(QString::fromUtf8("✓ Installed %1.").arg(result.fileName));
+        if (m_state) {
+            emit m_state->toastRequested("Content Installed",
+                                         QString("Installed %1 into profile.").arg(result.fileName));
+        }
+        accept();
+    } else if (result.cancelled) {
+        m_progress->setVisible(false);
+        m_statusLabel->setText("Download cancelled.");
+        refreshPreview();
+    } else {
+        m_progress->setVisible(false);
+        m_statusLabel->setText(QString("Install failed: %1").arg(result.errorMessage));
+        refreshPreview();
+        QMessageBox::warning(this, "Installation Failed", result.errorMessage);
+    }
 }
 
 } // namespace hiko

@@ -2,6 +2,7 @@
 
 #include "AccountRepository.h"
 #include "BackendBoundary.h"
+#include "ContentBrowserManager.h"
 #include "DataPaths.h"
 #include "Database.h"
 #include "InstalledContentService.h"
@@ -69,6 +70,14 @@ public:
 
     InstalledContentService& installedContentService() { return m_contentService; }
     const InstalledContentService& installedContentService() const { return m_contentService; }
+
+    // Real Unified Content Browser, Providers, Cache & Installer (Milestone 3.0)
+    ContentBrowserManager& contentBrowserManager() { return *m_browserManager; }
+    const ContentBrowserManager& contentBrowserManager() const { return *m_browserManager; }
+    ContentProviderRegistry& providerRegistry() { return m_browserManager->registry(); }
+    const ContentProviderRegistry& providerRegistry() const { return m_browserManager->registry(); }
+    RemoteMediaCache& remoteMediaCache() { return m_browserManager->mediaCache(); }
+    ContentInstallService& contentInstallService() { return m_browserManager->installService(); }
 
     // System & Real Java Runtimes (Milestone 2.1)
     const SystemProbeInfo& systemInfo() const { return m_systemInfo; }
@@ -242,6 +251,7 @@ private:
     JavaInstallerService m_javaInstaller;
     MinecraftLauncherService m_launcherService;
     InstalledContentService m_contentService;
+    std::unique_ptr<ContentBrowserManager> m_browserManager;
 
     SystemProbeInfo m_systemInfo;
     GlobalSettings m_settings;

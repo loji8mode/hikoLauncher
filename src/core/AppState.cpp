@@ -213,6 +213,68 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
         m_contentService.syncWatchedProfiles({m_selectedTargetId, m_browseTargetId});
     }
 
+    // 2b. Initialize real Unified Content Browser, Providers, Cache & Installer (Milestone 3.0)
+    // Constructed after m_database.open() so persisted provider_configs & SQLite v4 cache load immediately.
+    m_browserManager = std::make_unique<ContentBrowserManager>(&m_database, &m_paths, &m_profileRepo, &m_contentService, this);
+    m_browserManager->setOfflineMode(m_offlineMode);
+    connect(m_browserManager.get(), &ContentBrowserManager::logMessage, this, &AppState::addLog);
+    connect(&m_browserManager->registry(), &ContentProviderRegistry::providersChanged, this, &AppState::providersChanged);
+    connect(&m_browserManager->installService(), &ContentInstallService::installProgress, this,
+            [this](const QString& fileName, const DownloadBatchProgress& prog) {
+                TaskItem* existing = nullptr;
+                for (auto& t : m_tasks) {
+                    if (t.id == "task-content-install") { existing = &t; break; }
+                }
+                if (!existing) {
+                    TaskItem item;
+                    item.id = "task-content-install";
+                    item.category = "Content";
+                    m_tasks.prepend(item);
+                    existing = &m_tasks.first();
+                }
+                existing->title = QString("Install %1").arg(fileName);
+                existing->targetName = browseTargetProfile() ? browseTargetProfile()->name : QString("Profile");
+                existing->state = TaskState::Active;
+                existing->progress = prog.totalBytes > 0
+                                         ? qBound(0, static_cast<int>((prog.downloadedBytes * 100) / prog.totalBytes), 99)
+                                         : 0;
+                existing->downloadedText = QString("%1 MB").arg(prog.downloadedBytes / (1024.0 * 1024.0), 0, 'f', 2);
+                existing->totalText = prog.totalBytes > 0
+                                          ? QString("%1 MB").arg(prog.totalBytes / (1024.0 * 1024.0), 0, 'f', 2)
+                                          : "—";
+                existing->speedText = prog.bytesPerSecond > 1024.0
+                                          ? QString("%1 MB/s").arg(prog.bytesPerSecond / (1024.0 * 1024.0), 0, 'f', 2)
+                                          : "Downloading...";
+                existing->etaText = "—";
+                existing->errorDetails.clear();
+                emit tasksChanged();
+            });
+    connect(&m_browserManager->installService(), &ContentInstallService::installFinished, this,
+            [this](const ContentInstallResult& res) {
+                for (auto& t : m_tasks) {
+                    if (t.id == "task-content-install") {
+                        if (res.ok) {
+                            t.state = TaskState::Completed;
+                            t.progress = 100;
+                            t.speedText = "Done";
+                            t.etaText = "00:00";
+                            t.errorDetails.clear();
+                        } else if (res.cancelled) {
+                            t.state = TaskState::Cancelled;
+                            t.speedText = "—";
+                            t.etaText = "Cancelled";
+                        } else {
+                            t.state = TaskState::Failed;
+                            t.speedText = "Failed";
+                            t.etaText = "—";
+                            t.errorDetails = res.errorMessage;
+                        }
+                        emit tasksChanged();
+                        break;
+                    }
+                }
+            });
+
     // 3. Load cached Minecraft version metadata immediately, then refresh asynchronously if online
     m_versionService.loadFromCache();
     if (autoFetchMetadata) {
@@ -410,9 +472,10 @@ void AppState::setOfflineMode(bool offline) {
     m_offlineMode = offline;
     m_versionService.setOfflineState(offline);
     m_launcherService.setOfflineMode(offline);
+    if (m_browserManager) m_browserManager->setOfflineMode(offline);
     saveSettings();
     addLog(LogSeverity::Info, "Network",
-           offline ? "Offline mode enabled. Version metadata and launches will use local cache only."
+           offline ? "Offline mode enabled. Version metadata, content browser and launches will use local cache only."
                    : "Offline mode disabled.");
     emit offlineModeChanged(offline);
 }
@@ -923,6 +986,8 @@ void AppState::pauseOrResumeTask(const QString& id) {
 void AppState::cancelTask(const QString& id) {
     if (id == "task-mc-install") {
         m_launcherService.cancelActiveOperation();
+    } else if (id == "task-content-install" && m_browserManager) {
+        m_browserManager->installService().cancelInstall();
     }
     for (auto& t : m_tasks) {
         if (t.id == id) { t.state = TaskState::Cancelled; t.speedText = "—"; t.etaText = "Cancelled"; emit tasksChanged(); return; }

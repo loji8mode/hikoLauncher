@@ -13,7 +13,27 @@ namespace hiko {
 DownloadManager::DownloadManager(QObject* parent) : QObject(parent) {}
 
 DownloadManager::~DownloadManager() {
-    cancel();
+    m_running = false;
+    m_cancelled = true;
+    m_pending.clear();
+    const auto activeCopy = m_active;
+    m_active.clear();
+    m_inFlightDestinations.clear();
+    for (auto* tr : activeCopy) {
+        if (tr->reply) {
+            tr->reply->disconnect(this);
+            tr->reply->abort();
+            tr->reply->deleteLater();
+            tr->reply = nullptr;
+        }
+        if (tr->file) {
+            if (tr->file->isOpen()) tr->file->close();
+            delete tr->file;
+            tr->file = nullptr;
+        }
+        if (!tr->tempPath.isEmpty()) QFile::remove(tr->tempPath);
+        delete tr;
+    }
 }
 
 void DownloadManager::setMaxConcurrent(int maxConcurrent) {

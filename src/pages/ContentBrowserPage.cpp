@@ -10,16 +10,20 @@
 #include "../widgets/EmptyErrorLoading.h"
 #include "../widgets/IconFactory.h"
 
+#include <QDialog>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QFileDialog>
+#include <QFormLayout>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QPixmap>
 #include <QScrollArea>
+#include <QShowEvent>
 #include <QSplitter>
 #include <QUrl>
 #include <QWidgetAction>
@@ -28,6 +32,12 @@
 namespace hiko {
 
 namespace {
+
+QString formatCompactNumber(qint64 n) {
+    if (n >= 1000000) return QString("%1M").arg(n / 1000000.0, 0, 'f', 1);
+    if (n >= 1000) return QString("%1K").arg(n / 1000.0, 0, 'f', 1);
+    return QString::number(n);
+}
 
 QString compatBadgeShortText(LocalCompatStatus st) {
     switch (st) {
@@ -147,6 +157,12 @@ ContentBrowserPage::ContentBrowserPage(AppState* state, QWidget* parent)
     m_moreCatBtn->setCheckable(true);
     m_moreCatBtn->setCursor(Qt::PointingHandCursor);
     catRow->addWidget(m_moreCatBtn);
+
+    m_repoUrlBtn = new QPushButton("Repo / URL...", browsePane);
+    m_repoUrlBtn->setObjectName("FilterChip");
+    m_repoUrlBtn->setToolTip("Inspect a GitHub/GitLab repository's releases or import a direct HTTPS archive URL");
+    catRow->addWidget(m_repoUrlBtn);
+
     catRow->addStretch();
 
     m_statusLabel = new QLabel(browsePane);
@@ -157,47 +173,58 @@ ContentBrowserPage::ContentBrowserPage(AppState* state, QWidget* parent)
     auto* searchRow = new QHBoxLayout();
     searchRow->setSpacing(6);
     m_search = new QLineEdit(browsePane);
-    m_search->setPlaceholderText("Search preview catalog...");
+    m_search->setPlaceholderText("Search Modrinth & online providers...");
     m_search->setClearButtonEnabled(true);
 
     m_sourceCombo = new QComboBox(browsePane);
-    m_sourceCombo->addItems({"All Sources", "Modrinth", "CurseForge", "GitHub", "GitLab", "Hangar", "Local Folders"});
+    m_sourceCombo->setMaximumWidth(122);
 
     m_sortCombo = new QComboBox(browsePane);
-    m_sortCombo->addItems({"Relevance", "Name (A–Z)", "Multi-Source"});
+    m_sortCombo->setMaximumWidth(126);
+    m_sortCombo->addItem("Relevance", static_cast<int>(SearchSortMode::Relevance));
+    m_sortCombo->addItem("Most Downloads", static_cast<int>(SearchSortMode::Downloads));
+    m_sortCombo->addItem("Recently Updated", static_cast<int>(SearchSortMode::Updated));
+    m_sortCombo->addItem("Newest", static_cast<int>(SearchSortMode::Newest));
+    m_sortCombo->addItem("Most Followed", static_cast<int>(SearchSortMode::Followers));
 
     m_compatToggleBtn = new QPushButton("Compatible", browsePane);
     m_compatToggleBtn->setObjectName("FilterChip");
     m_compatToggleBtn->setCheckable(true);
     m_compatToggleBtn->setChecked(true);
-    m_compatToggleBtn->setToolTip("Show only catalog entries matching target profile's MC version & loader");
+    m_compatToggleBtn->setToolTip("Filter results to target profile's Minecraft version & loader");
 
     m_filtersBtn = new QPushButton("Filters ▾", browsePane);
     m_filtersBtn->setToolTip("Minecraft version, loader, and category filters");
+
+    m_refreshSearchBtn = new QPushButton("↻", browsePane);
+    m_refreshSearchBtn->setObjectName("MiniBtn");
+    m_refreshSearchBtn->setFixedSize(28, 28);
+    m_refreshSearchBtn->setToolTip("Refresh online results (bypass cache)");
 
     searchRow->addWidget(m_search, 1);
     searchRow->addWidget(m_sourceCombo);
     searchRow->addWidget(m_sortCombo);
     searchRow->addWidget(m_compatToggleBtn);
     searchRow->addWidget(m_filtersBtn);
+    searchRow->addWidget(m_refreshSearchBtn);
     browseLay->addLayout(searchRow);
 
-    // Honest preview notice for the left available-content catalog
-    auto* demoNotice = new QFrame(browsePane);
-    demoNotice->setObjectName("BannerInfo");
-    auto* dnLay = new QHBoxLayout(demoNotice);
+    // Dynamic status banner (offline / cache / rate limit / filter override notices)
+    m_bannerFrame = new QFrame(browsePane);
+    m_bannerFrame->setObjectName("BannerInfo");
+    auto* dnLay = new QHBoxLayout(m_bannerFrame);
     dnLay->setContentsMargins(10, 6, 10, 6);
-    auto* dnLbl = new QLabel(
-        "<b>Preview Catalog:</b> Online Modrinth &amp; CurseForge browsing and automatic downloads are planned for a future milestone. "
-        "The <b>Installed Content</b> panel on the right manages your real local profile files.",
-        demoNotice);
-    dnLbl->setWordWrap(true);
-    dnLay->addWidget(dnLbl);
-    browseLay->addWidget(demoNotice);
+    m_bannerLabel = new QLabel(m_bannerFrame);
+    m_bannerLabel->setWordWrap(true);
+    dnLay->addWidget(m_bannerLabel);
+    m_bannerFrame->setVisible(false);
+    browseLay->addWidget(m_bannerFrame);
 
     auto* scroll = new QScrollArea(browsePane);
     scroll->setWidgetResizable(true);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     auto* container = new QWidget(scroll);
+    container->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     m_cardsLay = new QVBoxLayout(container);
     m_cardsLay->setContentsMargins(0, 0, 4, 0);
     m_cardsLay->setSpacing(7);
@@ -319,6 +346,10 @@ ContentBrowserPage::ContentBrowserPage(AppState* state, QWidget* parent)
     root->addWidget(splitter, 1);
 
     // ================= Signal Connections =================
+    m_debounceTimer.setSingleShot(true);
+    m_debounceTimer.setInterval(350);
+    connect(&m_debounceTimer, &QTimer::timeout, this, [this]() { triggerSearchNow(false, false); });
+
     connect(m_profileCombo, &QComboBox::currentIndexChanged, this, [this](int idx) {
         if (idx < 0) return;
         m_targetProfileId = m_profileCombo->itemData(idx).toString();
@@ -328,10 +359,13 @@ ContentBrowserPage::ContentBrowserPage(AppState* state, QWidget* parent)
         if (const auto* prof = targetProfile()) {
             static_cast<Badge*>(m_profileCompatBadge)->setBadge(
                 QString("%1 • %2").arg(prof->mcVersion, loaderName(prof->loader)), BadgeTone::Green);
+            if (!m_state->isOfflineMode()) {
+                m_state->contentBrowserManager().identifyInstalledContent(prof->id);
+            }
         } else {
             static_cast<Badge*>(m_profileCompatBadge)->setBadge("No Target", BadgeTone::Neutral);
         }
-        rebuildAvailableList();
+        if (isVisible() || m_initialSearchTriggered) triggerSearchNow(false, false);
         rebuildInstalledWorldSelector();
         rebuildInstalledPanel();
     });
@@ -342,7 +376,7 @@ ContentBrowserPage::ContentBrowserPage(AppState* state, QWidget* parent)
             m_targetProfileId = dlg.createdInstanceId();
             m_state->setBrowseTargetProfileId(m_targetProfileId);
             rebuildProfileSelector();
-            rebuildAvailableList();
+            if (isVisible() || m_initialSearchTriggered) triggerSearchNow(false, false);
             rebuildInstalledWorldSelector();
             rebuildInstalledPanel();
         }
@@ -436,11 +470,17 @@ ContentBrowserPage::ContentBrowserPage(AppState* state, QWidget* parent)
         menu.exec(m_moreCatBtn->mapToGlobal(QPoint(0, m_moreCatBtn->height() + 2)));
     });
 
-    connect(m_search, &QLineEdit::textChanged, this, &ContentBrowserPage::rebuildAvailableList);
-    connect(m_sourceCombo, &QComboBox::currentIndexChanged, this, &ContentBrowserPage::rebuildAvailableList);
-    connect(m_sortCombo, &QComboBox::currentIndexChanged, this, &ContentBrowserPage::rebuildAvailableList);
-    connect(m_compatToggleBtn, &QPushButton::toggled, this, &ContentBrowserPage::rebuildAvailableList);
+    connect(m_repoUrlBtn, &QPushButton::clicked, this, &ContentBrowserPage::openRepoOrUrlDialog);
+    connect(m_search, &QLineEdit::textChanged, this, &ContentBrowserPage::scheduleDebouncedSearch);
+    connect(m_search, &QLineEdit::returnPressed, this, [this]() {
+        m_debounceTimer.stop();
+        triggerSearchNow(false, false);
+    });
+    connect(m_sourceCombo, &QComboBox::currentIndexChanged, this, [this]() { triggerSearchNow(false, false); });
+    connect(m_sortCombo, &QComboBox::currentIndexChanged, this, [this]() { triggerSearchNow(false, false); });
+    connect(m_compatToggleBtn, &QPushButton::toggled, this, [this]() { triggerSearchNow(false, false); });
     connect(m_filtersBtn, &QPushButton::clicked, this, &ContentBrowserPage::updateAdvancedFilterMenu);
+    connect(m_refreshSearchBtn, &QPushButton::clicked, this, [this]() { triggerSearchNow(true, false); });
 
     // Right Independent Installed Panel Categories
     connect(m_instCatGroup, &QButtonGroup::idClicked, this, [this](int id) {
@@ -474,6 +514,9 @@ ContentBrowserPage::ContentBrowserPage(AppState* state, QWidget* parent)
     connect(m_instRefreshBtn, &QPushButton::clicked, this, [this]() {
         if (const auto* prof = targetProfile()) {
             m_state->installedContentService().refreshProfileSync(prof->id, false);
+            if (!m_state->isOfflineMode()) {
+                m_state->contentBrowserManager().identifyInstalledContent(prof->id);
+            }
         }
     });
     connect(m_instOpenDirBtn, &QPushButton::clicked, this, [this]() {
@@ -492,21 +535,21 @@ ContentBrowserPage::ContentBrowserPage(AppState* state, QWidget* parent)
         if (!res.ok) QMessageBox::warning(this, "Unable to Open Folder", res.errorMessage);
     });
 
-    // Honest online update controls (pending provider integration)
+    // Honest online update controls (automatic bulk updates planned for Milestone 3.1)
     connect(checkUpdBtn, &QPushButton::clicked, this, [this]() {
         const auto* prof = targetProfile();
         if (!prof) return;
+        m_state->contentBrowserManager().identifyInstalledContent(prof->id);
         QMessageBox::information(
-            this, "Online Updates Pending Provider Integration",
-            QString("Local %1 in '%2' (%3 • %4) are currently managed as local files.\n\n"
-                    "Checking for online updates requires live Modrinth / CurseForge provider integration, "
-                    "which is planned for a future milestone.")
-                .arg(contentTypeName(m_installedCategory), prof->name, prof->mcVersion, loaderName(prof->loader)));
+            this, "Automatic Updates Planned (Milestone 3.1)",
+            QString("hikoLauncher is verifying local %1 hashes in '%2' against enabled providers.\n\n"
+                    "Automatic individual & bulk content update checks are scheduled for Milestone 3.1.")
+                .arg(contentTypeName(m_installedCategory), prof->name));
     });
     connect(m_updateAllBtn, &QPushButton::clicked, this, [this]() {
         QMessageBox::information(
-            this, "Online Updates Pending Provider Integration",
-            "Bulk online updates require live Modrinth / CurseForge provider integration in a future milestone.");
+            this, "Automatic Updates Planned (Milestone 3.1)",
+            "Automatic bulk updates and dependency resolution are scheduled for Milestone 3.1.");
     });
 
     connect(bulkMenuBtn, &QPushButton::clicked, this, [this, bulkMenuBtn]() {
@@ -553,14 +596,14 @@ ContentBrowserPage::ContentBrowserPage(AppState* state, QWidget* parent)
     connect(m_state, &AppState::targetsChanged, this, [this]() {
         m_targetProfileId = m_state->browseTargetProfileId();
         rebuildProfileSelector();
-        rebuildAvailableList();
+        renderAvailableCards();
         rebuildInstalledWorldSelector();
         rebuildInstalledPanel();
     });
     connect(m_state, &AppState::browseTargetChanged, this, [this](const QString& pid) {
         m_targetProfileId = pid;
         rebuildProfileSelector();
-        rebuildAvailableList();
+        if (isVisible() || m_initialSearchTriggered) triggerSearchNow(false, false);
         rebuildInstalledWorldSelector();
         rebuildInstalledPanel();
     });
@@ -568,17 +611,42 @@ ContentBrowserPage::ContentBrowserPage(AppState* state, QWidget* parent)
         if (pid == m_targetProfileId) {
             rebuildInstalledWorldSelector();
             rebuildInstalledPanel();
-            rebuildAvailableList();
+            renderAvailableCards();
         }
     });
+    connect(m_state, &AppState::providersChanged, this, [this]() {
+        rebuildSourceCombo();
+        if (isVisible() || m_initialSearchTriggered) triggerSearchNow(false, false);
+    });
     connect(m_state, &AppState::templatesChanged, this, &ContentBrowserPage::rebuildPresetSelector);
-    connect(m_state, &AppState::offlineModeChanged, this, &ContentBrowserPage::rebuildAvailableList);
+    connect(m_state, &AppState::offlineModeChanged, this, [this]() {
+        updateBannerNotice();
+        if (isVisible() || m_initialSearchTriggered) triggerSearchNow(false, false);
+    });
+
+    auto& mgr = m_state->contentBrowserManager();
+    connect(&mgr, &ContentBrowserManager::unifiedSearchFinished, this, &ContentBrowserPage::onUnifiedSearchFinished);
+    connect(&mgr.mediaCache(), &RemoteMediaCache::mediaReady, this, &ContentBrowserPage::onMediaReady);
 
     rebuildProfileSelector();
     rebuildPresetSelector();
-    rebuildAvailableList();
+    rebuildSourceCombo();
     rebuildInstalledWorldSelector();
     rebuildInstalledPanel();
+    updateBannerNotice();
+}
+
+void ContentBrowserPage::showEvent(QShowEvent* event) {
+    QWidget::showEvent(event);
+    if (!m_initialSearchTriggered) {
+        m_initialSearchTriggered = true;
+        if (const auto* prof = targetProfile()) {
+            if (!m_state->isOfflineMode()) {
+                m_state->contentBrowserManager().identifyInstalledContent(prof->id);
+            }
+        }
+        triggerSearchNow(false, false);
+    }
 }
 
 bool ContentBrowserPage::eventFilter(QObject* watched, QEvent* event) {
@@ -624,8 +692,191 @@ LocalContentType ContentBrowserPage::installedLocalType() const {
 
 void ContentBrowserPage::setBrowseCategory(ContentType type) {
     m_browseCategory = type;
-    m_search->setPlaceholderText(QString("Search %1 preview catalog...").arg(contentTypeName(type)));
-    rebuildAvailableList();
+    m_search->setPlaceholderText(QString("Search %1 on Modrinth & enabled providers...").arg(contentTypeName(type)));
+    triggerSearchNow(false, false);
+}
+
+void ContentBrowserPage::selectBrowseCategory(ContentType type) {
+    if (auto* btn = m_catGroup->button(static_cast<int>(type))) {
+        btn->setChecked(true);
+        m_moreCatBtn->setChecked(false);
+        m_moreCatBtn->setText("More ▾");
+    } else {
+        m_catGroup->setExclusive(false);
+        for (auto* b : m_catGroup->buttons()) b->setChecked(false);
+        m_catGroup->setExclusive(true);
+        m_moreCatBtn->setChecked(true);
+        m_moreCatBtn->setText(contentTypeName(type) + " ▾");
+    }
+    setBrowseCategory(type);
+}
+
+void ContentBrowserPage::setSearchTextAndRun(const QString& text, bool bypassCache) {
+    m_debounceTimer.stop();
+    m_search->blockSignals(true);
+    m_search->setText(text);
+    m_search->blockSignals(false);
+    triggerSearchNow(bypassCache, false);
+}
+
+void ContentBrowserPage::rebuildSourceCombo() {
+    const int prevVal = m_sourceCombo->currentData().toInt();
+    m_sourceCombo->blockSignals(true);
+    m_sourceCombo->clear();
+    m_sourceCombo->addItem("All Enabled", -1);
+
+    const auto descs = m_state->providerRegistry().allProviderDescriptors();
+    int restoreIdx = 0;
+    for (const auto& d : descs) {
+        if (!d.capabilities.testFlag(ProviderCapability::Search)) continue;
+        QString label = d.displayName;
+        if (d.state == ProviderRuntimeState::RequiresConfiguration) {
+            label += " (Needs Key)";
+        } else if (!d.userEnabled) {
+            label += " (Disabled)";
+        }
+        m_sourceCombo->addItem(label, static_cast<int>(d.id));
+        if (static_cast<int>(d.id) == prevVal) restoreIdx = m_sourceCombo->count() - 1;
+    }
+    m_sourceCombo->setCurrentIndex(restoreIdx);
+    m_sourceCombo->blockSignals(false);
+}
+
+void ContentBrowserPage::scheduleDebouncedSearch() {
+    m_debounceTimer.start();
+}
+
+ProviderSearchQuery ContentBrowserPage::buildCurrentQuery(int offset, bool bypassCache) const {
+    ProviderSearchQuery q;
+    q.contentType = m_browseCategory;
+    q.queryText = m_search->text().trimmed();
+    q.sortMode = static_cast<SearchSortMode>(m_sortCombo->currentData().toInt());
+    q.offset = offset;
+    q.limit = 20;
+    q.bypassCache = bypassCache;
+
+    const int srcVal = m_sourceCombo->currentData().toInt();
+    if (srcVal >= 0) {
+        q.providers.push_back(static_cast<ProviderId>(srcVal));
+    }
+
+    if (m_filterTag != "All Categories") {
+        q.category = m_filterTag;
+    }
+
+    const auto* prof = targetProfile();
+    const bool compatOn = m_compatToggleBtn->isChecked();
+    const bool isModpack = (m_browseCategory == ContentType::Modpack);
+
+    if (m_filterMcVer == "Profile Default") {
+        if (compatOn && !isModpack && prof && !prof->mcVersion.isEmpty()) {
+            q.mcVersion = prof->mcVersion;
+        }
+    } else if (m_filterMcVer != "Any Version") {
+        q.mcVersion = m_filterMcVer;
+    }
+
+    if (m_browseCategory == ContentType::Mod) {
+        if (m_filterLoader == "Profile Default") {
+            if (compatOn && prof && prof->loader != LoaderType::Vanilla) {
+                q.loader = loaderName(prof->loader);
+            }
+        } else if (m_filterLoader != "Any Loader" && m_filterLoader != "Vanilla") {
+            q.loader = m_filterLoader;
+        }
+    }
+
+    return q;
+}
+
+void ContentBrowserPage::triggerSearchNow(bool bypassCache, bool appendPage) {
+    m_initialSearchTriggered = true;
+    m_appendingPage = appendPage;
+    if (!appendPage) {
+        m_loadedItems.clear();
+    }
+    const int offset = appendPage ? m_loadedItems.size() : 0;
+    const auto q = buildCurrentQuery(offset, bypassCache);
+
+    m_searchInFlight = true;
+    m_statusLabel->setText(appendPage ? "Loading more..." : "Searching...");
+    updateBannerNotice();
+
+    if (!appendPage) {
+        renderAvailableCards(); // Show honest loading indicator immediately
+    }
+    m_expectedRequestId = m_state->contentBrowserManager().search(q);
+}
+
+void ContentBrowserPage::onUnifiedSearchFinished(const UnifiedSearchResult& result) {
+    if (result.requestId != m_expectedRequestId) return;
+
+    m_searchInFlight = false;
+    m_lastSearchResult = result;
+
+    if (result.ok) {
+        if (m_appendingPage) {
+            QSet<QString> seen;
+            for (const auto& existing : m_loadedItems) {
+                seen.insert(providerIdKey(existing.providerId) + ":" + existing.projectId);
+            }
+            for (const auto& item : result.items) {
+                const QString k = providerIdKey(item.providerId) + ":" + item.projectId;
+                if (!seen.contains(k)) {
+                    m_loadedItems.push_back(item);
+                    seen.insert(k);
+                }
+            }
+        } else {
+            m_loadedItems = result.items;
+        }
+    } else if (!m_appendingPage) {
+        m_loadedItems.clear();
+    }
+    m_appendingPage = false;
+
+    updateBannerNotice();
+    renderAvailableCards();
+}
+
+void ContentBrowserPage::onMediaReady(const QString& url, const QString& localFilePath) {
+    if (localFilePath.isEmpty()) return;
+    const auto it = m_iconLabelsByUrl.find(url);
+    if (it == m_iconLabelsByUrl.end()) return;
+    QPixmap px(localFilePath);
+    if (px.isNull()) return;
+    const QPixmap scaled = px.scaled(40, 40, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    for (const auto& lblPtr : it.value()) {
+        if (lblPtr) lblPtr->setPixmap(scaled);
+    }
+}
+
+void ContentBrowserPage::updateBannerNotice() {
+    QStringList parts;
+    if (m_state->isOfflineMode()) {
+        parts << "<b>Offline Mode:</b> Serving cached provider results only.";
+    }
+    if (m_lastSearchResult.anyRateLimited) {
+        parts << "<b>Rate Limited:</b> One or more providers asked hikoLauncher to slow down; serving cached data where available.";
+    }
+    for (const QString& n : m_lastSearchResult.providerNotices) {
+        if (!n.trimmed().isEmpty()) parts << n.toHtmlEscaped();
+    }
+
+    const auto* prof = targetProfile();
+    const bool manualOverride = (m_filterMcVer != "Profile Default" || m_filterLoader != "Profile Default");
+    if (manualOverride && prof) {
+        parts << QString("<b>Filter Override Active:</b> Search filters (%1 / %2) differ from destination profile <b>%3</b> (%4 • %5).")
+                     .arg(m_filterMcVer.toHtmlEscaped(), m_filterLoader.toHtmlEscaped(),
+                          prof->name.toHtmlEscaped(), prof->mcVersion.toHtmlEscaped(), loaderName(prof->loader));
+    }
+
+    if (parts.isEmpty()) {
+        m_bannerFrame->setVisible(false);
+    } else {
+        m_bannerLabel->setText(parts.join("  •  "));
+        m_bannerFrame->setVisible(true);
+    }
 }
 
 void ContentBrowserPage::setInstalledCategory(ContentType type) {
@@ -690,17 +941,25 @@ void ContentBrowserPage::updateAdvancedFilterMenu() {
 
     auto* mcLbl = new QLabel("Minecraft Version:", panel);
     auto* mcCombo = new QComboBox(panel);
-    mcCombo->addItems({"Profile Default", "Any Version", "1.21.4", "1.21.1", "1.20.4", "1.20.1", "b1.7.3"});
+    mcCombo->addItems({"Profile Default", "Any Version"});
+    QStringList mcVers;
+    for (const auto& v : m_state->versionService().versions()) {
+        if (v.category == VersionCategory::Release && mcVers.size() < 25) {
+            mcVers << v.id;
+        }
+    }
+    if (mcVers.isEmpty()) mcVers = {"1.21.4", "1.21.1", "1.20.4", "1.20.1", "1.19.4", "1.19.2", "1.18.2", "1.16.5"};
+    mcCombo->addItems(mcVers);
     mcCombo->setCurrentText(m_filterMcVer);
 
     auto* ldLbl = new QLabel("Loader:", panel);
     auto* ldCombo = new QComboBox(panel);
-    ldCombo->addItems({"Profile Default", "Any Loader", "Fabric", "NeoForge", "Forge", "Vanilla"});
+    ldCombo->addItems({"Profile Default", "Any Loader", "Fabric", "NeoForge", "Forge"});
     ldCombo->setCurrentText(m_filterLoader);
 
     auto* catLbl = new QLabel("Tag / Category:", panel);
     auto* tagCombo = new QComboBox(panel);
-    tagCombo->addItems({"All Categories", "Optimization", "Rendering", "Technology", "Shaders", "Vanilla-like", "Worldgen", "Utility", "Library"});
+    tagCombo->addItems({"All Categories", "Optimization", "Technology", "Magic", "Adventure", "Decoration", "Utility", "Library", "Worldgen", "Storage", "Food", "Equipment"});
     tagCombo->setCurrentText(m_filterTag);
 
     auto* resetBtn = new QPushButton("Reset Filters", panel);
@@ -713,9 +972,9 @@ void ContentBrowserPage::updateAdvancedFilterMenu() {
     lay->addWidget(tagCombo);
     lay->addWidget(resetBtn);
 
-    connect(mcCombo, &QComboBox::currentTextChanged, this, [this](const QString& v) { m_filterMcVer = v; rebuildAvailableList(); });
-    connect(ldCombo, &QComboBox::currentTextChanged, this, [this](const QString& v) { m_filterLoader = v; rebuildAvailableList(); });
-    connect(tagCombo, &QComboBox::currentTextChanged, this, [this](const QString& v) { m_filterTag = v; rebuildAvailableList(); });
+    connect(mcCombo, &QComboBox::currentTextChanged, this, [this](const QString& v) { m_filterMcVer = v; triggerSearchNow(false, false); });
+    connect(ldCombo, &QComboBox::currentTextChanged, this, [this](const QString& v) { m_filterLoader = v; triggerSearchNow(false, false); });
+    connect(tagCombo, &QComboBox::currentTextChanged, this, [this](const QString& v) { m_filterTag = v; triggerSearchNow(false, false); });
     connect(resetBtn, &QPushButton::clicked, this, [this, mcCombo, ldCombo, tagCombo]() {
         m_filterMcVer = "Profile Default";
         m_filterLoader = "Profile Default";
@@ -723,7 +982,7 @@ void ContentBrowserPage::updateAdvancedFilterMenu() {
         mcCombo->setCurrentText(m_filterMcVer);
         ldCombo->setCurrentText(m_filterLoader);
         tagCombo->setCurrentText(m_filterTag);
-        rebuildAvailableList();
+        triggerSearchNow(false, false);
     });
 
     auto* wa = new QWidgetAction(&menu);
@@ -732,7 +991,8 @@ void ContentBrowserPage::updateAdvancedFilterMenu() {
     menu.exec(m_filtersBtn->mapToGlobal(QPoint(0, m_filtersBtn->height() + 2)));
 }
 
-void ContentBrowserPage::rebuildAvailableList() {
+void ContentBrowserPage::renderAvailableCards() {
+    m_iconLabelsByUrl.clear();
     while (QLayoutItem* it = m_cardsLay->takeAt(0)) {
         if (QWidget* w = it->widget()) {
             w->hide();
@@ -742,60 +1002,82 @@ void ContentBrowserPage::rebuildAvailableList() {
         delete it;
     }
 
+    if (m_searchInFlight && m_loadedItems.isEmpty()) {
+        auto* loadingBox = new StatePlaceholderWidget(
+            StatePlaceholderWidget::Kind::Loading,
+            "Searching Online Providers...",
+            "Fetching live results and compatibility metadata asynchronously.",
+            "", this);
+        loadingBox->setMinimumHeight(150);
+        m_cardsLay->addWidget(loadingBox);
+        m_cardsLay->addStretch();
+        return;
+    }
+
+    if (!m_lastSearchResult.ok && m_loadedItems.isEmpty() && m_initialSearchTriggered) {
+        auto* errBox = new StatePlaceholderWidget(
+            StatePlaceholderWidget::Kind::Error,
+            m_state->isOfflineMode() ? "No Cached Results Offline" : "Search Failed",
+            m_lastSearchResult.errorMessage.isEmpty()
+                ? "Could not reach enabled content providers."
+                : m_lastSearchResult.errorMessage,
+            "Retry", this);
+        errBox->setMinimumHeight(160);
+        connect(errBox, &StatePlaceholderWidget::actionTriggered, this, [this]() { triggerSearchNow(true, false); });
+        m_cardsLay->addWidget(errBox);
+        m_cardsLay->addStretch();
+        m_statusLabel->setText("0 results");
+        return;
+    }
+
     const auto* prof = targetProfile();
-    const QString q = m_search->text().trimmed();
-    const QString src = m_sourceCombo->currentText();
-    const bool compatOnly = m_compatToggleBtn->isChecked();
     const bool isModpackTab = (m_browseCategory == ContentType::Modpack);
+    auto& mgr = m_state->contentBrowserManager();
+    auto& media = m_state->remoteMediaCache();
 
-    QVector<ContentProject> filtered;
-    for (const auto& p : m_state->contentProjects()) {
-        if (p.type != m_browseCategory) continue;
-        if (src != "All Sources" && !p.sources.contains(src)) continue;
-        if (m_filterTag != "All Categories" && !p.categories.contains(m_filterTag)) continue;
-
-        if (m_filterMcVer != "Profile Default" && m_filterMcVer != "Any Version") {
-            if (!p.supportedMcVersions.contains(m_filterMcVer)) continue;
-        }
-        if (m_filterLoader != "Profile Default" && m_filterLoader != "Any Loader") {
-            if (!p.supportedLoaders.contains(m_filterLoader)) continue;
-        }
-
-        const bool compat = m_state->isProjectCompatibleWithProfile(prof, p);
-        if (compatOnly && !isModpackTab && !compat) continue;
-
-        if (!q.isEmpty()) {
-            const QString hay = p.name + " " + p.author + " " + p.summary + " " + p.categories.join(" ");
-            if (!hay.contains(q, Qt::CaseInsensitive)) continue;
-        }
-        filtered.push_back(p);
-    }
-
-    const int sortMode = m_sortCombo->currentIndex();
-    if (sortMode == 1) {
-        std::sort(filtered.begin(), filtered.end(), [](const ContentProject& a, const ContentProject& b) {
-            return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
-        });
-    } else if (sortMode == 2) {
-        std::sort(filtered.begin(), filtered.end(), [](const ContentProject& a, const ContentProject& b) {
-            return a.sources.size() > b.sources.size();
-        });
-    }
-
-    for (const auto& p : filtered) {
-        const bool compat = m_state->isProjectCompatibleWithProfile(prof, p);
+    for (const auto& p : m_loadedItems) {
         QString installedVer;
-        const bool installed = !isModpackTab && prof && m_state->isProjectInstalledInProfile(prof->id, p, &installedVer);
+        bool verifiedMatch = false;
+        const bool installed = !isModpackTab && prof
+                               && mgr.isRemoteProjectInstalled(prof->id, p, &installedVer, &verifiedMatch);
+
+        bool matchesProfileMc = true;
+        bool matchesProfileLoader = true;
+        if (prof) {
+            if (!p.mcVersions.isEmpty() && !p.mcVersions.contains(prof->mcVersion, Qt::CaseInsensitive)) {
+                matchesProfileMc = false;
+            }
+            if (p.contentType == ContentType::Mod) {
+                if (prof->loader == LoaderType::Vanilla) {
+                    matchesProfileLoader = false;
+                } else if (!p.loaders.isEmpty() && !p.loaders.contains(loaderName(prof->loader), Qt::CaseInsensitive)) {
+                    matchesProfileLoader = false;
+                }
+            }
+        }
+        const bool compatWithProfile = matchesProfileMc && matchesProfileLoader;
 
         auto* card = new QFrame(this);
         card->setObjectName("Card");
+        card->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Minimum);
         auto* hl = new QHBoxLayout(card);
-        hl->setContentsMargins(11, 9, 11, 9);
-        hl->setSpacing(10);
+        hl->setContentsMargins(10, 9, 10, 9);
+        hl->setSpacing(9);
 
         auto* icon = new QLabel(card);
-        icon->setPixmap(IconFactory::projectPixmap(p.name, p.iconColor, p.type, 40));
         icon->setFixedSize(40, 40);
+        icon->setAlignment(Qt::AlignCenter);
+        icon->setPixmap(IconFactory::projectPixmap(p.name, "#3EB489", p.contentType, 40));
+        if (!p.iconUrl.isEmpty()) {
+            const QString cachedPath = media.cachedPathForUrl(p.iconUrl);
+            if (!cachedPath.isEmpty()) {
+                QPixmap px(cachedPath);
+                if (!px.isNull()) icon->setPixmap(px.scaled(40, 40, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            } else {
+                m_iconLabelsByUrl[p.iconUrl].push_back(icon);
+                media.fetchImage(p.iconUrl, m_state->isOfflineMode());
+            }
+        }
         hl->addWidget(icon, 0, Qt::AlignTop);
 
         auto* mid = new QVBoxLayout();
@@ -806,16 +1088,19 @@ void ContentBrowserPage::rebuildAvailableList() {
         auto* nameBtn = new QPushButton(p.name, card);
         nameBtn->setObjectName("LinkTitleBtn");
         nameBtn->setCursor(Qt::PointingHandCursor);
-        auto* authLbl = new QLabel("by " + p.author, card);
+        const QString authorText = p.authors.isEmpty() ? "Unknown" : p.authors.join(", ");
+        auto* authLbl = new QLabel("by " + authorText, card);
         authLbl->setObjectName("MutedText");
         titleRow->addWidget(nameBtn);
         titleRow->addWidget(authLbl);
-        titleRow->addWidget(new Badge("Preview", BadgeTone::Neutral, card));
 
-        const QString srcBadge = p.sources.size() > 1
-                                     ? QString("%1 +%2").arg(p.primarySource).arg(p.sources.size() - 1)
-                                     : p.primarySource;
-        titleRow->addWidget(new Badge(srcBadge, BadgeTone::Info, card));
+        const QString provText = p.alternateSources.isEmpty()
+                                     ? providerDisplayName(p.providerId)
+                                     : QString("%1 +%2").arg(providerDisplayName(p.providerId)).arg(p.alternateSources.size());
+        titleRow->addWidget(new Badge(provText, BadgeTone::Info, card));
+        if (!p.allowsDirectDownload) {
+            titleRow->addWidget(new Badge("External Only", BadgeTone::Warning, card));
+        }
         titleRow->addStretch();
         mid->addLayout(titleRow);
 
@@ -827,71 +1112,192 @@ void ContentBrowserPage::rebuildAvailableList() {
         auto* metaRow = new QHBoxLayout();
         metaRow->setSpacing(6);
         if (isModpackTab) {
-            metaRow->addWidget(new Badge("New Profile", BadgeTone::Pink, card));
+            metaRow->addWidget(new Badge("Modpack (M3.2)", BadgeTone::Pink, card));
         } else if (installed) {
-            metaRow->addWidget(new Badge("Installed " + installedVer, BadgeTone::Green, card));
+            const QString verTag = installedVer.isEmpty() ? "Installed" : ("Installed " + installedVer);
+            metaRow->addWidget(new Badge(verTag, BadgeTone::Green, card));
+        } else if (!prof) {
+            metaRow->addWidget(new Badge("No Target Profile", BadgeTone::Neutral, card));
+        } else if (p.mcVersions.isEmpty() && p.loaders.isEmpty()) {
+            metaRow->addWidget(new Badge("Unknown Compat", BadgeTone::Neutral, card));
         } else {
-            metaRow->addWidget(new Badge(compat ? "Compatible" : "Incompatible",
-                                         compat ? BadgeTone::Green : BadgeTone::Warning, card));
+            metaRow->addWidget(new Badge(compatWithProfile ? "Compatible" : "Profile Differs",
+                                         compatWithProfile ? BadgeTone::Green : BadgeTone::Warning, card));
         }
-        auto* verLbl = new QLabel(QString("v%1  •  MC %2  •  %3")
-                                      .arg(p.latestVersion, p.supportedMcVersions.join(", "), p.downloadsText), card);
+
+        QStringList stats;
+        if (p.downloads > 0) stats << QString("%1 dl").arg(formatCompactNumber(p.downloads));
+        if (p.followers > 0) stats << QString("%1 ★").arg(formatCompactNumber(p.followers));
+        if (!p.loaders.isEmpty()) stats << p.loaders.mid(0, 2).join("/");
+        if (!p.updatedAt.isEmpty()) stats << p.updatedAt.left(10);
+        auto* verLbl = new QLabel(stats.join(" · "), card);
         verLbl->setObjectName("MutedText");
-        metaRow->addWidget(verLbl);
-        metaRow->addStretch();
+        verLbl->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        metaRow->addWidget(verLbl, 1);
         mid->addLayout(metaRow);
         hl->addLayout(mid, 1);
 
         auto* actCol = new QVBoxLayout();
         actCol->setSpacing(5);
-        QString btnText = isModpackTab ? "Install Pack" : (installed ? "Installed" : "Install");
+        QString btnText = isModpackTab ? "Details" : (installed ? "Reinstall" : "Install");
         auto* instBtn = new QPushButton(btnText, card);
         instBtn->setObjectName(isModpackTab ? "PinkBtn" : (installed ? "" : "PrimaryBtn"));
-        instBtn->setMinimumWidth(88);
+        instBtn->setFixedWidth(78);
         auto* detBtn = new QPushButton("Details", card);
         detBtn->setObjectName("GhostBtn");
+        detBtn->setFixedWidth(78);
 
-        ContentProject projCopy = p;
+        RemoteProjectSummary projCopy = p;
         connect(nameBtn, &QPushButton::clicked, this, [this, projCopy]() { openProjectDetails(projCopy); });
         connect(detBtn, &QPushButton::clicked, this, [this, projCopy]() { openProjectDetails(projCopy); });
-        connect(instBtn, &QPushButton::clicked, this, [this, projCopy]() { installProject(projCopy); });
+        connect(instBtn, &QPushButton::clicked, this, [this, projCopy, isModpackTab]() {
+            if (isModpackTab) {
+                openProjectDetails(projCopy);
+            } else {
+                installProject(projCopy);
+            }
+        });
 
         actCol->addWidget(instBtn);
-        actCol->addWidget(detBtn);
+        if (!isModpackTab) actCol->addWidget(detBtn);
         actCol->addStretch();
         hl->addLayout(actCol);
 
         m_cardsLay->addWidget(card);
     }
 
-    if (filtered.isEmpty()) {
+    if (m_loadedItems.isEmpty()) {
         auto* emptyBox = new StatePlaceholderWidget(
             StatePlaceholderWidget::Kind::Empty,
-            "No Matching Preview Items",
-            "Try clearing search terms or toggling off the Compatible filter.",
+            "No Matching Results",
+            "Try different search terms, switch categories, or toggle off Compatible to broaden results.",
             "", this);
         emptyBox->setMinimumHeight(140);
         m_cardsLay->addWidget(emptyBox);
         m_cardsLay->addStretch();
+    } else if (m_lastSearchResult.hasMore) {
+        auto* moreBtn = new QPushButton(
+            QString("Load More Results (%1 of %2 shown)").arg(m_loadedItems.size()).arg(m_lastSearchResult.totalHits),
+            this);
+        moreBtn->setObjectName("GhostBtn");
+        connect(moreBtn, &QPushButton::clicked, this, [this]() { triggerSearchNow(false, true); });
+        m_cardsLay->addWidget(moreBtn, 0, Qt::AlignCenter);
     }
 
-    m_statusLabel->setText(QString("%1 preview item%2").arg(filtered.size()).arg(filtered.size() == 1 ? "" : "s"));
+    const QString cacheTag = m_lastSearchResult.fromCache ? " (cached)" : "";
+    m_statusLabel->setText(QString("%1 of %2 result%3%4")
+                               .arg(m_loadedItems.size())
+                               .arg(m_lastSearchResult.totalHits)
+                               .arg(m_lastSearchResult.totalHits == 1 ? "" : "s")
+                               .arg(cacheTag));
 }
 
-void ContentBrowserPage::installProject(const ContentProject& proj) {
+void ContentBrowserPage::installProject(const RemoteProjectSummary& proj) {
     const auto* prof = targetProfile();
-    DependencyDialog dlg(proj, prof, this);
-    if (dlg.exec() == QDialog::Accepted) {
-        QMessageBox::information(
-            this, "Online Provider Downloads Planned",
-            QString("Online downloads for '%1' require Modrinth / CurseForge provider integration in a future milestone.\n\n"
-                    "You can add local files right now using '+ Add' or drag-and-drop in the Installed Content panel.")
-                .arg(proj.name));
+    if (!prof) {
+        QMessageBox::information(this, "No Target Profile",
+                                 "Create or select a destination Minecraft profile at the top of Browse before installing content.");
+        return;
     }
+    DependencyDialog dlg(proj, m_state, prof->id, this);
+    dlg.exec();
 }
 
-void ContentBrowserPage::openProjectDetails(const ContentProject& proj) {
+void ContentBrowserPage::openProjectDetails(const RemoteProjectSummary& proj) {
     ContentDetailDialog dlg(proj, m_state, m_targetProfileId, this);
+    dlg.exec();
+}
+
+void ContentBrowserPage::openRepoOrUrlDialog() {
+    QDialog dlg(this);
+    dlg.setWindowTitle("GitHub / GitLab Releases & Direct HTTPS URL");
+    dlg.resize(540, 260);
+    auto* lay = new QVBoxLayout(&dlg);
+    lay->setContentsMargins(16, 14, 16, 14);
+    lay->setSpacing(10);
+
+    auto* info = new QLabel(
+        "Paste a public <b>GitHub</b> repository (e.g. <code>CaffeineMC/lithium</code>), "
+        "<b>GitLab</b> project URL, or a direct <b>HTTPS</b> <code>.jar</code> / <code>.zip</code> file URL.\n"
+        "Repository and direct downloads are staged and locally inspected for compatibility before installation.",
+        &dlg);
+    info->setWordWrap(true);
+    lay->addWidget(info);
+
+    auto* form = new QFormLayout();
+    auto* sourceTypeCombo = new QComboBox(&dlg);
+    sourceTypeCombo->addItem("GitHub Repository Releases", static_cast<int>(ProviderId::GitHub));
+    sourceTypeCombo->addItem("GitLab Project Releases", static_cast<int>(ProviderId::GitLab));
+    sourceTypeCombo->addItem("Direct HTTPS Archive URL", static_cast<int>(ProviderId::DirectUrl));
+
+    auto* contentTypeCombo = new QComboBox(&dlg);
+    contentTypeCombo->addItem("Mod (.jar)", static_cast<int>(ContentType::Mod));
+    contentTypeCombo->addItem("Resource Pack (.zip)", static_cast<int>(ContentType::ResourcePack));
+    contentTypeCombo->addItem("Shader Pack (.zip)", static_cast<int>(ContentType::ShaderPack));
+    contentTypeCombo->addItem("Data Pack (.zip)", static_cast<int>(ContentType::DataPack));
+
+    auto* urlEdit = new QLineEdit(&dlg);
+    urlEdit->setPlaceholderText("https://github.com/owner/repo  or  https://.../mod.jar");
+
+    form->addRow("Source:", sourceTypeCombo);
+    form->addRow("Content Type:", contentTypeCombo);
+    form->addRow("Repository / URL:", urlEdit);
+    lay->addLayout(form);
+
+    auto* btnRow = new QHBoxLayout();
+    btnRow->addStretch();
+    auto* okBtn = new QPushButton("Inspect / Install", &dlg);
+    okBtn->setObjectName("PrimaryBtn");
+    auto* cancelBtn = new QPushButton("Cancel", &dlg);
+    btnRow->addWidget(okBtn);
+    btnRow->addWidget(cancelBtn);
+    lay->addLayout(btnRow);
+
+    connect(cancelBtn, &QPushButton::clicked, &dlg, &QDialog::reject);
+    connect(okBtn, &QPushButton::clicked, &dlg, [&]() {
+        const auto pid = static_cast<ProviderId>(sourceTypeCombo->currentData().toInt());
+        const auto ctype = static_cast<ContentType>(contentTypeCombo->currentData().toInt());
+        const QString raw = urlEdit->text().trimmed();
+        QString err;
+
+        if (pid == ProviderId::GitHub) {
+            QString owner, repo;
+            if (!GitHubProvider::parseRepoIdentifier(raw, &owner, &repo, &err)) {
+                QMessageBox::warning(&dlg, "Invalid GitHub Repository", err);
+                return;
+            }
+            RemoteProjectSummary sum;
+            sum.providerId = ProviderId::GitHub;
+            sum.projectId = owner + "/" + repo;
+            sum.name = repo;
+            sum.contentType = ctype;
+            dlg.accept();
+            openProjectDetails(sum);
+        } else if (pid == ProviderId::GitLab) {
+            QString fullPath;
+            if (!GitLabProvider::parseProjectPath(raw, &fullPath, &err)) {
+                QMessageBox::warning(&dlg, "Invalid GitLab Project", err);
+                return;
+            }
+            RemoteProjectSummary sum;
+            sum.providerId = ProviderId::GitLab;
+            sum.projectId = fullPath;
+            sum.name = fullPath.section('/', -1);
+            sum.contentType = ctype;
+            dlg.accept();
+            openProjectDetails(sum);
+        } else {
+            RemoteProjectSummary sum;
+            RemoteVersionInfo ver;
+            if (!DirectUrlProvider::buildDirectInstallArtifacts(raw, ctype, &sum, &ver, &err)) {
+                QMessageBox::warning(&dlg, "Invalid Direct HTTPS URL", err);
+                return;
+            }
+            dlg.accept();
+            installProject(sum);
+        }
+    });
+
     dlg.exec();
 }
 

@@ -899,8 +899,8 @@ QWidget* SettingsPage::buildContentSourcesPage() {
     lay->setSpacing(12);
 
     auto* sec = new SettingsSection(
-        "Unified Content Sources & Providers (§20)",
-        "Providers without a supported API are represented honestly as Not Implemented or Unavailable. No live API calls are made in Milestone 1.",
+        "Unified Content Sources & Providers",
+        "Manage real online content providers, search priority, API credentials, and cache. Unconfigured or unimplemented providers are shown honestly.",
         w);
 
     auto* bar = new QWidget(sec);
@@ -909,73 +909,155 @@ QWidget* SettingsPage::buildContentSourcesPage() {
     auto* toggleBtn = new QPushButton("Enable / Disable Selected", bar);
     auto* upBtn = new QPushButton("Priority ↑", bar);
     auto* downBtn = new QPushButton("Priority ↓", bar);
-    auto* testBtn = new QPushButton("Test Connection (Mock)", bar);
+    auto* testBtn = new QPushButton("Test Connection", bar);
     testBtn->setObjectName("PrimaryBtn");
+    auto* clearCacheBtn = new QPushButton("Clear Provider Cache", bar);
     auto* resetBtn = new QPushButton("Reset Defaults", bar);
     bl->addWidget(toggleBtn); bl->addWidget(upBtn); bl->addWidget(downBtn);
-    bl->addWidget(testBtn); bl->addStretch(); bl->addWidget(resetBtn);
+    bl->addWidget(testBtn); bl->addWidget(clearCacheBtn); bl->addStretch(); bl->addWidget(resetBtn);
     sec->addFullWidget(bar);
 
     m_providersTable = new QTableWidget(0, 5, sec);
     m_providersTable->setMinimumHeight(290);
-    m_providersTable->setHorizontalHeaderLabels({"Priority", "Provider", "State", "Supported Content Types", "Connection Status / Notes"});
+    m_providersTable->verticalHeader()->setVisible(false);
+    m_providersTable->setHorizontalHeaderLabels({"#", "Provider", "State", "Supported Content Types", "Connection Status / Notes"});
     m_providersTable->horizontalHeader()->setStretchLastSection(true);
     m_providersTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_providersTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     sec->addFullWidget(m_providersTable);
 
-    auto* apiEd = new QLineEdit(sec);
-    apiEd->setPlaceholderText("CurseForge personal API key (never reused from Prism Launcher)...");
+    auto* testStatusLbl = new QLabel(sec);
+    testStatusLbl->setObjectName("MutedText");
+    testStatusLbl->setWordWrap(true);
+    auto updateCacheInfo = [this, testStatusLbl]() {
+        const qint64 apiBytes = m_state->contentBrowserManager().cache().totalCachedBytes();
+        const int apiCount = m_state->contentBrowserManager().cache().totalEntryCount();
+        const qint64 mediaBytes = m_state->remoteMediaCache().totalCacheBytes();
+        testStatusLbl->setText(
+            QString("Provider cache: %1 API entries (%2 KB) · Media thumbnails/gallery: %3 KB")
+                .arg(apiCount)
+                .arg(apiBytes / 1024)
+                .arg(mediaBytes / 1024));
+    };
+    updateCacheInfo();
+    sec->addFullWidget(testStatusLbl);
+
+    // CurseForge personal API key configuration (owner-only 0600 file; never logged or cached in SQLite)
+    auto* cfRow = new QWidget(sec);
+    auto* cfl = new QHBoxLayout(cfRow);
+    cfl->setContentsMargins(0, 0, 0, 0);
+    cfl->setSpacing(6);
+    auto* apiEd = new QLineEdit(cfRow);
     apiEd->setEchoMode(QLineEdit::Password);
-    apiEd->setMinimumWidth(300);
-    sec->addRow("CurseForge API Key (Optional)", "Stored locally when real backend integration is enabled.", apiEd);
+    apiEd->setMinimumWidth(260);
+    auto* saveKeyBtn = new QPushButton("Save Key", cfRow);
+    saveKeyBtn->setObjectName("PrimaryBtn");
+    auto* clearKeyBtn = new QPushButton("Clear Key", cfRow);
+    cfl->addWidget(apiEd, 1);
+    cfl->addWidget(saveKeyBtn);
+    cfl->addWidget(clearKeyBtn);
+
+    auto refreshCfKeyPlaceholder = [this, apiEd, clearKeyBtn]() {
+        if (m_state->providerRegistry().hasCurseForgeApiKey()) {
+            apiEd->setPlaceholderText(QString("Configured (%1) — paste new key to replace")
+                                          .arg(m_state->providerRegistry().maskedCurseForgeApiKey()));
+            clearKeyBtn->setEnabled(true);
+        } else {
+            apiEd->setPlaceholderText("Enter personal CurseForge API key (never borrowed from Prism)");
+            clearKeyBtn->setEnabled(false);
+        }
+    };
+    refreshCfKeyPlaceholder();
+    sec->addRow("CurseForge API Key (Optional)",
+                "Stored in owner-only 0600 local secrets file (never logged, cached in SQLite, or archived).",
+                cfRow);
 
     lay->addWidget(sec);
     lay->addStretch();
 
-    connect(toggleBtn, &QPushButton::clicked, this, [this]() {
-        const int r = m_providersTable->currentRow();
-        if (r < 0 || r >= m_state->providers().size()) return;
-        auto& p = m_state->providers()[r];
-        if (p.state == ProviderState::NotImplemented || p.state == ProviderState::Unavailable) {
-            QMessageBox::information(this, p.name, p.notes);
+    connect(saveKeyBtn, &QPushButton::clicked, this, [this, apiEd, refreshCfKeyPlaceholder]() {
+        const QString key = apiEd->text().trimmed();
+        if (key.isEmpty()) {
+            QMessageBox::information(this, "CurseForge API Key", "Paste a personal CurseForge API key first, or click 'Clear Key' to remove it.");
             return;
         }
-        p.state = (p.state == ProviderState::Enabled) ? ProviderState::Disabled : ProviderState::Enabled;
-        m_state->notifyProvidersChanged();
+        QString err;
+        if (!m_state->providerRegistry().setCurseForgeApiKey(key, &err)) {
+            QMessageBox::warning(this, "Unable to Save Key", err);
+            return;
+        }
+        apiEd->clear();
+        refreshCfKeyPlaceholder();
         rebuildProvidersTable();
+        emit m_state->toastRequested("CurseForge Configured", "Saved personal CurseForge API key to owner-only local storage.");
+    });
+
+    connect(clearKeyBtn, &QPushButton::clicked, this, [this, apiEd, refreshCfKeyPlaceholder]() {
+        QString err;
+        m_state->providerRegistry().setCurseForgeApiKey(QString(), &err);
+        apiEd->clear();
+        refreshCfKeyPlaceholder();
+        rebuildProvidersTable();
+    });
+
+    connect(toggleBtn, &QPushButton::clicked, this, [this]() {
+        const int r = m_providersTable->currentRow();
+        const auto descs = m_state->providerRegistry().allProviderDescriptors();
+        if (r < 0 || r >= descs.size()) return;
+        const auto& d = descs[r];
+        if (d.state == ProviderRuntimeState::NotImplemented) {
+            QMessageBox::information(this, d.displayName, d.notes);
+            return;
+        }
+        m_state->providerRegistry().setProviderEnabled(d.id, !d.userEnabled);
+        rebuildProvidersTable();
+        m_providersTable->selectRow(r);
     });
     connect(upBtn, &QPushButton::clicked, this, [this]() {
         const int r = m_providersTable->currentRow();
-        if (r > 0 && r < m_state->providers().size()) {
-            m_state->providers().swapItemsAt(r, r - 1);
-            for (int i = 0; i < m_state->providers().size(); ++i) m_state->providers()[i].priority = i + 1;
+        const auto descs = m_state->providerRegistry().allProviderDescriptors();
+        if (r > 0 && r < descs.size()) {
+            m_state->providerRegistry().swapProviderPriorities(descs[r].id, descs[r - 1].id);
             rebuildProvidersTable();
             m_providersTable->selectRow(r - 1);
         }
     });
     connect(downBtn, &QPushButton::clicked, this, [this]() {
         const int r = m_providersTable->currentRow();
-        if (r >= 0 && r + 1 < m_state->providers().size()) {
-            m_state->providers().swapItemsAt(r, r + 1);
-            for (int i = 0; i < m_state->providers().size(); ++i) m_state->providers()[i].priority = i + 1;
+        const auto descs = m_state->providerRegistry().allProviderDescriptors();
+        if (r >= 0 && r + 1 < descs.size()) {
+            m_state->providerRegistry().swapProviderPriorities(descs[r].id, descs[r + 1].id);
             rebuildProvidersTable();
             m_providersTable->selectRow(r + 1);
         }
     });
-    connect(testBtn, &QPushButton::clicked, this, [this]() {
+    connect(testBtn, &QPushButton::clicked, this, [this, testStatusLbl]() {
         const int r = m_providersTable->currentRow();
-        if (r >= 0 && r < m_state->providers().size()) {
-            const auto& p = m_state->providers()[r];
-            QMessageBox::information(this, "Test Provider Connection (Mock)",
-                                     QString("Provider: %1\nState: %2\nResult: %3\n\n(No live network request made in Milestone 1.)")
-                                         .arg(p.name, providerStateName(p.state), p.connectionStatus));
-        }
+        const auto descs = m_state->providerRegistry().allProviderDescriptors();
+        if (r < 0 || r >= descs.size()) return;
+        const auto& d = descs[r];
+        testStatusLbl->setText(QString("Testing connection to %1...").arg(d.displayName));
+        m_state->contentBrowserManager().testProviderConnection(d.id);
+    });
+    connect(&m_state->contentBrowserManager(), &ContentBrowserManager::connectionTestFinished, this,
+            [this, testStatusLbl](const ProviderConnectionTestResult& res) {
+                testStatusLbl->setText(QString("%1 test %2: %3")
+                                           .arg(providerDisplayName(res.providerId),
+                                                res.ok ? "succeeded" : "failed",
+                                                res.message));
+                rebuildProvidersTable();
+            });
+    connect(clearCacheBtn, &QPushButton::clicked, this, [this, updateCacheInfo]() {
+        m_state->contentBrowserManager().clearAllCaches();
+        updateCacheInfo();
+        emit m_state->toastRequested("Provider Cache Cleared", "Cleared cached API responses and downloaded thumbnails.");
     });
     connect(resetBtn, &QPushButton::clicked, this, [this]() {
-        m_state->resetProvidersToDefault();
+        m_state->providerRegistry().resetToDefaults();
         rebuildProvidersTable();
     });
+
+    connect(m_state, &AppState::providersChanged, this, &SettingsPage::rebuildProvidersTable);
 
     rebuildProvidersTable();
     return w;
@@ -983,21 +1065,24 @@ QWidget* SettingsPage::buildContentSourcesPage() {
 
 void SettingsPage::rebuildProvidersTable() {
     if (!m_providersTable) return;
-    const auto& list = m_state->providers();
+    const int prevRow = m_providersTable->currentRow();
+    const auto list = m_state->providerRegistry().allProviderDescriptors();
     m_providersTable->setRowCount(list.size());
     for (int i = 0; i < list.size(); ++i) {
-        const auto& p = list[i];
-        m_providersTable->setItem(i, 0, new QTableWidgetItem(QString::number(p.priority)));
-        m_providersTable->setItem(i, 1, new QTableWidgetItem(p.name));
-        m_providersTable->setItem(i, 2, new QTableWidgetItem(providerStateName(p.state)));
-        m_providersTable->setItem(i, 3, new QTableWidgetItem(p.supportedTypes));
-        m_providersTable->setItem(i, 4, new QTableWidgetItem(p.connectionStatus));
+        const auto& d = list[i];
+        m_providersTable->setItem(i, 0, new QTableWidgetItem(QString::number(d.priority)));
+        m_providersTable->setItem(i, 1, new QTableWidgetItem(d.displayName));
+        m_providersTable->setItem(i, 2, new QTableWidgetItem(providerRuntimeStateName(d.state)));
+        m_providersTable->setItem(i, 3, new QTableWidgetItem(d.supportedTypesText));
+        const QString statusCol = d.statusMessage.isEmpty() ? d.notes : d.statusMessage;
+        m_providersTable->setItem(i, 4, new QTableWidgetItem(statusCol));
     }
     m_providersTable->resizeColumnsToContents();
-    m_providersTable->setColumnWidth(0, 64);
-    m_providersTable->setColumnWidth(1, 145);
-    m_providersTable->setColumnWidth(2, 150);
-    m_providersTable->setColumnWidth(3, 250);
+    m_providersTable->setColumnWidth(0, 38);
+    m_providersTable->setColumnWidth(1, 130);
+    m_providersTable->setColumnWidth(2, 152);
+    m_providersTable->setColumnWidth(3, 215);
+    if (prevRow >= 0 && prevRow < list.size()) m_providersTable->selectRow(prevRow);
 }
 
 QWidget* SettingsPage::buildDownloadsPage() {
@@ -1295,7 +1380,7 @@ QWidget* SettingsPage::buildAboutPage() {
     info->setSpacing(6);
     auto* name = new QLabel("hikoLauncher", hero);
     name->setObjectName("HeroTitle");
-    auto* ver = new QLabel("Version 0.2.4 — Milestone 2.4 (Real Installed Content Management)", hero);
+    auto* ver = new QLabel("Version 0.3.0 — Milestone 3.0 (Real Unified Content Browser)", hero);
     ver->setObjectName("SecondaryText");
     auto* desc = new QLabel(
         "Lightweight, native, Linux-first Minecraft launcher built with C++20 and Qt 6 Widgets.\n"

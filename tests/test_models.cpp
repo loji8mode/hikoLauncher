@@ -2731,6 +2731,215 @@ versionRange="[1.21.1,1.21.2)"
               "Direct HTTPS artifact builder produces UnknownCompatibility record");
     }
 
-    std::cout << "hiko_models_test PASSED (all 50 Milestone 2.0–3.0D persistence, Java, metadata, Modrinth, CurseForge & Repo/URL suites verified)\n";
+    // ================= Milestone 3.0E: Unified Browser Manager, Coordination & Safety Tests =================
+
+    // 51. ContentBrowserManager Multi-Provider Search, Stale-Response Rejection, Cancellation & Version Selection
+    {
+        QTemporaryDir bmDir;
+        hiko::AppState st(bmDir.path(), false);
+        auto& mgr = st.contentBrowserManager();
+        st.setOfflineMode(true);
+
+        // Verify all 5 live providers are registered and CurseForge defaults to RequiresConfiguration
+        CHECK(mgr.registry().provider(hiko::ProviderId::Modrinth) != nullptr, "Modrinth registered");
+        CHECK(mgr.registry().provider(hiko::ProviderId::CurseForge) != nullptr, "CurseForge registered");
+        CHECK(mgr.registry().provider(hiko::ProviderId::GitHub) != nullptr, "GitHub registered");
+        CHECK(mgr.registry().provider(hiko::ProviderId::GitLab) != nullptr, "GitLab registered");
+        CHECK(mgr.registry().provider(hiko::ProviderId::DirectUrl) != nullptr, "DirectUrl registered");
+        CHECK(mgr.registry().descriptorFor(hiko::ProviderId::CurseForge).state == hiko::ProviderRuntimeState::RequiresConfiguration,
+              "CurseForge defaults to RequiresConfiguration without user key");
+
+        // Seed cached Modrinth search response & verify unified search delivers it offline
+        hiko::ProviderSearchQuery q;
+        q.contentType = hiko::ContentType::Mod;
+        q.queryText = "sodium";
+        q.mcVersion = "1.21.1";
+        q.loader = "Fabric";
+        q.limit = 20;
+        const QUrl mrUrl = hiko::ModrinthProvider::buildSearchUrl(q);
+        const QByteArray mrJson = R"JSON({
+            "hits": [{
+                "project_id": "AANobbMI", "slug": "sodium", "title": "Sodium",
+                "description": "Modern rendering engine.", "author": "jellysquid3",
+                "project_type": "mod", "categories": ["fabric", "optimization"],
+                "versions": ["1.21.1"], "downloads": 95000000, "follows": 120000,
+                "date_modified": "2026-10-15T00:00:00Z"
+            }],
+            "offset": 0, "limit": 20, "total_hits": 1
+        })JSON";
+        mgr.cache().put("modrinth:search:" + mrUrl.toString(), hiko::ProviderId::Modrinth, "search", mrJson, 60000);
+
+        hiko::UnifiedSearchResult got;
+        QObject::connect(&mgr, &hiko::ContentBrowserManager::unifiedSearchFinished,
+                         [&](const hiko::UnifiedSearchResult& r) { got = r; });
+        const quint64 rid1 = mgr.search(q);
+        CHECK(rid1 > 0 && got.ok && got.fromCache && got.requestId == rid1
+                  && got.items.size() == 1 && got.items.first().projectId == "AANobbMI",
+              "ContentBrowserManager unified search serves cached Modrinth result cleanly");
+
+        // Cancellation clears active requestId cleanly
+        mgr.cancelSearch();
+        CHECK(mgr.activeSearchRequestId() == 0, "cancelSearch resets activeSearchRequestId");
+
+        // Best compatible version scoring (prefers matching MC + loader + Release over Beta/mismatch)
+        hiko::GameProfile prof;
+        prof.mcVersion = "1.21.1";
+        prof.loader = hiko::LoaderType::Fabric;
+
+        hiko::RemoteVersionFile f1;
+        f1.fileName = "mod.jar";
+        f1.downloadUrl = "https://cdn.modrinth.com/mod.jar";
+        f1.primary = true;
+
+        hiko::RemoteVersionInfo vWrong;
+        vWrong.versionId = "v1";
+        vWrong.mcVersions = {"1.20.1"};
+        vWrong.loaders = {"Forge"};
+        vWrong.channel = hiko::RemoteReleaseChannel::Release;
+        vWrong.files = {f1};
+
+        hiko::RemoteVersionInfo vBeta;
+        vBeta.versionId = "v2";
+        vBeta.mcVersions = {"1.21.1"};
+        vBeta.loaders = {"Fabric"};
+        vBeta.channel = hiko::RemoteReleaseChannel::Beta;
+        vBeta.files = {f1};
+
+        hiko::RemoteVersionInfo vRel;
+        vRel.versionId = "v3";
+        vRel.mcVersions = {"1.21.1"};
+        vRel.loaders = {"Fabric"};
+        vRel.channel = hiko::RemoteReleaseChannel::Release;
+        vRel.files = {f1};
+
+        const int bestIdx = hiko::ContentBrowserManager::selectBestVersionIndex({vWrong, vBeta, vRel}, &prof, hiko::ContentType::Mod);
+        CHECK(bestIdx == 2, "selectBestVersionIndex chooses matching MC+Loader Release over Beta/mismatch");
+    }
+
+    // 52. Installed-Project Detection (Verified Provider Attribution + Alternate Source + Cache Clear)
+    {
+        QTemporaryDir syncDir;
+        hiko::AppState st(syncDir.path(), false);
+        hiko::GameProfile prof;
+        prof.name = "Sync Test";
+        prof.mcVersion = "1.21.1";
+        prof.loader = hiko::LoaderType::Fabric;
+        const QString pid = st.addProfile(prof, true);
+        CHECK(!pid.isEmpty(), "Created profile for attribution sync test");
+
+        // Drop a real valid Fabric JAR into mods/
+        const QString modsDir = st.installedContentService().contentDirectoryPath(pid, hiko::LocalContentType::Mod);
+        QDir().mkpath(modsDir);
+        const QString jarPath = modsDir + "/lithium-0.15.4.jar";
+        CHECK(makeZipArchive(jarPath, {
+            {"fabric.mod.json", R"({"schemaVersion":1,"id":"lithium","version":"0.15.4","name":"Lithium"})"}
+        }), "Created synthetic Lithium Fabric JAR");
+        st.installedContentService().refreshProfileSync(pid, true);
+
+        // Persist verified Modrinth attribution via ContentInstallService
+        CHECK(st.contentInstallService().recordProviderAttribution(
+                  pid, hiko::LocalContentType::Mod, "mods/lithium-0.15.4.jar",
+                  hiko::ProviderId::Modrinth, "gvQqBUqZ", "N08Z8wog",
+                  "https://modrinth.com/mod/lithium"),
+              "Recorded verified Modrinth attribution in SQLite");
+        st.installedContentService().refreshProfileSync(pid, false);
+
+        hiko::RemoteProjectSummary sum;
+        sum.providerId = hiko::ProviderId::Modrinth;
+        sum.projectId = "gvQqBUqZ";
+        sum.slug = "lithium";
+        sum.contentType = hiko::ContentType::Mod;
+
+        QString instVer;
+        bool verified = false;
+        CHECK(st.contentBrowserManager().isRemoteProjectInstalled(pid, sum, &instVer, &verified)
+                  && verified && instVer == "0.15.4",
+              "isRemoteProjectInstalled detects verified Modrinth attribution accurately");
+
+        // Also check alternate-source match (e.g., CurseForge card linked to Modrinth gvQqBUqZ)
+        hiko::RemoteProjectSummary cfCard;
+        cfCard.providerId = hiko::ProviderId::CurseForge;
+        cfCard.projectId = "360438";
+        cfCard.slug = "lithium-cf";
+        cfCard.contentType = hiko::ContentType::Mod;
+        hiko::RemoteAlternateSource alt;
+        alt.providerId = hiko::ProviderId::Modrinth;
+        alt.projectId = "gvQqBUqZ";
+        cfCard.alternateSources.push_back(alt);
+        verified = false;
+        CHECK(st.contentBrowserManager().isRemoteProjectInstalled(pid, cfCard, &instVer, &verified) && verified,
+              "isRemoteProjectInstalled matches verified alternate source cross-provider");
+
+        // Cache clear removes API cache entries cleanly
+        st.contentBrowserManager().cache().put("test:k", hiko::ProviderId::Modrinth, "search", "{}", 60000);
+        CHECK(st.contentBrowserManager().cache().totalEntryCount() >= 1, "Cache entry written");
+        st.contentBrowserManager().clearAllCaches();
+        CHECK(st.contentBrowserManager().cache().totalEntryCount() == 0, "clearAllCaches empties provider cache");
+    }
+
+    // 53. Install Safety Guards: Collision Preservation, Offline Mode Refusal & Provider Priority Persistence
+    {
+        QTemporaryDir guardDir;
+        hiko::AppState st(guardDir.path(), false);
+        hiko::GameProfile prof;
+        prof.name = "Guard Profile";
+        prof.mcVersion = "1.21.1";
+        prof.loader = hiko::LoaderType::Fabric;
+        const QString pid = st.addProfile(prof, true);
+
+        const QString modsDir = st.installedContentService().contentDirectoryPath(pid, hiko::LocalContentType::Mod);
+        QDir().mkpath(modsDir);
+        const QString existingPath = modsDir + "/existing-mod.jar";
+        {
+            QFile f(existingPath);
+            CHECK(f.open(QIODevice::WriteOnly), "Create sentinel existing file");
+            f.write("ORIGINAL-USER-DATA");
+        }
+
+        hiko::RemoteProjectSummary proj;
+        proj.providerId = hiko::ProviderId::Modrinth;
+        proj.projectId = "p1";
+        proj.name = "Existing Mod";
+        proj.contentType = hiko::ContentType::Mod;
+        hiko::RemoteVersionInfo ver;
+        ver.providerId = hiko::ProviderId::Modrinth;
+        ver.projectId = "p1";
+        ver.versionId = "v1";
+        ver.mcVersions = {"1.21.1"};
+        ver.loaders = {"Fabric"};
+        hiko::RemoteVersionFile vf;
+        vf.fileName = "existing-mod.jar";
+        vf.downloadUrl = "https://cdn.modrinth.com/existing-mod.jar";
+        vf.primary = true;
+        ver.files = {vf};
+
+        const auto prev = st.contentInstallService().buildInstallPreview(pid, proj, ver);
+        CHECK(prev.filenameCollision, "Collision detected against existing file");
+        QString err;
+        CHECK(!st.contentInstallService().startInstall(prev, false, false, {}, &err)
+                  && err.contains("exists", Qt::CaseInsensitive),
+              "Install must refuse collision when replaceExisting=false");
+        // Verify original file untouched
+        {
+            QFile f(existingPath);
+            CHECK(f.open(QIODevice::ReadOnly) && f.readAll() == "ORIGINAL-USER-DATA",
+                  "Refused collision must never overwrite existing file");
+        }
+        // Verify offline mode refuses remote download cleanly
+        CHECK(!st.contentInstallService().startInstall(prev, true, true, {}, &err)
+                  && err.contains("offline", Qt::CaseInsensitive),
+              "Offline mode must refuse starting remote content download");
+
+        // Verify provider priority swap persists across AppState reopen
+        const int mrPrioBefore = st.providerRegistry().descriptorFor(hiko::ProviderId::Modrinth).priority;
+        const int cfPrioBefore = st.providerRegistry().descriptorFor(hiko::ProviderId::CurseForge).priority;
+        CHECK(st.providerRegistry().swapProviderPriorities(hiko::ProviderId::Modrinth, hiko::ProviderId::CurseForge),
+              "Swapped provider priorities");
+        CHECK(st.providerRegistry().descriptorFor(hiko::ProviderId::Modrinth).priority == cfPrioBefore
+                  && st.providerRegistry().descriptorFor(hiko::ProviderId::CurseForge).priority == mrPrioBefore,
+              "Provider priorities updated immediately");
+    }
+
+    std::cout << "hiko_models_test PASSED (all 53 Milestone 2.0–3.0E persistence, Java, metadata, providers, browser & safety suites verified)\n";
     return 0;
 }

@@ -38,6 +38,7 @@ public:
     void navigateTo(int index);
     void navigateToSettingsCategory(int categoryIndex);
     SettingsPage* settingsPage() const { return m_settingsPage; }
+    ContentBrowserPage* browsePage() const { return m_browsePage; }
     LocalServersPage* localServersPage() const { return m_serversPage; }
 
     void openDownloadsManager();
