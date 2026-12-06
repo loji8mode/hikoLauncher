@@ -459,6 +459,13 @@ void AppState::loadSettings() {
     m_settings.closeBehavior = static_cast<CloseBehavior>(
         s.value("general/closeBehavior", static_cast<int>(m_settings.closeBehavior)).toInt());
     m_settings.backgroundModeEnabled = s.value("general/backgroundMode", m_settings.backgroundModeEnabled).toBool();
+    m_settings.tray.enableSystemTray = s.value("tray/enableSystemTray", m_settings.backgroundModeEnabled).toBool();
+    m_settings.backgroundModeEnabled = m_settings.tray.enableSystemTray;
+    m_settings.tray.hideToTrayOnGameLaunch = s.value("tray/hideToTrayOnGameLaunch", true).toBool();
+    m_settings.tray.restoreOnGameExit = s.value("tray/restoreOnGameExit", true).toBool();
+    m_settings.tray.minimizeToTray = s.value("tray/minimizeToTray", false).toBool();
+    m_settings.tray.closeToTray = s.value("tray/closeToTray",
+        m_settings.closeBehavior == CloseBehavior::KeepInBackground).toBool();
 
     m_settings.themeMode = static_cast<ThemeMode>(
         s.value("appearance/themeMode", static_cast<int>(ThemeMode::Dark)).toInt());
@@ -501,8 +508,14 @@ void AppState::saveSettings() {
     s.setValue("general/rememberAccount", m_settings.rememberSelectedAccount);
     s.setValue("accounts/enableCustomLocalSkins", m_settings.enableCustomLocalSkins);
     s.setValue("general/rememberTarget", m_settings.rememberSelectedTarget);
+    m_settings.backgroundModeEnabled = m_settings.tray.enableSystemTray;
     s.setValue("general/closeBehavior", static_cast<int>(m_settings.closeBehavior));
-    s.setValue("general/backgroundMode", m_settings.backgroundModeEnabled);
+    s.setValue("general/backgroundMode", m_settings.tray.enableSystemTray);
+    s.setValue("tray/enableSystemTray", m_settings.tray.enableSystemTray);
+    s.setValue("tray/hideToTrayOnGameLaunch", m_settings.tray.hideToTrayOnGameLaunch);
+    s.setValue("tray/restoreOnGameExit", m_settings.tray.restoreOnGameExit);
+    s.setValue("tray/minimizeToTray", m_settings.tray.minimizeToTray);
+    s.setValue("tray/closeToTray", m_settings.tray.closeToTray);
 
     s.setValue("appearance/themeMode", static_cast<int>(m_settings.themeMode));
     s.setValue("appearance/accentPreset", static_cast<int>(m_settings.accentPreset));
@@ -619,6 +632,31 @@ void AppState::setOfflineMode(bool offline) {
 void AppState::notifySettingsChanged() {
     saveSettings();
     emit settingsChanged();
+}
+
+void AppState::setUiSuspendedForTray(bool suspended) {
+    if (m_uiSuspendedForTray == suspended) return;
+    m_uiSuspendedForTray = suspended;
+    // Pause purely visual background animations/metrics polling when hidden in tray (§8).
+    // Minecraft QProcess supervision, server QProcess supervision, downloads, transactions,
+    // QFileSystemWatcher, and logging remain 100% active.
+    if (suspended) {
+        m_serverMetricsTimer.stop();
+    } else if (!m_serverMetricsTimer.isActive()) {
+        m_serverMetricsTimer.start();
+    }
+}
+
+int AppState::activeTransactionCount() const {
+    int count = 0;
+    if (m_browserManager) {
+        if (m_browserManager->transactionService().isBusy()) ++count;
+        if (m_browserManager->installService().isInstalling()) ++count;
+    }
+    if (m_modpackService && m_modpackService->isBusy()) ++count;
+    if (m_javaInstaller.isBusy()) ++count;
+    if (m_launcherService.isBusy() && !m_launcherService.isRunningGame()) ++count;
+    return count;
 }
 
 // ================= Real Persistent Account Management =================

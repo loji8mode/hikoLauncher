@@ -1,5 +1,7 @@
 #pragma once
 
+#include "TrayVisibilityPolicy.h"
+
 #include <QDateTime>
 #include <QString>
 #include <QStringList>
@@ -802,6 +804,7 @@ struct GlobalSettings {
     QString defaultLaunchBehavior = "Remember last selected";
     CloseBehavior closeBehavior = CloseBehavior::AskEveryTime;
     bool backgroundModeEnabled = true;
+    TrayPreferences tray;
 
     // Appearance
     ThemeMode themeMode = ThemeMode::Dark;

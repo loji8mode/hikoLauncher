@@ -25,6 +25,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSpinBox>
+#include <QSystemTrayIcon>
 #include <QVBoxLayout>
 
 namespace hiko {
@@ -136,21 +137,83 @@ QWidget* SettingsPage::buildGeneralPage() {
     sec1->addRow("Remember Selected Version / Instance", "Persists the last selected launch target locally.", remTgt);
     lay->addWidget(sec1);
 
-    auto* sec2 = new SettingsSection("Window Close & Background Mode (§34)", "Control what happens when closing the main window.", w);
-    auto* closeBeh = new QComboBox(sec2);
-    closeBeh->addItems({"Ask every time", "Keep running in background (Tray)", "Close launcher completely"});
-    closeBeh->setCurrentIndex(static_cast<int>(m_state->settings().closeBehavior));
-    connect(closeBeh, &QComboBox::currentIndexChanged, this, [this](int i) {
-        m_state->settings().closeBehavior = static_cast<CloseBehavior>(i); m_state->notifySettingsChanged();
-    });
-    sec2->addRow("Close-Window Behavior", "If local servers are running, hikoLauncher warns you before stopping them.", closeBeh);
+    auto* sec2 = new SettingsSection(
+        "System Tray & Gameplay Visibility",
+        "Control native Linux desktop system tray integration and automatic hiding while Minecraft is running.", w);
 
-    auto* bgChk = new QCheckBox("Enable system tray & background mode", sec2);
-    bgChk->setChecked(m_state->settings().backgroundModeEnabled);
-    connect(bgChk, &QCheckBox::toggled, this, [this](bool v) {
-        m_state->settings().backgroundModeEnabled = v; m_state->notifySettingsChanged();
+    auto* trayStatusLbl = new QLabel(sec2);
+    trayStatusLbl->setWordWrap(true);
+    trayStatusLbl->setObjectName("SecondaryText");
+    auto refreshTrayStatus = [this, trayStatusLbl]() {
+        const bool avail = QSystemTrayIcon::isSystemTrayAvailable();
+        const bool en = m_state->settings().tray.enableSystemTray;
+        if (!en) {
+            trayStatusLbl->setText(avail
+                ? "System tray detected, but tray integration is currently disabled."
+                : "System tray integration is disabled (no desktop system tray detected).");
+        } else if (avail) {
+            trayStatusLbl->setText("Native desktop system tray detected and active.");
+        } else {
+            trayStatusLbl->setText("No usable desktop system tray detected — hikoLauncher will minimize or remain visible so it never becomes inaccessible.");
+        }
+    };
+
+    auto* enTrayChk = new QCheckBox("Enabled", sec2);
+    enTrayChk->setChecked(m_state->settings().tray.enableSystemTray);
+    auto* hideOnGameChk = new QCheckBox("Enabled", sec2);
+    hideOnGameChk->setChecked(m_state->settings().tray.hideToTrayOnGameLaunch);
+    auto* restoreOnExitChk = new QCheckBox("Enabled", sec2);
+    restoreOnExitChk->setChecked(m_state->settings().tray.restoreOnGameExit);
+    auto* minToTrayChk = new QCheckBox("Enabled", sec2);
+    minToTrayChk->setChecked(m_state->settings().tray.minimizeToTray);
+    auto* closeToTrayChk = new QCheckBox("Enabled", sec2);
+    closeToTrayChk->setChecked(m_state->settings().tray.closeToTray);
+
+    auto syncSubChecks = [enTrayChk, hideOnGameChk, restoreOnExitChk, minToTrayChk, closeToTrayChk, refreshTrayStatus]() {
+        const bool on = enTrayChk->isChecked();
+        hideOnGameChk->setEnabled(on);
+        restoreOnExitChk->setEnabled(on);
+        minToTrayChk->setEnabled(on);
+        closeToTrayChk->setEnabled(on);
+        refreshTrayStatus();
+    };
+    syncSubChecks();
+
+    connect(enTrayChk, &QCheckBox::toggled, this, [this, syncSubChecks](bool v) {
+        m_state->settings().tray.enableSystemTray = v;
+        m_state->settings().backgroundModeEnabled = v;
+        m_state->notifySettingsChanged();
+        syncSubChecks();
     });
-    sec2->addRow("Background Mode", "Allows hikoLauncher to remain accessible from the desktop tray.", bgChk);
+    connect(hideOnGameChk, &QCheckBox::toggled, this, [this](bool v) {
+        m_state->settings().tray.hideToTrayOnGameLaunch = v;
+        m_state->notifySettingsChanged();
+    });
+    connect(restoreOnExitChk, &QCheckBox::toggled, this, [this](bool v) {
+        m_state->settings().tray.restoreOnGameExit = v;
+        m_state->notifySettingsChanged();
+    });
+    connect(minToTrayChk, &QCheckBox::toggled, this, [this](bool v) {
+        m_state->settings().tray.minimizeToTray = v;
+        m_state->notifySettingsChanged();
+    });
+    connect(closeToTrayChk, &QCheckBox::toggled, this, [this](bool v) {
+        m_state->settings().tray.closeToTray = v;
+        m_state->settings().closeBehavior = v ? CloseBehavior::KeepInBackground : CloseBehavior::CloseCompletely;
+        m_state->notifySettingsChanged();
+    });
+
+    sec2->addRow("Enable System Tray Integration",
+                 "Shows the hikoLauncher icon in your desktop system tray (default enabled).", enTrayChk);
+    sec2->addRow("Hide Launcher When Minecraft Starts",
+                 "Automatically hides hikoLauncher to the system tray once Minecraft successfully starts (never during downloads or dialogs).", hideOnGameChk);
+    sec2->addRow("Restore Launcher When Minecraft Exits",
+                 "Automatically brings hikoLauncher back after the last running Minecraft game exits (always restores on launch failure or crash).", restoreOnExitChk);
+    sec2->addRow("Minimize to Tray",
+                 "Optional: hides the window into the system tray instead of the taskbar when minimized (default disabled).", minToTrayChk);
+    sec2->addRow("Close Window to Tray",
+                 "Optional: keeps hikoLauncher in the system tray when clicking the window close button (default disabled; always confirms before stopping active servers or games).", closeToTrayChk);
+    sec2->addRow("Tray Status", "Current desktop environment tray availability.", trayStatusLbl);
     lay->addWidget(sec2);
     lay->addStretch();
     return w;

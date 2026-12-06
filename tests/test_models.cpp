@@ -5976,6 +5976,196 @@ versionRange="*"
         st.installedContentService().setTestLockedProfileId(QString());
     }
 
-    std::cout << "hiko_models_test PASSED (all 107 Milestone 2.0–3.4B suites verified)\n";
+    // ================= MILESTONE 4.0A: NATIVE SYSTEM TRAY INTEGRATION =================
+
+    // 108. Tray Preferences Defaults & Persistence Across Restart
+    {
+        QTemporaryDir trayDir;
+        {
+            hiko::AppState st(trayDir.path(), false);
+            const auto& tp = st.settings().tray;
+            CHECK(tp.enableSystemTray && tp.hideToTrayOnGameLaunch && tp.restoreOnGameExit,
+                  "Default tray preferences enable tray, auto-hide on launch, and auto-restore on exit");
+            CHECK(!tp.minimizeToTray && !tp.closeToTray,
+                  "Optional minimize-to-tray and close-to-tray default to disabled");
+
+            st.settings().tray.enableSystemTray = true;
+            st.settings().tray.hideToTrayOnGameLaunch = false;
+            st.settings().tray.restoreOnGameExit = false;
+            st.settings().tray.minimizeToTray = true;
+            st.settings().tray.closeToTray = true;
+            st.saveSettings();
+        }
+        {
+            hiko::AppState st2(trayDir.path(), false);
+            const auto& tp = st2.settings().tray;
+            CHECK(tp.enableSystemTray && !tp.hideToTrayOnGameLaunch && !tp.restoreOnGameExit
+                      && tp.minimizeToTray && tp.closeToTray,
+                  "All 5 tray preferences persist cleanly across restart in isolated settings.ini");
+        }
+    }
+
+    // 109. TrayVisibilityPolicy: Successful Launch Auto-Hide, Failed Launch Recovery, Normal & Crash Exit Restoration
+    {
+        hiko::TrayVisibilityPolicy pol;
+        hiko::TrayPreferences prefs; // default enabled
+
+        // Successful game process start -> hides to tray
+        CHECK(pol.onGameProcessStarted("prof-1", prefs, true) == hiko::TrayVisibilityAction::HideToTray
+                  && pol.hideOrigin() == hiko::WindowHideOrigin::HiddenAutoOnGameLaunch
+                  && pol.activeGameCount() == 1,
+              "Auto-hides launcher to tray when Minecraft process starts");
+
+        // Normal game exit -> restores launcher cleanly
+        CHECK(pol.onGameExited("prof-1", false, prefs) == hiko::TrayVisibilityAction::RestoreWindow
+                  && pol.hideOrigin() == hiko::WindowHideOrigin::Visible
+                  && pol.activeGameCount() == 0,
+              "Auto-restores launcher when Minecraft exits normally");
+
+        // Launch failure while auto-hidden -> restores and shows error
+        CHECK(pol.onGameProcessStarted("prof-2", prefs, true) == hiko::TrayVisibilityAction::HideToTray,
+              "Auto-hides on second launch");
+        CHECK(pol.onGameLaunchFailed("prof-2") == hiko::TrayVisibilityAction::RestoreWindowAndShowError
+                  && pol.hideOrigin() == hiko::WindowHideOrigin::Visible,
+              "Restores launcher and shows error when Minecraft launch fails");
+
+        // Crash exit even when restoreOnGameExit=false -> MUST restore to expose crash diagnostics
+        hiko::TrayPreferences noAutoRestore = prefs;
+        noAutoRestore.restoreOnGameExit = false;
+        CHECK(pol.onGameProcessStarted("prof-3", noAutoRestore, true) == hiko::TrayVisibilityAction::HideToTray,
+              "Auto-hides with restoreOnGameExit=false");
+        CHECK(pol.onGameExited("prof-3", true, noAutoRestore) == hiko::TrayVisibilityAction::RestoreWindowAndShowError
+                  && pol.hideOrigin() == hiko::WindowHideOrigin::Visible,
+              "Restores launcher on crash even when normal exit auto-restore is disabled");
+
+        // Normal exit with restoreOnGameExit=false -> remains hidden
+        CHECK(pol.onGameProcessStarted("prof-4", noAutoRestore, true) == hiko::TrayVisibilityAction::HideToTray,
+              "Auto-hides for normal exit test");
+        CHECK(pol.onGameExited("prof-4", false, noAutoRestore) == hiko::TrayVisibilityAction::NoAction
+                  && pol.isWindowHidden(),
+              "Respects restoreOnGameExit=false on clean exit");
+    }
+
+    // 110. Multiple Running Games & Manual User Restore / Manual Hide Respect
+    {
+        hiko::TrayVisibilityPolicy pol;
+        hiko::TrayPreferences prefs;
+
+        // Start two concurrent Minecraft instances
+        CHECK(pol.onGameProcessStarted("game-A", prefs, true) == hiko::TrayVisibilityAction::HideToTray,
+              "First running game auto-hides launcher");
+        CHECK(pol.onGameProcessStarted("game-B", prefs, true) == hiko::TrayVisibilityAction::NoAction
+                  && pol.activeGameCount() == 2,
+              "Second running game tracked without redundant hide");
+
+        // First game exits while second is still running -> MUST NOT restore yet
+        CHECK(pol.onGameExited("game-A", false, prefs) == hiko::TrayVisibilityAction::NoAction
+                  && pol.isWindowHidden() && pol.activeGameCount() == 1,
+              "Does not auto-restore while another Minecraft process is still running");
+
+        // Last game exits -> now restores!
+        CHECK(pol.onGameExited("game-B", false, prefs) == hiko::TrayVisibilityAction::RestoreWindow
+                  && !pol.isWindowHidden() && pol.activeGameCount() == 0,
+              "Restores launcher once the last running Minecraft game exits");
+
+        // User deliberately reopens launcher from tray while Minecraft is running -> do NOT repeatedly re-hide!
+        CHECK(pol.onGameProcessStarted("game-C", prefs, true) == hiko::TrayVisibilityAction::HideToTray,
+              "Auto-hides on game-C start");
+        pol.onUserRestoredWindow();
+        CHECK(!pol.isWindowHidden() && pol.userRestoredDuringGameSession(),
+              "Manual user restore recorded during active game session");
+        CHECK(pol.onGameProcessStarted("game-D", prefs, true) == hiko::TrayVisibilityAction::NoAction
+                  && !pol.isWindowHidden(),
+              "Does not repeatedly hide launcher after user deliberately opened it during gameplay");
+        pol.onGameExited("game-C", false, prefs);
+        pol.onGameExited("game-D", false, prefs);
+        CHECK(!pol.userRestoredDuringGameSession(),
+              "Session override clears after all games exit so next fresh session auto-hides again");
+
+        // Manual hide by user is NOT undone by unrelated game exit
+        CHECK(pol.onUserRequestedHideToTray(prefs, true) && pol.hideOrigin() == hiko::WindowHideOrigin::HiddenManuallyByUser,
+              "Manual user hide tracked distinctly");
+        CHECK(pol.onGameProcessStarted("game-E", prefs, true) == hiko::TrayVisibilityAction::NoAction,
+              "Already manually hidden window stays HiddenManuallyByUser");
+        CHECK(pol.onGameExited("game-E", false, prefs) == hiko::TrayVisibilityAction::NoAction
+                  && pol.hideOrigin() == hiko::WindowHideOrigin::HiddenManuallyByUser,
+              "Normal game exit respects user's explicit manual hide");
+    }
+
+    // 111. Missing Tray Fallback, Disabled Tray Settings, Mid-Session Tray Loss & Minimize/Close-to-Tray
+    {
+        hiko::TrayVisibilityPolicy pol;
+        hiko::TrayPreferences prefs;
+
+        // Missing desktop tray -> falls back to MinimizeFallback, never hides into limbo!
+        CHECK(pol.onGameProcessStarted("g1", prefs, false) == hiko::TrayVisibilityAction::MinimizeFallback
+                  && !pol.isWindowHidden() && !pol.lastDiagnostic().isEmpty(),
+              "Falls back safely to minimize when no usable system tray is available");
+        pol.onGameExited("g1", false, prefs);
+
+        // Disabled tray settings -> stays visible (NoAction)
+        hiko::TrayPreferences disabledPrefs = prefs;
+        disabledPrefs.enableSystemTray = false;
+        CHECK(pol.onGameProcessStarted("g2", disabledPrefs, true) == hiko::TrayVisibilityAction::NoAction
+                  && !pol.isWindowHidden(),
+              "Keeps launcher visible when tray integration is disabled");
+        CHECK(!pol.onUserRequestedHideToTray(disabledPrefs, true),
+              "Refuses manual hide-to-tray when tray integration is disabled");
+        pol.onGameExited("g2", false, disabledPrefs);
+
+        // Mid-session tray disappearance while hidden -> immediately restores window!
+        CHECK(pol.onGameProcessStarted("g3", prefs, true) == hiko::TrayVisibilityAction::HideToTray,
+              "Auto-hides while tray is available");
+        CHECK(pol.onTrayStateChanged(true, false) == hiko::TrayVisibilityAction::RestoreWindow
+                  && !pol.isWindowHidden(),
+              "Immediately restores hidden window if desktop tray becomes unavailable");
+        pol.onGameExited("g3", false, prefs);
+
+        // Optional minimize-to-tray
+        CHECK(pol.onWindowMinimized(prefs, true) == hiko::TrayVisibilityAction::NoAction,
+              "Minimize-to-tray does nothing when disabled (default)");
+        prefs.minimizeToTray = true;
+        CHECK(pol.onWindowMinimized(prefs, true) == hiko::TrayVisibilityAction::HideToTray
+                  && pol.hideOrigin() == hiko::WindowHideOrigin::HiddenManuallyByUser,
+              "Minimize-to-tray hides cleanly when explicitly enabled");
+    }
+
+    // 112. Shutdown Protection & Tray UI Suspension Safety
+    {
+        hiko::TrayPreferences prefs;
+        CHECK(hiko::TrayVisibilityPolicy::evaluateCloseRequest(prefs, true, 0, 0, 0)
+                  == hiko::CloseWindowDecision::CloseImmediately,
+              "Normal idle close exits immediately when closeToTray is disabled");
+        CHECK(hiko::TrayVisibilityPolicy::evaluateCloseRequest(prefs, true, 1, 0, 0)
+                  == hiko::CloseWindowDecision::PromptUserConfirmation,
+              "Close prompts confirmation when Minecraft game is running");
+        CHECK(hiko::TrayVisibilityPolicy::evaluateCloseRequest(prefs, true, 0, 1, 0)
+                  == hiko::CloseWindowDecision::PromptUserConfirmation,
+              "Close prompts confirmation when dedicated server is running");
+        CHECK(hiko::TrayVisibilityPolicy::evaluateCloseRequest(prefs, true, 0, 0, 1)
+                  == hiko::CloseWindowDecision::PromptUserConfirmation,
+              "Close prompts confirmation when download/install transaction is active");
+
+        prefs.closeToTray = true;
+        CHECK(hiko::TrayVisibilityPolicy::evaluateCloseRequest(prefs, true, 0, 1, 0)
+                  == hiko::CloseWindowDecision::HideToTray,
+              "Close hides to tray without terminating running server when closeToTray is enabled");
+        CHECK(hiko::TrayVisibilityPolicy::evaluateCloseRequest(prefs, false, 0, 1, 0)
+                  == hiko::CloseWindowDecision::PromptUserConfirmation,
+              "Close-to-tray falls back to safe confirmation when tray is unavailable");
+        CHECK(hiko::TrayVisibilityPolicy::requiresQuitConfirmation(0, 1, 0)
+                  && !hiko::TrayVisibilityPolicy::requiresQuitConfirmation(0, 0, 0),
+              "Explicit Quit requires confirmation whenever games, servers, or transactions are active");
+
+        QTemporaryDir uiDir;
+        hiko::AppState st(uiDir.path(), false);
+        CHECK(!st.isUiSuspendedForTray(), "UI not suspended initially");
+        st.setUiSuspendedForTray(true);
+        CHECK(st.isUiSuspendedForTray(), "UI visual timers suspended cleanly when hidden to tray");
+        st.setUiSuspendedForTray(false);
+        CHECK(!st.isUiSuspendedForTray(), "UI visual timers resumed cleanly on restore");
+    }
+
+    std::cout << "hiko_models_test PASSED (all 112 Milestone 2.0–4.0A suites verified)\n";
     return 0;
 }

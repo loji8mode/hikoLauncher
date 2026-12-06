@@ -929,6 +929,14 @@ void MinecraftLauncherService::launchGameProcess(const BuiltLaunchCommand& cmd) 
     // Preserve full KohikoDE X11 / graphics / audio environment
     m_gameProcess->setProcessEnvironment(QProcessEnvironment::systemEnvironment());
 
+    connect(m_gameProcess, &QProcess::started, this, [this]() {
+        const qint64 pid = m_gameProcess ? m_gameProcess->processId() : 0;
+        emit logMessage(LogSeverity::Info, "Minecraft",
+                        QString("Minecraft game process started (PID %1) for '%2'.")
+                            .arg(pid).arg(m_activeProfileCopy.name));
+        emit gameProcessStarted(m_activeProfileId, pid);
+    });
+
     connect(m_gameProcess, &QProcess::readyReadStandardOutput, this, [this]() {
         if (!m_gameProcess) return;
         const QString text = QString::fromUtf8(m_gameProcess->readAllStandardOutput());

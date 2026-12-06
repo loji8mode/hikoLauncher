@@ -113,6 +113,12 @@ public:
     const GlobalSettings& settings() const { return m_settings; }
     void notifySettingsChanged();
 
+    // Pause non-essential visual timers when launcher window is hidden to system tray (§8).
+    // Never suspends Minecraft/server process supervision, downloads, transactions, or logging.
+    void setUiSuspendedForTray(bool suspended);
+    bool isUiSuspendedForTray() const { return m_uiSuspendedForTray; }
+    int activeTransactionCount() const;
+
     // Real Persistent Local Accounts (Milestone 2.1 — backed by SQLite AccountRepository)
     QVector<Account>& accounts() { return m_accountRepo.accounts(); }
     const QVector<Account>& accounts() const { return m_accountRepo.accounts(); }
@@ -273,6 +279,7 @@ private:
     SystemProbeInfo m_systemInfo;
     GlobalSettings m_settings;
     bool m_offlineMode = false;
+    bool m_uiSuspendedForTray = false;
 
     QString m_selectedTargetId;
     QString m_browseTargetId;

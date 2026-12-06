@@ -13,10 +13,13 @@
 
 #include <QApplication>
 #include <QCloseEvent>
+#include <QEvent>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QMessageBox>
+#include <QShowEvent>
 #include <QStyle>
+#include <QTimer>
 #include <QVBoxLayout>
 
 namespace hiko {
@@ -28,34 +31,53 @@ MainWindow::MainWindow(AppState* state, ThemeManager* themeManager, QWidget* par
     setMinimumSize(1024, 640);
     resize(1320, 780);
 
-    // Desktop Tray Background Mode
+    // Native Desktop System Tray Integration (Milestone 4.0A, §§4-8, §25)
     m_tray = new TrayManager(m_state, this);
-    if (m_tray->isAvailable()) m_tray->show();
+    syncTraySettings();
     connect(m_tray, &TrayManager::openLauncherRequested, this, [this]() {
-        showNormal();
-        raise();
-        activateWindow();
+        m_trayPolicy.onUserRestoredWindow();
+        restoreFromTray(true);
+    });
+    connect(m_tray, &TrayManager::hideToTrayRequested, this, [this]() {
+        if (m_trayPolicy.onUserRequestedHideToTray(m_state->settings().tray, m_tray->isActive())) {
+            hideToTray(false);
+        } else if (!m_trayPolicy.lastDiagnostic().isEmpty()) {
+            m_state->addLog(LogSeverity::Warning, "Tray", m_trayPolicy.lastDiagnostic());
+        }
     });
     connect(m_tray, &TrayManager::openServersPageRequested, this, [this]() {
-        showNormal();
-        raise();
-        activateWindow();
+        m_trayPolicy.onUserRestoredWindow();
+        restoreFromTray(true);
         navigateTo(PageLocalServers);
     });
     connect(m_tray, &TrayManager::openServerManagerRequested, this, [this](const QString& sid) {
-        showNormal();
-        raise();
-        activateWindow();
+        m_trayPolicy.onUserRestoredWindow();
+        restoreFromTray(true);
         navigateTo(PageLocalServers);
         m_serversPage->openServerManager(sid, 0);
     });
-    connect(m_tray, &TrayManager::exitRequested, this, [this]() {
-        m_state->stopAllServersMock();
-        m_state->saveSettings();
-        m_forceExit = true;
-        close();
-        qApp->quit();
+    connect(m_tray, &TrayManager::openDownloadsRequested, this, [this]() {
+        m_trayPolicy.onUserRestoredWindow();
+        restoreFromTray(true);
+        openDownloadsManager();
     });
+    connect(m_tray, &TrayManager::openGameLogsRequested, this, [this](const QString& pid) {
+        m_trayPolicy.onUserRestoredWindow();
+        restoreFromTray(true);
+        navigateTo(PageHome);
+        if (!pid.isEmpty()) m_state->setSelectedTarget(pid);
+    });
+    connect(m_tray, &TrayManager::availabilityChanged, this, [this](bool avail) {
+        qApp->setQuitOnLastWindowClosed(!m_tray->isActive());
+        const auto act = m_trayPolicy.onTrayStateChanged(m_state->settings().tray.enableSystemTray, avail);
+        if (act == TrayVisibilityAction::RestoreWindow) {
+            if (!m_trayPolicy.lastDiagnostic().isEmpty()) {
+                m_state->addLog(LogSeverity::Warning, "Tray", m_trayPolicy.lastDiagnostic());
+            }
+            restoreFromTray(false);
+        }
+    });
+    connect(m_tray, &TrayManager::quitRequested, this, &MainWindow::requestQuitWithConfirmation);
 
     auto* central = new QWidget(this);
     auto* rootV = new QVBoxLayout(central);
@@ -286,8 +308,31 @@ MainWindow::MainWindow(AppState* state, ThemeManager* themeManager, QWidget* par
             }
         }
     });
+    connect(&m_state->launcherService(), &MinecraftLauncherService::gameProcessStarted,
+            this, [this](const QString& profileId, qint64) {
+        const auto act = m_trayPolicy.onGameProcessStarted(
+            profileId, m_state->settings().tray, m_tray && m_tray->isActive());
+        if (!m_trayPolicy.lastDiagnostic().isEmpty()) {
+            m_state->addLog(LogSeverity::Info, "Tray", m_trayPolicy.lastDiagnostic());
+        }
+        const auto* prof = m_state->findTarget(profileId);
+        const QString profName = prof ? prof->name : QStringLiteral("Minecraft");
+        if (act == TrayVisibilityAction::HideToTray) {
+            hideToTray(true, profName);
+        } else if (act == TrayVisibilityAction::MinimizeFallback) {
+            m_ignoreNextMinimizeEvent = true;
+            showMinimized();
+        }
+    });
     connect(&m_state->launcherService(), &MinecraftLauncherService::operationFailed,
-            this, [this](const QString&, const QString& title, const QString& msg) {
+            this, [this](const QString& profileId, const QString& title, const QString& msg) {
+        const auto act = m_trayPolicy.onGameLaunchFailed(profileId);
+        if (act == TrayVisibilityAction::RestoreWindowAndShowError) {
+            if (!m_trayPolicy.lastDiagnostic().isEmpty()) {
+                m_state->addLog(LogSeverity::Warning, "Tray", m_trayPolicy.lastDiagnostic());
+            }
+            restoreFromTray(true);
+        }
         if (!m_suppressModalPopups) QMessageBox::warning(this, title, msg);
     });
     connect(&m_state->launcherService(), &MinecraftLauncherService::repairFinished,
@@ -295,7 +340,14 @@ MainWindow::MainWindow(AppState* state, ThemeManager* themeManager, QWidget* par
         if (ok && !m_suppressModalPopups) QMessageBox::information(this, "Files Verified", summary);
     });
     connect(&m_state->launcherService(), &MinecraftLauncherService::gameExited,
-            this, [this](const QString&, const CrashDiagnosticReport& rep) {
+            this, [this](const QString& profileId, const CrashDiagnosticReport& rep) {
+        const auto act = m_trayPolicy.onGameExited(profileId, rep.crashed, m_state->settings().tray);
+        if (act == TrayVisibilityAction::RestoreWindow || act == TrayVisibilityAction::RestoreWindowAndShowError) {
+            if (!m_trayPolicy.lastDiagnostic().isEmpty()) {
+                m_state->addLog(LogSeverity::Info, "Tray", m_trayPolicy.lastDiagnostic());
+            }
+            restoreFromTray(true);
+        }
         if (!rep.crashed || m_suppressModalPopups) return;
         QString msg = QString("Category: %1\nExit Code: %2\n\n%3")
                           .arg(rep.category).arg(rep.exitCode).arg(rep.summary);
@@ -317,6 +369,7 @@ MainWindow::MainWindow(AppState* state, ThemeManager* themeManager, QWidget* par
     // Reactive state updates
     connect(m_state, &AppState::settingsChanged, this, [this]() {
         m_theme->applyTheme(qApp, m_state->settings());
+        syncTraySettings();
         refreshChrome();
         refreshNavIcons();
     });
@@ -371,7 +424,171 @@ void MainWindow::openUpdatePreview(bool startupMode) {
 
 void MainWindow::forceCloseWithoutPrompt() {
     m_forceExit = true;
+    qApp->setQuitOnLastWindowClosed(true);
     close();
+}
+
+void MainWindow::syncTraySettings() {
+    if (!m_tray || !m_state) return;
+    const auto& tp = m_state->settings().tray;
+    m_tray->applyPreferences(tp);
+    const bool trayActive = m_tray->isActive();
+    qApp->setQuitOnLastWindowClosed(!trayActive);
+
+    const auto act = m_trayPolicy.onTrayStateChanged(tp.enableSystemTray, m_tray->isSystemTrayAvailable());
+    if (act == TrayVisibilityAction::RestoreWindow) {
+        if (!m_trayPolicy.lastDiagnostic().isEmpty()) {
+            m_state->addLog(LogSeverity::Warning, "Tray", m_trayPolicy.lastDiagnostic());
+        }
+        restoreFromTray(false);
+    }
+}
+
+void MainWindow::hideToTray(bool autoHiddenByGame, const QString& profileName) {
+    if (!m_tray || !m_tray->isActive()) return;
+    if (isVisible()) {
+        m_wasMaximized = isMaximized();
+        if (!m_wasMaximized) {
+            m_savedGeometry = saveGeometry();
+        }
+    }
+    hide();
+    m_tray->setMainWindowVisible(false);
+    m_state->setUiSuspendedForTray(true);
+    if (autoHiddenByGame) {
+        m_state->addLog(LogSeverity::Info, "Tray",
+                        QString("Hid hikoLauncher to system tray after Minecraft (%1) started.")
+                            .arg(profileName.isEmpty() ? QStringLiteral("Game") : profileName));
+        if (!m_suppressModalPopups) {
+            m_tray->showAutoHideNotice(profileName);
+        }
+    } else if (!m_suppressModalPopups) {
+        m_tray->showBackgroundNotice();
+    }
+}
+
+void MainWindow::restoreFromTray(bool activate) {
+    m_state->setUiSuspendedForTray(false);
+    if (!m_savedGeometry.isEmpty() && !m_wasMaximized) {
+        restoreGeometry(m_savedGeometry);
+    }
+    if (m_wasMaximized) {
+        showMaximized();
+    } else {
+        showNormal();
+    }
+    if (activate) {
+        raise();
+        activateWindow();
+    }
+    if (m_tray) m_tray->setMainWindowVisible(true);
+    if (m_chromeDirtyWhileHidden) {
+        m_chromeDirtyWhileHidden = false;
+        refreshChrome();
+        refreshNavIcons();
+    }
+}
+
+bool MainWindow::confirmShutdownIfActive(const QString& actionTitle,
+                                         bool allowHideToTrayOption,
+                                         bool* choseHideToTray) {
+    if (choseHideToTray) *choseHideToTray = false;
+    const int games = m_state->launcherService().runningGameCount();
+    const int servers = m_state->runningServerCount();
+    const int txns = m_state->activeTransactionCount();
+    if (!TrayVisibilityPolicy::requiresQuitConfirmation(games, servers, txns)) {
+        return true;
+    }
+    if (m_suppressModalPopups) {
+        return true;
+    }
+
+    QStringList activeLines;
+    if (games > 0) {
+        activeLines << QString("• %1 running Minecraft game%2 (quitting stops launcher monitoring and log capture)")
+                           .arg(games).arg(games == 1 ? "" : "s");
+    }
+    if (servers > 0) {
+        activeLines << QString("• %1 running local dedicated server%2 (quitting will stop active dedicated servers)")
+                           .arg(servers).arg(servers == 1 ? "" : "s");
+    }
+    if (txns > 0) {
+        activeLines << QString("• %1 active download or installation transaction%2 (quitting will interrupt active operations)")
+                           .arg(txns).arg(txns == 1 ? "" : "s");
+    }
+
+    QMessageBox mb(this);
+    mb.setWindowTitle(actionTitle);
+    mb.setIcon(QMessageBox::Warning);
+    mb.setText("Active Minecraft processes or operations are currently running:");
+    mb.setInformativeText(activeLines.join("\n") + "\n\nWhat would you like to do?");
+
+    QPushButton* hideBtn = nullptr;
+    if (allowHideToTrayOption && m_tray && m_tray->isActive()) {
+        hideBtn = mb.addButton("Keep Running in Tray", QMessageBox::AcceptRole);
+    }
+    auto* quitBtn = mb.addButton(servers > 0 ? "Stop Servers && Quit" : "Quit Anyway", QMessageBox::DestructiveRole);
+    auto* cancelBtn = mb.addButton(QMessageBox::Cancel);
+    mb.setDefaultButton(hideBtn ? hideBtn : cancelBtn);
+    mb.exec();
+
+    if (hideBtn && mb.clickedButton() == hideBtn) {
+        if (choseHideToTray) *choseHideToTray = true;
+        return false;
+    }
+    return mb.clickedButton() == quitBtn;
+}
+
+void MainWindow::requestQuitWithConfirmation() {
+    if (!isVisible()) {
+        // Only show confirmation if active operations require user decision
+        const int games = m_state->launcherService().runningGameCount();
+        const int servers = m_state->runningServerCount();
+        const int txns = m_state->activeTransactionCount();
+        if (TrayVisibilityPolicy::requiresQuitConfirmation(games, servers, txns) && !m_suppressModalPopups) {
+            m_trayPolicy.onUserRestoredWindow();
+            restoreFromTray(true);
+        }
+    }
+    if (!confirmShutdownIfActive("Quit hikoLauncher?", false)) {
+        return;
+    }
+    m_state->stopAllServersMock();
+    m_state->saveSettings();
+    m_forceExit = true;
+    qApp->setQuitOnLastWindowClosed(true);
+    close();
+    qApp->quit();
+}
+
+void MainWindow::changeEvent(QEvent* event) {
+    QMainWindow::changeEvent(event);
+    if (event && event->type() == QEvent::WindowStateChange) {
+        if (isMinimized()) {
+            if (m_ignoreNextMinimizeEvent) {
+                m_ignoreNextMinimizeEvent = false;
+                return;
+            }
+            const auto act = m_trayPolicy.onWindowMinimized(
+                m_state->settings().tray, m_tray && m_tray->isActive());
+            if (act == TrayVisibilityAction::HideToTray) {
+                QTimer::singleShot(0, this, [this]() {
+                    if (isMinimized()) hideToTray(false);
+                });
+            }
+        }
+    }
+}
+
+void MainWindow::showEvent(QShowEvent* event) {
+    QMainWindow::showEvent(event);
+    if (m_tray) m_tray->setMainWindowVisible(true);
+    m_state->setUiSuspendedForTray(false);
+    if (m_chromeDirtyWhileHidden) {
+        m_chromeDirtyWhileHidden = false;
+        refreshChrome();
+        refreshNavIcons();
+    }
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
@@ -381,53 +598,46 @@ void MainWindow::closeEvent(QCloseEvent* event) {
         return;
     }
 
-    const int running = m_state->runningServerCount();
-    const auto beh = m_state->settings().closeBehavior;
+    const int games = m_state->launcherService().runningGameCount();
+    const int servers = m_state->runningServerCount();
+    const int txns = m_state->activeTransactionCount();
+    const bool trayActive = m_tray && m_tray->isActive();
 
-    if (beh == CloseBehavior::CloseCompletely && running == 0) {
-        m_state->saveSettings();
-        event->accept();
-        return;
-    }
-    if (beh == CloseBehavior::KeepInBackground && m_tray->isAvailable()) {
-        hide();
-        m_tray->showBackgroundNotice();
-        event->ignore();
-        return;
-    }
+    const auto decision = TrayVisibilityPolicy::evaluateCloseRequest(
+        m_state->settings().tray, trayActive, games, servers, txns);
 
-    CloseBehaviorDialog dlg(running, m_tray->isAvailable(), this);
-    if (dlg.exec() == QDialog::Accepted) {
-        if (dlg.choice() == CloseBehaviorDialog::KeepBackgroundChoice) {
-            if (dlg.rememberChoice()) {
-                m_state->settings().closeBehavior = CloseBehavior::KeepInBackground;
-                m_state->saveSettings();
-            }
-            if (m_tray->isAvailable()) {
-                hide();
-                m_tray->showBackgroundNotice();
-                event->ignore();
-            } else {
-                showMinimized();
-                event->ignore();
-            }
-            return;
-        }
-        if (dlg.choice() == CloseBehaviorDialog::CloseCompletelyChoice) {
-            if (dlg.rememberChoice()) {
-                m_state->settings().closeBehavior = CloseBehavior::CloseCompletely;
-            }
-            m_state->stopAllServersMock();
-            m_state->saveSettings();
-            event->accept();
-            qApp->quit();
+    if (decision == CloseWindowDecision::HideToTray) {
+        if (m_trayPolicy.onUserRequestedHideToTray(m_state->settings().tray, trayActive)) {
+            hideToTray(false);
+            event->ignore();
             return;
         }
     }
-    event->ignore();
+
+    if (decision == CloseWindowDecision::PromptUserConfirmation) {
+        bool choseHide = false;
+        if (!confirmShutdownIfActive("Close hikoLauncher?", true, &choseHide)) {
+            if (choseHide && m_trayPolicy.onUserRequestedHideToTray(m_state->settings().tray, trayActive)) {
+                hideToTray(false);
+            }
+            event->ignore();
+            return;
+        }
+    }
+
+    m_state->stopAllServersMock();
+    m_state->saveSettings();
+    m_forceExit = true;
+    qApp->setQuitOnLastWindowClosed(true);
+    event->accept();
+    qApp->quit();
 }
 
 void MainWindow::refreshChrome() {
+    if (!isVisible()) {
+        m_chromeDirtyWhileHidden = true;
+        return;
+    }
     // 1. Active Account in Bottom Launch Panel (real persistent account + authentic skin head avatar)
     if (const auto* a = m_state->activeAccount()) {
         const QString mcVerHint = m_state->selectedTarget() ? m_state->selectedTarget()->mcVersion : QString();

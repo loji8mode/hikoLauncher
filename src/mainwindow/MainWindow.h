@@ -40,6 +40,9 @@ public:
     SettingsPage* settingsPage() const { return m_settingsPage; }
     ContentBrowserPage* browsePage() const { return m_browsePage; }
     LocalServersPage* localServersPage() const { return m_serversPage; }
+    TrayManager* trayManager() const { return m_tray; }
+    TrayVisibilityPolicy& trayPolicy() { return m_trayPolicy; }
+    const TrayVisibilityPolicy& trayPolicy() const { return m_trayPolicy; }
 
     void openDownloadsManager();
     void openBackupManager();
@@ -47,19 +50,32 @@ public:
     void openUpdatePreview(bool startupMode = false);
     void setSuppressModalPopups(bool suppress) { m_suppressModalPopups = suppress; }
     void forceCloseWithoutPrompt();
+    void hideToTray(bool autoHiddenByGame, const QString& profileName = QString());
+    void restoreFromTray(bool activate = true);
+    void requestQuitWithConfirmation();
 
 protected:
     void closeEvent(QCloseEvent* event) override;
+    void changeEvent(QEvent* event) override;
+    void showEvent(QShowEvent* event) override;
 
 private slots:
     void refreshChrome();
     void refreshNavIcons();
+    void syncTraySettings();
 
 private:
+    bool confirmShutdownIfActive(const QString& actionTitle, bool allowHideToTrayOption, bool* choseHideToTray = nullptr);
+
     AppState* m_state = nullptr;
     ThemeManager* m_theme = nullptr;
     TrayManager* m_tray = nullptr;
+    TrayVisibilityPolicy m_trayPolicy;
     bool m_forceExit = false;
+    bool m_chromeDirtyWhileHidden = false;
+    bool m_ignoreNextMinimizeEvent = false;
+    QByteArray m_savedGeometry;
+    bool m_wasMaximized = false;
 
     // Left Sidebar (4 permanent items only)
     QVector<QPushButton*> m_navButtons;

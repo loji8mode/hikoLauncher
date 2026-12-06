@@ -20,6 +20,7 @@
 #include "VerifyM32.h"
 #include "VerifyM33.h"
 #include "VerifyM34.h"
+#include "VerifyM40A.h"
 #include "widgets/ProfileMediaManager.h"
 
 #include <QApplication>
@@ -101,6 +102,12 @@ int main(int argc, char* argv[]) {
     QCommandLineOption verifyM34Opt("verify-m34",
                                     "Run real v0.3.4 live verification (authentic 9-character default skins, pixel-perfect 3D preview vs in-game asymmetric skins, Browse missing-dependency install across Fabric 26.3, Fabric 1.21.1, Forge 1.20.1 & NeoForge 1.21.1).",
                                     "dir");
+    QCommandLineOption verifyTrayOpt("verify-tray",
+                                     "Run real Stage 4.0A native system tray & auto-hide verification in KohikoDE.",
+                                     "dir");
+    QCommandLineOption verifyTrayNoTrayOpt("verify-tray-notray",
+                                           "Run Stage 4.0A missing-system-tray fallback verification (for Xvfb / headless displays).",
+                                           "dir");
     QCommandLineOption verifySigchldOpt("verify-sigchld",
                                         "Verify inherited SIGCHLD normalization, Java 21/25/27 detection, and optional isolated managed Java 25 installation.");
     QCommandLineOption testManagedJava25Opt("test-managed-java25",
@@ -108,6 +115,8 @@ int main(int argc, char* argv[]) {
     parser.addOption(verifyM32Opt);
     parser.addOption(verifyM33Opt);
     parser.addOption(verifyM34Opt);
+    parser.addOption(verifyTrayOpt);
+    parser.addOption(verifyTrayNoTrayOpt);
     parser.addOption(verifySigchldOpt);
     parser.addOption(testManagedJava25Opt);
     parser.addOption(dataDirOpt);
@@ -4080,6 +4089,18 @@ int main(int argc, char* argv[]) {
         const QString outDir34 = parser.value(verifyM34Opt);
         QDir().mkpath(outDir34);
         QTimer::singleShot(450, [&, outDir34]() { runVerifyM34(app, state, win, themeManager, outDir34); });
+    }
+
+    if (parser.isSet(verifyTrayOpt)) {
+        const QString outDirT = parser.value(verifyTrayOpt);
+        QDir().mkpath(outDirT);
+        QTimer::singleShot(450, [&, outDirT]() { runVerifyM40ATray(app, state, win, themeManager, outDirT, false); });
+    }
+
+    if (parser.isSet(verifyTrayNoTrayOpt)) {
+        const QString outDirNT = parser.value(verifyTrayNoTrayOpt);
+        QDir().mkpath(outDirNT);
+        QTimer::singleShot(450, [&, outDirNT]() { runVerifyM40ATray(app, state, win, themeManager, outDirNT, true); });
     }
 
     return app.exec();
