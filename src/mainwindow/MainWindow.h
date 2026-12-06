@@ -65,7 +65,10 @@ private slots:
     void syncTraySettings();
 
 private:
-    bool confirmShutdownIfActive(const QString& actionTitle, bool allowHideToTrayOption, bool* choseHideToTray = nullptr);
+    bool confirmShutdownIfActive(const QString& actionTitle,
+                                 bool allowHideToTrayOption,
+                                 bool* choseHideToTray = nullptr,
+                                 bool* keepBackgroundServersOut = nullptr);
 
     AppState* m_state = nullptr;
     ThemeManager* m_theme = nullptr;

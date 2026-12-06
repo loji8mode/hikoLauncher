@@ -40,10 +40,15 @@
 #include "core/ServerModClassifier.h"
 #include "core/ServerProcessManager.h"
 #include "core/ServerRepository.h"
+#include "core/ServerSupervisorClient.h"
+#include "core/ServerSupervisorProtocol.h"
 #include "widgets/ProfileMediaManager.h"
 #include "widgets/SkinPreviewWidget.h"
 
 #include <csignal>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <QBuffer>
 #include <QCryptographicHash>
@@ -6419,6 +6424,7 @@ versionRange="*"
         CHECK(!hiko::ServerConfigService::checkPortAvailable("127.0.0.1", busyPort, &portErr)
                   && portErr.contains("already in use", Qt::CaseInsensitive),
               "Detected occupied TCP port accurately");
+        st.settings().backgroundHosting.enabled = false; // Suite 121 tests direct in-process ServerProcessManager; Suite 142 tests supervisor!
         auto upd = *st.serverRepository().findById(sid);
         upd.port = busyPort;
         st.serverRepository().updateServer(upd);
@@ -6478,6 +6484,7 @@ versionRange="*"
         fakeRt.verified = true; fakeRt.validationStatus = hiko::JavaValidationStatus::Valid;
         st.javaRuntimes().push_back(fakeRt);
 
+        st.settings().backgroundHosting.enabled = false; // Suite 121 tests direct in-process ServerProcessManager; Suite 142 tests supervisor!
         auto upd = *st.serverRepository().findById(sid);
         upd.javaOverrideMode = hiko::JavaOverrideMode::ManualPath;
         upd.javaPath = fakeJava;
@@ -7473,6 +7480,315 @@ versionRange="*"
         CHECK(!sawTpsWarn, "Unavailable TPS/MSPT never trigger false low-TPS or high-MSPT warnings");
     }
 
-    std::cout << "hiko_models_test PASSED (all 138 Milestone 2.0–4.2A suites verified)\n";
+    // ================= MILESTONE 4.2B: PERSISTENT BACKGROUND HOSTING & SECURE SUPERVISOR =================
+
+    // 139. Secure Local IPC Framing, Oversized/Invalid Rejection, Allowlist & Linux SO_PEERCRED Auth (§14, §28)
+    {
+        const QJsonObject goodReq = hiko::ServerSupervisorProtocol::makeRequest("req-1", "ping");
+        QString vErr;
+        CHECK(hiko::ServerSupervisorProtocol::validateRequest(goodReq, &vErr),
+              "Valid allowlisted 'ping' IPC request passes validation");
+
+        // Round-trip chunked framing
+        QByteArray wire = hiko::ServerSupervisorProtocol::encodeFrame(goodReq);
+        QByteArray part1 = wire.left(5);
+        QVector<QJsonObject> frames;
+        CHECK(hiko::ServerSupervisorProtocol::extractFrames(part1, frames, &vErr) && frames.isEmpty(),
+              "Partial frame waits cleanly without error");
+        part1.append(wire.mid(5));
+        CHECK(hiko::ServerSupervisorProtocol::extractFrames(part1, frames, &vErr) && frames.size() == 1
+                  && frames[0].value("cmd").toString() == "ping",
+              "Complete length-prefixed JSON frame decodes accurately");
+
+        // Oversized frame (> 1 MiB) rejected immediately
+        QByteArray hugeHdr(4, '\0');
+        const quint32 badLen = hiko::ServerSupervisorProtocol::kMaxFrameBytes + 100u;
+        hugeHdr[0] = static_cast<char>((badLen >> 24) & 0xFF);
+        hugeHdr[1] = static_cast<char>((badLen >> 16) & 0xFF);
+        hugeHdr[2] = static_cast<char>((badLen >> 8) & 0xFF);
+        hugeHdr[3] = static_cast<char>(badLen & 0xFF);
+        QVector<QJsonObject> outBad;
+        CHECK(!hiko::ServerSupervisorProtocol::extractFrames(hugeHdr, outBad, &vErr) && vErr.contains("length"),
+              "Oversized IPC frame (>1 MiB) is rejected");
+
+        // Disallowed shell command & arbitrary path/pid injection rejected
+        CHECK(!hiko::ServerSupervisorProtocol::validateRequest(
+                  hiko::ServerSupervisorProtocol::makeRequest("r2", "exec_shell", {{"cmd", "rm -rf /"}}), &vErr),
+              "Disallowed command name rejected by strict allowlist");
+        CHECK(!hiko::ServerSupervisorProtocol::validateRequest(
+                  hiko::ServerSupervisorProtocol::makeRequest("r3", "start_server",
+                      {{"serverId", "srv-valid"}, {"path", "/etc/passwd"}}), &vErr),
+              "Arbitrary client-supplied filesystem path parameter rejected");
+        CHECK(!hiko::ServerSupervisorProtocol::validateRequest(
+                  hiko::ServerSupervisorProtocol::makeRequest("r4", "send_command",
+                      {{"serverId", "srv-valid"}, {"command", "say hi\nstop"}}), &vErr),
+              "Multiline command injection in send_command rejected");
+
+        // Linux SO_PEERCRED same-user verification on real AF_UNIX socketpair
+        int fds[2] = {-1, -1};
+        CHECK(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0, "Created AF_UNIX socketpair");
+        quint32 peerUid = 999999;
+        qint64 peerPid = 0;
+        CHECK(hiko::ServerSupervisorProtocol::verifyUnixPeerSameUser(fds[0], &peerUid, &peerPid, &vErr)
+                  && peerUid == static_cast<quint32>(::geteuid())
+                  && peerPid == QCoreApplication::applicationPid(),
+              "Linux SO_PEERCRED authenticates same-user peer UID & PID");
+        ::close(fds[0]);
+        ::close(fds[1]);
+    }
+
+    // 140. Runtime Directory 0700 Permissions & Safe Stale-Socket Cleanup (§14, §28)
+    {
+        QTemporaryDir d;
+        const QString rDir = hiko::ServerSupervisorProtocol::runtimeDirForDataRoot(d.path());
+        QString err;
+        CHECK(hiko::ServerSupervisorProtocol::ensureSecureRuntimeDir(rDir, &err),
+              "ensureSecureRuntimeDir creates owner-only 0700 directory");
+        struct stat st{};
+        CHECK(::stat(QFile::encodeName(rDir).constData(), &st) == 0 && (st.st_mode & 0777) == 0700,
+              "Runtime directory permissions strictly verified as 0700");
+
+        // Create fake stale socket + dead PID metadata -> must clean safely
+        const QString sockP = hiko::ServerSupervisorProtocol::socketPathForDataRoot(d.path());
+        const QString metaP = hiko::ServerSupervisorProtocol::metadataFilePathForDataRoot(d.path());
+        { QFile f(sockP); CHECK(f.open(QIODevice::WriteOnly), "Create fake stale socket file"); f.write("stale"); }
+        hiko::ServerSupervisorProtocol::SupervisorIdentity deadId;
+        deadId.valid = true; deadId.pid = 9999999; deadId.startTimeTicks = 12345; deadId.protocolVersion = 1;
+        CHECK(hiko::ServerSupervisorProtocol::writeSupervisorMetadata(metaP, deadId), "Write dead supervisor metadata");
+        QString note;
+        CHECK(hiko::ServerSupervisorProtocol::cleanupStaleSocketIfDead(d.path(), &note) && !QFileInfo::exists(sockP),
+              "Stale socket from dead supervisor PID cleaned safely");
+
+        // Create live metadata pointing to self -> cleanup MUST refuse to remove!
+        const auto selfRd = hiko::ServerMetricsService::readLinuxProcessMetrics(QCoreApplication::applicationPid(), false);
+        { QFile f(sockP); CHECK(f.open(QIODevice::WriteOnly), "Create active socket sentinel"); f.write("live"); }
+        hiko::ServerSupervisorProtocol::SupervisorIdentity liveId;
+        liveId.valid = true; liveId.pid = selfRd.pid; liveId.startTimeTicks = selfRd.startTimeTicks; liveId.protocolVersion = 1;
+        CHECK(hiko::ServerSupervisorProtocol::writeSupervisorMetadata(metaP, liveId), "Write live supervisor metadata");
+        CHECK(!hiko::ServerSupervisorProtocol::cleanupStaleSocketIfDead(d.path()) && QFileInfo::exists(sockP),
+              "Stale-socket cleanup refuses to disturb a live verified supervisor");
+        QFile::remove(sockP);
+        QFile::remove(metaP);
+    }
+
+    // 141. Real Headless hikoServerSupervisor Lifecycle, 0600 Socket & Single-Supervisor Lock (§10, §11, §14)
+    {
+        QTemporaryDir d;
+        hiko::DataPaths paths(d.path());
+        hiko::ServerSupervisorClient cli(&paths);
+        QString err;
+        CHECK(!hiko::ServerSupervisorClient::locateSupervisorExecutable().isEmpty(),
+              "hikoServerSupervisor binary located alongside test/launcher binary");
+        CHECK(cli.ensureConnected(true, true, 5000, &err) && cli.isConnected() && cli.supervisorPid() > 0,
+              "Spawned detached headless hikoServerSupervisor and authenticated over Unix socket");
+
+        // Verify socket file permissions are strictly 0600
+        struct stat sst{};
+        CHECK(::stat(QFile::encodeName(cli.socketPath()).constData(), &sst) == 0 && (sst.st_mode & 0777) == 0600,
+              "Supervisor Unix-domain socket permissions strictly verified as 0600");
+
+        // Attempt to start a SECOND duplicate supervisor against the exact same dataRoot -> MUST fail via QLockFile!
+        QProcess dupSup;
+        dupSup.start(hiko::ServerSupervisorClient::locateSupervisorExecutable(), {"--data-dir", d.path()});
+        CHECK(dupSup.waitForFinished(4000) && dupSup.exitCode() != 0,
+              "Second duplicate supervisor against same dataRoot refused cleanly by single-supervisor lock");
+
+        // Clean shutdown via IPC
+        CHECK(cli.shutdownSupervisor(false, &err) && !cli.isConnected(),
+              "Supervisor shut down cleanly via authenticated IPC");
+    }
+
+    // 142. Real Persistent Background Server Hosting + Complete Client Disconnect + Fresh AppState Reconnection (§12, §13, §28)
+    {
+        QTemporaryDir d;
+        QString serverId;
+        qint64 originalServerPid = 0;
+        quint64 originalStartTicks = 0;
+        qint64 originalSupPid = 0;
+
+        // Fake lightweight Java wrapper script simulating a real dedicated Minecraft server (ready line + stdin echo + graceful 'stop')
+        const QString fakeJava = d.path() + "/fake-mc-java.sh";
+        {
+            QFile f(fakeJava);
+            CHECK(f.open(QIODevice::WriteOnly), "Create fake server runner script");
+            f.write("#!/bin/sh\n"
+                    "echo '[12:00:00] [Server thread/INFO]: Starting test server'\n"
+                    "echo '[12:00:01] [Server thread/INFO]: Done (0.123s)! For help, type \"help\"'\n"
+                    "while IFS= read -r line; do\n"
+                    "  echo \"[12:00:02] [Server thread/INFO]: ECHO:$line\"\n"
+                    "  if [ \"$line\" = \"stop\" ]; then\n"
+                    "    echo '[12:00:03] [Server thread/INFO]: Stopping server'\n"
+                    "    exit 0\n"
+                    "  fi\n"
+                    "done\n");
+            f.close();
+            ::chmod(QFile::encodeName(fakeJava).constData(), 0755);
+        }
+
+        // Phase 1: First AppState creates server, starts it in background supervisor, verifies Running, then EXITS cleanly!
+        {
+            hiko::AppState app1(d.path(), false);
+            app1.settings().backgroundHosting.enabled = true;
+            app1.settings().backgroundHosting.stopUnusedSupervisorWhenIdle = true;
+            app1.saveSettings();
+
+            hiko::DedicatedServerRecord rec;
+            rec.name = "BgPersistTest";
+            rec.mcVersion = "1.21.4";
+            rec.loader = hiko::LoaderType::Vanilla;
+            rec.installState = hiko::ServerInstallState::Installed;
+            rec.eulaAccepted = true;
+            rec.javaOverrideMode = hiko::JavaOverrideMode::ManualPath;
+            rec.javaPath = fakeJava;
+            rec.port = 25688;
+            rec.bindAddress = "127.0.0.1";
+            serverId = app1.serverRepository().createServer(rec);
+            CHECK(!serverId.isEmpty(), "Created disposable server for background hosting test");
+            const auto* srv = app1.serverRepository().findById(serverId);
+            QDir().mkpath(srv->runtimeDir);
+            CHECK(makeZipArchive(srv->runtimeDir + "/server.jar", {{"META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n"}}),
+                  "Write valid dummy server.jar ZIP");
+            hiko::ServerConfigService::writeEulaFile(srv->runtimeDir, true);
+
+            // Seed manual Java runtime row so selectJavaForProfile validates our test script
+            hiko::JavaRuntime jrt;
+            jrt.id = "java-test-bg"; jrt.version = "21.0.1"; jrt.majorVersion = 21;
+            jrt.path = fakeJava; jrt.canonicalPath = fakeJava;
+            jrt.origin = hiko::JavaOrigin::Manual;
+            jrt.validationStatus = hiko::JavaValidationStatus::Valid;
+            jrt.verified = true;
+            app1.javaService().runtimes().push_back(jrt);
+            // Also persist into SQLite so supervisor's reloadPersistentState sees it!
+            QSqlQuery insJ(app1.database().connection());
+            insJ.prepare("INSERT INTO java_runtimes(id, executable_path, canonical_path, version_string, major_version, minor_version, patch_version, vendor, arch, origin, validation_status, status_message, last_checked_at) "
+                         "VALUES (?, ?, ?, '21.0.1', 21, 0, 1, 'Test', 'x64', 2, 0, 'Valid', '2026-12-06T00:00:00Z')");
+            insJ.addBindValue(jrt.id); insJ.addBindValue(fakeJava); insJ.addBindValue(fakeJava);
+            CHECK(insJ.exec(), "Persisted test Java runtime into isolated DB for supervisor");
+
+            QString err;
+            CHECK(app1.serverProcessManager().startServer(serverId, &err),
+                  "Started dedicated server inside background hikoServerSupervisor");
+            QElapsedTimer t; t.start();
+            while (t.elapsed() < 5000 && app1.serverProcessManager().serverState(serverId) != hiko::DedicatedServerState::Running) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                QThread::msleep(30);
+            }
+            CHECK(app1.serverProcessManager().serverState(serverId) == hiko::DedicatedServerState::Running
+                      && app1.serverProcessManager().isServerHostedInBackground(serverId),
+                  "Background-hosted server transitioned to Running");
+            originalServerPid = app1.serverProcessManager().serverPid(serverId);
+            originalStartTicks = app1.serverProcessManager().serverStartTimeTicks(serverId);
+            originalSupPid = app1.serverSupervisorClient().supervisorPid();
+            CHECK(originalServerPid > 0 && originalStartTicks > 0 && originalSupPid > 0,
+                  "Captured live server PID, startTimeTicks, and supervisor PID");
+
+            // Simulate 'Keep Servers Running & Exit': disconnect cleanly & destroy AppState #1!
+            app1.serverSupervisorClient().disconnectCleanly();
+        }
+
+        // Verify server process is STILL ALIVE after AppState #1 was completely destroyed!
+        QThread::msleep(200);
+        bool reusedAfterExit = false;
+        const auto aliveCheck = hiko::ServerMetricsService::readLinuxProcessMetrics(
+            originalServerPid, false, originalStartTicks, &reusedAfterExit);
+        CHECK(aliveCheck.valid && !reusedAfterExit,
+              "Dedicated server process remained genuinely alive after AppState/GUI exited completely");
+
+        // Phase 2: Brand-new AppState #2 starts up -> MUST auto-reconnect & restore exact PID, console & locks!
+        {
+            hiko::AppState app2(d.path(), false);
+            CHECK(app2.serverSupervisorClient().isConnected()
+                      && app2.serverSupervisorClient().supervisorPid() == originalSupPid,
+                  "Fresh AppState automatically discovered and reconnected to existing supervisor");
+            CHECK(app2.serverProcessManager().serverState(serverId) == hiko::DedicatedServerState::Running
+                      && app2.serverProcessManager().serverPid(serverId) == originalServerPid
+                      && app2.serverProcessManager().serverStartTimeTicks(serverId) == originalStartTicks,
+                  "Reconnected server preserved identical PID and startTimeTicks (no duplicate launched!)");
+            CHECK(app2.serverProcessManager().isServerLocked(serverId),
+                  "Running-server modification lock restored cleanly across GUI restart");
+            CHECK(!app2.serverProcessManager().consoleLines(serverId).isEmpty(),
+                  "Bounded recent console history restored on reconnection");
+
+            // Duplicate start MUST be refused!
+            QString dupErr;
+            CHECK(!app2.serverProcessManager().startServer(serverId, &dupErr),
+                  "Duplicate launch of already-running background server refused");
+
+            // Send live console command AFTER reconnection and verify real echo!
+            QString cmdErr;
+            CHECK(app2.serverProcessManager().sendCommand(serverId, "hello-after-reconnect", &cmdErr),
+                  "Live console command delivered after GUI reconnection");
+            QElapsedTimer tCmd; tCmd.start();
+            bool sawEcho = false;
+            while (tCmd.elapsed() < 3000 && !sawEcho) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                for (const auto& l : app2.serverProcessManager().consoleLines(serverId)) {
+                    if (l.text.contains("ECHO:hello-after-reconnect")) { sawEcho = true; break; }
+                }
+                if (!sawEcho) QThread::msleep(30);
+            }
+            CHECK(sawEcho, "Verified live console stdout echo after GUI reconnection");
+
+            // Graceful stop & supervisor shutdown
+            CHECK(app2.serverProcessManager().stopServer(serverId, &cmdErr), "Graceful stop command sent after reconnection");
+            QElapsedTimer tStop; tStop.start();
+            while (tStop.elapsed() < 4000 && app2.serverProcessManager().serverState(serverId) != hiko::DedicatedServerState::Stopped) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                QThread::msleep(30);
+            }
+            CHECK(app2.serverProcessManager().serverState(serverId) == hiko::DedicatedServerState::Stopped,
+                  "Background-hosted server stopped gracefully");
+            CHECK(app2.serverSupervisorClient().shutdownSupervisor(false),
+                  "Supervisor exited cleanly once 0 servers remained");
+        }
+    }
+
+    // 143. Background Hosting Preferences Persistence Round-Trip (§15, §28)
+    {
+        QTemporaryDir d;
+        {
+            hiko::AppState s1(d.path(), false);
+            s1.settings().backgroundHosting.enabled = true;
+            s1.settings().backgroundHosting.exitPolicy = hiko::BackgroundHostingExitPolicy::KeepServersRunning;
+            s1.settings().backgroundHosting.startSupervisorOnDemand = false;
+            s1.settings().backgroundHosting.stopUnusedSupervisorWhenIdle = false;
+            s1.saveSettings();
+        }
+        {
+            hiko::AppState s2(d.path(), false);
+            CHECK(s2.settings().backgroundHosting.enabled
+                      && s2.settings().backgroundHosting.exitPolicy == hiko::BackgroundHostingExitPolicy::KeepServersRunning
+                      && !s2.settings().backgroundHosting.startSupervisorOnDemand
+                      && !s2.settings().backgroundHosting.stopUnusedSupervisorWhenIdle,
+                  "Background hosting preferences persist cleanly across restarts");
+        }
+    }
+
+    // 144. Unexpected Supervisor Failure Recovery Clears Stale Remote States Honestly (§13, §28)
+    {
+        QTemporaryDir d;
+        hiko::DataPaths paths(d.path());
+        hiko::ServerSupervisorClient cli(&paths);
+        QString err;
+        CHECK(cli.ensureConnected(true, false, 4000, &err), "Started supervisor for crash-recovery test");
+        const qint64 supPid = cli.supervisorPid();
+        bool sawUnexpectedDisconnect = false;
+        QObject::connect(&cli, &hiko::ServerSupervisorClient::disconnectedFromSupervisor,
+                         [&](bool unexpected) { if (unexpected) sawUnexpectedDisconnect = true; });
+        ::kill(static_cast<pid_t>(supPid), SIGKILL);
+        QElapsedTimer t; t.start();
+        while (t.elapsed() < 3000 && !sawUnexpectedDisconnect) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+            QThread::msleep(30);
+        }
+        CHECK(sawUnexpectedDisconnect && !cli.isConnected() && cli.remoteRunningServerCount() == 0,
+              "Unexpected supervisor crash detected honestly; remote running states cleared");
+        // Verify stale socket left by SIGKILL is cleaned up cleanly on next probe!
+        QString note;
+        CHECK(hiko::ServerSupervisorProtocol::cleanupStaleSocketIfDead(d.path(), &note),
+              "Stale socket left after unexpected supervisor SIGKILL cleaned up cleanly");
+    }
+
+    std::cout << "hiko_models_test PASSED (all 144 Milestone 2.0–4.2B suites verified)\n";
     return 0;
 }

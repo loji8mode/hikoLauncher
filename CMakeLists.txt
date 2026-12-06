@@ -109,6 +109,10 @@ set(HIKO_CORE_SOURCES
     src/core/ServerInstallerService.cpp
     src/core/ServerMetricsService.h
     src/core/ServerMetricsService.cpp
+    src/core/ServerSupervisorProtocol.h
+    src/core/ServerSupervisorProtocol.cpp
+    src/core/ServerSupervisorClient.h
+    src/core/ServerSupervisorClient.cpp
     src/core/ServerProcessManager.h
     src/core/ServerProcessManager.cpp
     src/core/TrayVisibilityPolicy.h
@@ -205,6 +209,16 @@ add_executable(hikoLauncher
 target_link_libraries(hikoLauncher PRIVATE hiko_core Qt6::Widgets Qt6::Gui Qt6::Svg)
 target_compile_options(hikoLauncher PRIVATE -Wall -Wextra)
 
+# Headless persistent local dedicated server supervisor (ZERO Qt6::Widgets / Qt6::Gui / X11)
+add_executable(hikoServerSupervisor
+    src/supervisor/ServerSupervisorDaemon.h
+    src/supervisor/ServerSupervisorDaemon.cpp
+    src/supervisor/main_supervisor.cpp
+)
+target_link_libraries(hikoServerSupervisor PRIVATE hiko_core Qt6::Core Qt6::Sql Qt6::Network)
+target_compile_options(hikoServerSupervisor PRIVATE -Wall -Wextra)
+add_dependencies(hikoLauncher hikoServerSupervisor)
+
 # Portable Linux freedesktop desktop entry & icon installation (no hardcoded personal paths)
 set(HIKO_DESKTOP_EXEC "hikoLauncher")
 configure_file(
@@ -212,7 +226,7 @@ configure_file(
     ${CMAKE_CURRENT_BINARY_DIR}/org.hikolauncher.hikoLauncher.desktop
     @ONLY
 )
-install(TARGETS hikoLauncher RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS hikoLauncher hikoServerSupervisor RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/org.hikolauncher.hikoLauncher.desktop
         DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/assets/icons/hikolauncher-logo.svg
@@ -231,4 +245,5 @@ add_executable(hiko_models_test
 target_link_libraries(hiko_models_test PRIVATE hiko_core Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Sql Qt6::Network)
 target_compile_definitions(hiko_models_test PRIVATE HIKO_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_options(hiko_models_test PRIVATE -Wall -Wextra)
+add_dependencies(hiko_models_test hikoServerSupervisor)
 add_test(NAME hiko_models_test COMMAND hiko_models_test)

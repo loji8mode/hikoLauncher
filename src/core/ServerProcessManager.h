@@ -17,8 +17,10 @@
 
 namespace hiko {
 
+class ServerSupervisorClient;
+
 // Real multi-server QProcess lifecycle manager, interactive console, readiness detector,
-// and running-server lock coordinator (Milestone 4.0B, §§14-16, §§19-20, §§24-25).
+// background supervisor delegation bridge, and running-server lock coordinator.
 class ServerProcessManager : public QObject {
     Q_OBJECT
 public:
@@ -43,6 +45,12 @@ public:
                                                   int totalSystemRamMb = 16384);
     static bool isServerReadyLogLine(const QString& line);
     static bool sanitizeConsoleCommand(const QString& rawInput, QString* cleanedOut, QString* errorOut = nullptr);
+
+    void setSupervisorClient(ServerSupervisorClient* supervisor);
+    ServerSupervisorClient* supervisorClient() const { return m_supervisor; }
+    bool isServerHostedInBackground(const QString& serverId) const;
+    int backgroundHostedServerCount() const;
+    int localInProcessServerCount() const;
 
     DedicatedServerState serverState(const QString& serverId) const;
     bool isServerRunningOrBusy(const QString& serverId) const;
@@ -103,6 +111,7 @@ private:
     JavaRuntimeService* m_javaService = nullptr;
     const GlobalSettings* m_settings = nullptr;
     const SystemProbeInfo* m_sysInfo = nullptr;
+    ServerSupervisorClient* m_supervisor = nullptr;
 
     QHash<QString, std::shared_ptr<RunningHandle>> m_handles;
     QHash<QString, QVector<ServerConsoleLine>> m_consoleBuffers;

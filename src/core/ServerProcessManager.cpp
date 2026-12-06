@@ -4,6 +4,7 @@
 #include "ProcessSignalGuard.h"
 #include "ServerConfigService.h"
 #include "ServerMetricsService.h"
+#include "ServerSupervisorClient.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -75,7 +76,92 @@ ServerProcessManager::ServerProcessManager(const DataPaths* paths,
 }
 
 ServerProcessManager::~ServerProcessManager() {
-    stopAllServersGracefully(6000);
+    // Only stop locally-owned in-process servers on destruction.
+    // Supervisor-owned background servers intentionally outlive GUI exit (§10-§12)!
+    QStringList localIds;
+    for (auto it = m_handles.begin(); it != m_handles.end(); ++it) {
+        if (it.value() && it.value()->process && it.value()->process->state() != QProcess::NotRunning) {
+            it.value()->restartPending = false;
+            localIds << it.key();
+        }
+    }
+    for (const QString& sid : localIds) {
+        stopServer(sid);
+    }
+    for (const QString& sid : localIds) {
+        const auto it = m_handles.find(sid);
+        if (it == m_handles.end() || !it.value() || !it.value()->process) continue;
+        if (it.value()->process->state() != QProcess::NotRunning) {
+            if (!it.value()->process->waitForFinished(6000)) {
+                it.value()->process->terminate();
+                if (!it.value()->process->waitForFinished(2000)) {
+                    it.value()->process->kill();
+                    it.value()->process->waitForFinished(1000);
+                }
+            }
+        }
+    }
+}
+
+void ServerProcessManager::setSupervisorClient(ServerSupervisorClient* supervisor) {
+    if (m_supervisor == supervisor) return;
+    m_supervisor = supervisor;
+    if (!m_supervisor) return;
+
+    connect(m_supervisor, &ServerSupervisorClient::remoteServerStateChanged,
+            this, [this](const QString& sid, DedicatedServerState st, const QString& detail) {
+        if (st == DedicatedServerState::Running) {
+            m_lastErrors.remove(sid);
+            emit serverReady(sid);
+        }
+        emit serverStateChanged(sid, st, detail);
+    });
+    connect(m_supervisor, &ServerSupervisorClient::remoteConsoleLineReceived,
+            this, [this](const QString& sid, const ServerConsoleLine& line) {
+        auto& buf = m_consoleBuffers[sid];
+        if (buf.size() >= kMaxConsoleLines) buf.removeFirst();
+        buf.push_back(line);
+        emit consoleLineAdded(sid, line);
+    });
+    connect(m_supervisor, &ServerSupervisorClient::remoteServerStopped,
+            this, [this](const QString& sid, int exitCode, bool crashed) {
+        emit serverStopped(sid, exitCode, crashed);
+    });
+    connect(m_supervisor, &ServerSupervisorClient::remoteServerError,
+            this, [this](const QString& sid, const QString& title, const QString& msg) {
+        m_lastErrors[sid] = msg;
+        emit serverError(sid, title, msg);
+    });
+    connect(m_supervisor, &ServerSupervisorClient::connectedToSupervisor,
+            this, [this](qint64, int) {
+        // Restore bounded console history for all rediscovered active servers (§13)
+        for (const QString& sid : m_supervisor->remoteActiveServerIds()) {
+            QVector<ServerConsoleLine> lines;
+            if (m_supervisor->fetchConsoleHistory(sid, &lines, 500) && !lines.isEmpty()) {
+                m_consoleBuffers[sid] = lines;
+            }
+        }
+    });
+}
+
+bool ServerProcessManager::isServerHostedInBackground(const QString& serverId) const {
+    return m_supervisor && m_supervisor->isConnected() && m_supervisor->hasRemoteServer(serverId);
+}
+
+int ServerProcessManager::backgroundHostedServerCount() const {
+    return (m_supervisor && m_supervisor->isConnected()) ? m_supervisor->remoteRunningServerCount() : 0;
+}
+
+int ServerProcessManager::localInProcessServerCount() const {
+    int cnt = 0;
+    for (auto it = m_handles.constBegin(); it != m_handles.constEnd(); ++it) {
+        if (!it.value()) continue;
+        const auto s = it.value()->state;
+        if (s == DedicatedServerState::Starting || s == DedicatedServerState::Running || s == DedicatedServerState::Stopping) {
+            ++cnt;
+        }
+    }
+    return cnt;
 }
 
 bool ServerProcessManager::isServerReadyLogLine(const QString& line) {
@@ -187,6 +273,9 @@ DedicatedServerState ServerProcessManager::serverState(const QString& serverId) 
     if (m_installer && m_installer->isInstalling() && m_installer->installingServerId() == serverId) {
         return DedicatedServerState::Installing;
     }
+    if (isServerHostedInBackground(serverId)) {
+        return m_supervisor->remoteServerInfo(serverId).state;
+    }
     const auto it = m_handles.constFind(serverId);
     if (it != m_handles.constEnd() && it.value()) {
         return it.value()->state;
@@ -215,31 +304,32 @@ bool ServerProcessManager::isServerLocked(const QString& serverId) const {
 }
 
 int ServerProcessManager::runningServerCount() const {
-    int cnt = 0;
-    for (auto it = m_handles.constBegin(); it != m_handles.constEnd(); ++it) {
-        if (!it.value()) continue;
-        const auto s = it.value()->state;
-        if (s == DedicatedServerState::Starting || s == DedicatedServerState::Running || s == DedicatedServerState::Stopping) {
-            ++cnt;
-        }
-    }
-    return cnt;
+    return activeServerIds().size();
 }
 
 int ServerProcessManager::readyServerCount() const {
     int cnt = 0;
-    for (auto it = m_handles.constBegin(); it != m_handles.constEnd(); ++it) {
-        if (it.value() && it.value()->state == DedicatedServerState::Running) ++cnt;
+    for (const QString& sid : activeServerIds()) {
+        if (serverState(sid) == DedicatedServerState::Running) ++cnt;
     }
     return cnt;
 }
 
 QStringList ServerProcessManager::activeServerIds() const {
     QStringList ids;
+    QSet<QString> seen;
+    if (m_supervisor && m_supervisor->isConnected()) {
+        for (const QString& sid : m_supervisor->remoteActiveServerIds()) {
+            seen.insert(sid);
+            ids << sid;
+        }
+    }
     for (auto it = m_handles.constBegin(); it != m_handles.constEnd(); ++it) {
         if (!it.value()) continue;
         const auto s = it.value()->state;
-        if (s == DedicatedServerState::Starting || s == DedicatedServerState::Running || s == DedicatedServerState::Stopping) {
+        if ((s == DedicatedServerState::Starting || s == DedicatedServerState::Running || s == DedicatedServerState::Stopping)
+            && !seen.contains(it.key())) {
+            seen.insert(it.key());
             ids << it.key();
         }
     }
@@ -247,10 +337,17 @@ QStringList ServerProcessManager::activeServerIds() const {
 }
 
 QString ServerProcessManager::lastErrorForServer(const QString& serverId) const {
+    if (isServerHostedInBackground(serverId)) {
+        const QString re = m_supervisor->remoteServerInfo(serverId).lastError;
+        if (!re.isEmpty()) return re;
+    }
     return m_lastErrors.value(serverId);
 }
 
 qint64 ServerProcessManager::serverPid(const QString& serverId) const {
+    if (isServerHostedInBackground(serverId)) {
+        return m_supervisor->remoteServerInfo(serverId).pid;
+    }
     const auto it = m_handles.constFind(serverId);
     if (it != m_handles.constEnd() && it.value()) {
         if (it.value()->process && it.value()->process->state() != QProcess::NotRunning) {
@@ -262,6 +359,9 @@ qint64 ServerProcessManager::serverPid(const QString& serverId) const {
 }
 
 quint64 ServerProcessManager::serverStartTimeTicks(const QString& serverId) const {
+    if (isServerHostedInBackground(serverId)) {
+        return m_supervisor->remoteServerInfo(serverId).startTimeTicks;
+    }
     const auto it = m_handles.constFind(serverId);
     return (it != m_handles.constEnd() && it.value()) ? it.value()->startTimeTicks : 0;
 }
@@ -295,10 +395,28 @@ bool ServerProcessManager::startServer(const QString& serverId, QString* errorOu
         return false;
     }
 
-    // 1. Prevent duplicate launches of the same server ID OR same runtime directory (§15)
+    // 1. Prevent duplicate launches of the same server ID OR same runtime directory (§15, §11)
     if (isServerRunningOrBusy(serverId)) {
         if (errorOut) *errorOut = QString("Server '%1' is already %2.").arg(rec->name, dedicatedServerStateName(serverState(serverId)));
         return false;
+    }
+
+    // Delegate to persistent background hikoServerSupervisor when enabled (§10-§11)
+    if (m_supervisor && m_settings && m_settings->backgroundHosting.enabled) {
+        QString supErr;
+        if (m_supervisor->ensureConnected(m_settings->backgroundHosting.startSupervisorOnDemand,
+                                          m_settings->backgroundHosting.stopUnusedSupervisorWhenIdle,
+                                          4000, &supErr)) {
+            if (m_supervisor->hasRemoteServer(serverId)) {
+                if (errorOut) *errorOut = QString("Server '%1' is already running in the background supervisor.").arg(rec->name);
+                return false;
+            }
+            m_consoleBuffers[serverId].clear();
+            return m_supervisor->startServer(serverId, errorOut);
+        }
+        // Only fall back to in-process if supervisor binary wasn't present (e.g. unit tests without supervisor)
+        emit logMessage(LogSeverity::Warning, "Supervisor",
+                        QString("Background supervisor unavailable (%1); falling back to in-process server execution.").arg(supErr));
     }
     const QString normDir = QDir::cleanPath(rec->runtimeDir);
     for (auto it = m_handles.constBegin(); it != m_handles.constEnd(); ++it) {
@@ -502,6 +620,9 @@ bool ServerProcessManager::startServer(const QString& serverId, QString* errorOu
 }
 
 bool ServerProcessManager::stopServer(const QString& serverId, QString* errorOut) {
+    if (isServerHostedInBackground(serverId)) {
+        return m_supervisor->stopServer(serverId, errorOut);
+    }
     const auto it = m_handles.find(serverId);
     if (it == m_handles.end() || !it.value() || !it.value()->process
         || it.value()->process->state() == QProcess::NotRunning) {
@@ -521,6 +642,9 @@ bool ServerProcessManager::stopServer(const QString& serverId, QString* errorOut
 }
 
 bool ServerProcessManager::forceKillServer(const QString& serverId, QString* errorOut) {
+    if (isServerHostedInBackground(serverId)) {
+        return m_supervisor->forceStopServer(serverId, errorOut);
+    }
     const auto it = m_handles.find(serverId);
     if (it == m_handles.end() || !it.value() || !it.value()->process
         || it.value()->process->state() == QProcess::NotRunning) {
@@ -541,6 +665,9 @@ bool ServerProcessManager::forceKillServer(const QString& serverId, QString* err
 }
 
 bool ServerProcessManager::restartServer(const QString& serverId, QString* errorOut) {
+    if (isServerHostedInBackground(serverId)) {
+        return m_supervisor->restartServer(serverId, errorOut);
+    }
     const auto st = serverState(serverId);
     if (st == DedicatedServerState::Stopped || st == DedicatedServerState::Failed) {
         return startServer(serverId, errorOut);
@@ -558,6 +685,10 @@ bool ServerProcessManager::sendCommand(const QString& serverId,
                                        QString* errorOut) {
     QString cleaned;
     if (!sanitizeConsoleCommand(rawCommand, &cleaned, errorOut)) return false;
+
+    if (isServerHostedInBackground(serverId)) {
+        return m_supervisor->sendCommand(serverId, cleaned, errorOut);
+    }
 
     const auto it = m_handles.find(serverId);
     if (it == m_handles.end() || !it.value() || !it.value()->process
@@ -583,10 +714,16 @@ bool ServerProcessManager::requestTpsSample(const QString& serverId, QString* er
         if (errorOut) *errorOut = "Server must be Running before sampling TPS/MSPT.";
         return false;
     }
+    if (isServerHostedInBackground(serverId)) {
+        return m_supervisor->sampleTps(serverId, errorOut);
+    }
     return sendCommand(serverId, QStringLiteral("tick query"), errorOut);
 }
 
 void ServerProcessManager::stopAllServersGracefully(int maxWaitMs) {
+    if (m_supervisor && m_supervisor->isConnected() && m_supervisor->remoteRunningServerCount() > 0) {
+        m_supervisor->stopAllServers(maxWaitMs);
+    }
     QStringList toStop;
     for (auto it = m_handles.begin(); it != m_handles.end(); ++it) {
         if (it.value() && it.value()->process && it.value()->process->state() != QProcess::NotRunning) {

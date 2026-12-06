@@ -1170,6 +1170,61 @@ QWidget* SettingsPage::buildLocalServersPage() {
     sec->addRow("Local Servers Directory", "Each local server receives its own isolated folder and mod set.", srvDirWrap);
 
     lay->addWidget(sec);
+
+    auto* bgSec = new SettingsSection(
+        "Persistent Background Hosting (Milestone 4.2)",
+        "Run dedicated servers inside the lightweight headless hikoServerSupervisor daemon so they stay online even after completely exiting hikoLauncher.",
+        w);
+
+    auto* bgEnChk = new QCheckBox("Enable persistent background hosting via hikoServerSupervisor", bgSec);
+    bgEnChk->setChecked(m_state->settings().backgroundHosting.enabled);
+    connect(bgEnChk, &QCheckBox::toggled, this, [this](bool v) {
+        m_state->settings().backgroundHosting.enabled = v;
+        m_state->notifySettingsChanged();
+    });
+    bgSec->addRow("Background Supervisor", "Runs servers in a same-user authenticated headless C++ supervisor process (no root required).", bgEnChk);
+
+    auto* exitPolCombo = new QComboBox(bgSec);
+    exitPolCombo->addItem("Ask every time (Recommended)", static_cast<int>(BackgroundHostingExitPolicy::AskEveryTime));
+    exitPolCombo->addItem("Keep servers running and exit launcher GUI", static_cast<int>(BackgroundHostingExitPolicy::KeepServersRunning));
+    exitPolCombo->addItem("Stop servers gracefully before exiting", static_cast<int>(BackgroundHostingExitPolicy::StopServersGracefully));
+    exitPolCombo->setCurrentIndex(static_cast<int>(m_state->settings().backgroundHosting.exitPolicy));
+    connect(exitPolCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        m_state->settings().backgroundHosting.exitPolicy = static_cast<BackgroundHostingExitPolicy>(idx);
+        m_state->notifySettingsChanged();
+    });
+    bgSec->addRow("When Exiting with Running Servers", "Choose default behavior when quitting the hikoLauncher GUI completely.", exitPolCombo);
+
+    auto* onDemandChk = new QCheckBox("Start supervisor automatically when starting a dedicated server", bgSec);
+    onDemandChk->setChecked(m_state->settings().backgroundHosting.startSupervisorOnDemand);
+    connect(onDemandChk, &QCheckBox::toggled, this, [this](bool v) {
+        m_state->settings().backgroundHosting.startSupervisorOnDemand = v;
+        m_state->notifySettingsChanged();
+    });
+    bgSec->addRow("On-Demand Startup", "Starts hikoServerSupervisor only when needed (never enables OS autostart or systemd lingering silently).", onDemandChk);
+
+    auto* idleStopChk = new QCheckBox("Stop unused supervisor automatically when no servers remain", bgSec);
+    idleStopChk->setChecked(m_state->settings().backgroundHosting.stopUnusedSupervisorWhenIdle);
+    connect(idleStopChk, &QCheckBox::toggled, this, [this](bool v) {
+        m_state->settings().backgroundHosting.stopUnusedSupervisorWhenIdle = v;
+        m_state->notifySettingsChanged();
+    });
+    bgSec->addRow("Idle Cleanup", "Exits the background supervisor cleanly once 0 servers and 0 launcher windows remain.", idleStopChk);
+
+    const bool supUp = m_state->serverSupervisorClient().isConnected();
+    auto* supStatusLbl = new QLabel(
+        supUp ? QString("Connected • PID %1 (%2 active server(s))")
+                    .arg(m_state->serverSupervisorClient().supervisorPid())
+                    .arg(m_state->serverProcessManager().backgroundHostedServerCount())
+              : QStringLiteral("Idle — Not currently running (starts on demand when launching a server)"),
+        bgSec);
+    supStatusLbl->setWordWrap(true);
+    supStatusLbl->setObjectName("SecondaryText");
+    bgSec->addRow("Supervisor Status",
+                  "Scope: closing the launcher window or exiting the GUI keeps servers alive; logging out of your Linux session or rebooting stops user-session processes.",
+                  supStatusLbl);
+
+    lay->addWidget(bgSec);
     lay->addStretch();
     return w;
 }

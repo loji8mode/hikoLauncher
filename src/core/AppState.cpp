@@ -262,6 +262,23 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
         &m_settings, &m_systemInfo, this);
     m_serverMetricsService = std::make_unique<ServerMetricsService>(
         m_serverRepo.get(), m_serverProcessManager.get(), this);
+    m_serverSupervisorClient = std::make_unique<ServerSupervisorClient>(&m_paths, this);
+    connect(m_serverSupervisorClient.get(), &ServerSupervisorClient::logMessage, this, &AppState::addLog);
+    connect(m_serverSupervisorClient.get(), &ServerSupervisorClient::remoteMetricsReceived,
+            this, [this](const QString&, const ServerMetricsSnapshot& snap,
+                         bool hasHistory, const QVector<ServerMetricPoint>& hist) {
+                if (m_serverMetricsService) {
+                    m_serverMetricsService->applyRemoteSnapshot(snap, hasHistory ? &hist : nullptr);
+                }
+            });
+    connect(m_serverSupervisorClient.get(), &ServerSupervisorClient::connectedToSupervisor,
+            this, [this](qint64, int) { emit serversChanged(); });
+    connect(m_serverSupervisorClient.get(), &ServerSupervisorClient::disconnectedFromSupervisor,
+            this, [this](bool) { emit serversChanged(); });
+    m_serverProcessManager->setSupervisorClient(m_serverSupervisorClient.get());
+
+    // Discover & reconnect seamlessly to any already-running hikoServerSupervisor for this dataRoot (§13)
+    m_serverSupervisorClient->connectToExisting(600);
 
     connect(m_serverProcessManager.get(), &ServerProcessManager::logMessage, this, &AppState::addLog);
     connect(m_serverProcessManager.get(), &ServerProcessManager::serverProcessStarted,
@@ -571,6 +588,11 @@ void AppState::loadSettings() {
 
     m_settings.serverResourcePolicy = static_cast<ResourcePolicy>(
         s.value("servers/resourcePolicy", static_cast<int>(ResourcePolicy::Automatic)).toInt());
+    m_settings.backgroundHosting.enabled = s.value("servers/backgroundHostingEnabled", true).toBool();
+    m_settings.backgroundHosting.exitPolicy = static_cast<BackgroundHostingExitPolicy>(
+        s.value("servers/backgroundHostingExitPolicy", static_cast<int>(BackgroundHostingExitPolicy::AskEveryTime)).toInt());
+    m_settings.backgroundHosting.startSupervisorOnDemand = s.value("servers/startSupervisorOnDemand", true).toBool();
+    m_settings.backgroundHosting.stopUnusedSupervisorWhenIdle = s.value("servers/stopUnusedSupervisorWhenIdle", true).toBool();
     m_settings.maxConcurrentDownloads = s.value("downloads/maxConcurrent", 4).toInt();
     m_settings.backupRetentionCount = s.value("backups/retention", 10).toInt();
     m_settings.showMockBadges = s.value("advanced/showMockBadges", true).toBool();
@@ -616,6 +638,10 @@ void AppState::saveSettings() {
     s.setValue("perf/useMangoHud", m_settings.useMangoHud);
 
     s.setValue("servers/resourcePolicy", static_cast<int>(m_settings.serverResourcePolicy));
+    s.setValue("servers/backgroundHostingEnabled", m_settings.backgroundHosting.enabled);
+    s.setValue("servers/backgroundHostingExitPolicy", static_cast<int>(m_settings.backgroundHosting.exitPolicy));
+    s.setValue("servers/startSupervisorOnDemand", m_settings.backgroundHosting.startSupervisorOnDemand);
+    s.setValue("servers/stopUnusedSupervisorWhenIdle", m_settings.backgroundHosting.stopUnusedSupervisorWhenIdle);
     s.setValue("downloads/maxConcurrent", m_settings.maxConcurrentDownloads);
     s.setValue("backups/retention", m_settings.backupRetentionCount);
     s.setValue("advanced/showMockBadges", m_settings.showMockBadges);

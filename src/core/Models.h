@@ -783,6 +783,20 @@ enum class CloseBehavior {
     CloseCompletely
 };
 
+enum class BackgroundHostingExitPolicy {
+    AskEveryTime = 0,
+    KeepServersRunning = 1,
+    StopServersGracefully = 2
+};
+
+// Persistent background dedicated server hosting preferences (Milestone 4.2B, §15).
+struct BackgroundHostingPreferences {
+    bool enabled = true;                         // Route dedicated servers through hikoServerSupervisor
+    BackgroundHostingExitPolicy exitPolicy = BackgroundHostingExitPolicy::AskEveryTime;
+    bool startSupervisorOnDemand = true;         // Spawn detached supervisor when starting a server
+    bool stopUnusedSupervisorWhenIdle = true;    // Exit supervisor cleanly when 0 servers & 0 GUI clients remain
+};
+
 struct SystemProbeInfo {
     int totalRamMb = 16384;
     int availableRamMb = 8192;
@@ -843,6 +857,7 @@ struct GlobalSettings {
     int defaultServerPort = 25565;
     int defaultServerRamMb = 4096;
     bool keepServersInTray = true;
+    BackgroundHostingPreferences backgroundHosting;
 
     // Network
     bool lanDiscoveryEnabled = true;

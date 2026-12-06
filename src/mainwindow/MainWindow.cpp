@@ -491,15 +491,38 @@ void MainWindow::restoreFromTray(bool activate) {
 
 bool MainWindow::confirmShutdownIfActive(const QString& actionTitle,
                                          bool allowHideToTrayOption,
-                                         bool* choseHideToTray) {
+                                         bool* choseHideToTray,
+                                         bool* keepBackgroundServersOut) {
     if (choseHideToTray) *choseHideToTray = false;
+    if (keepBackgroundServersOut) *keepBackgroundServersOut = false;
+
     const int games = m_state->launcherService().runningGameCount();
     const int servers = m_state->runningServerCount();
+    const int bgServers = m_state->serverProcessManager().backgroundHostedServerCount();
+    const int localServers = m_state->serverProcessManager().localInProcessServerCount();
     const int txns = m_state->activeTransactionCount();
+
     if (!TrayVisibilityPolicy::requiresQuitConfirmation(games, servers, txns)) {
         return true;
     }
+
+    // Honor explicit persistent exit policy when ONLY background-hosted servers are active (0 games, 0 txns)
+    const auto bgPolicy = m_state->settings().backgroundHosting.exitPolicy;
+    if (games == 0 && txns == 0 && localServers == 0 && bgServers > 0) {
+        if (bgPolicy == BackgroundHostingExitPolicy::KeepServersRunning) {
+            if (keepBackgroundServersOut) *keepBackgroundServersOut = true;
+            return true;
+        }
+        if (bgPolicy == BackgroundHostingExitPolicy::StopServersGracefully) {
+            if (keepBackgroundServersOut) *keepBackgroundServersOut = false;
+            return true;
+        }
+    }
+
     if (m_suppressModalPopups) {
+        if (bgServers > 0 && bgPolicy == BackgroundHostingExitPolicy::KeepServersRunning) {
+            if (keepBackgroundServersOut) *keepBackgroundServersOut = true;
+        }
         return true;
     }
 
@@ -508,12 +531,16 @@ bool MainWindow::confirmShutdownIfActive(const QString& actionTitle,
         activeLines << QString("• %1 running Minecraft game%2 (quitting stops launcher monitoring and log capture)")
                            .arg(games).arg(games == 1 ? "" : "s");
     }
-    if (servers > 0) {
-        activeLines << QString("• %1 running local dedicated server%2 (quitting will stop active dedicated servers)")
-                           .arg(servers).arg(servers == 1 ? "" : "s");
+    if (bgServers > 0) {
+        activeLines << QString("• %1 dedicated server%2 hosted in the background supervisor (can keep running after hikoLauncher exits)")
+                           .arg(bgServers).arg(bgServers == 1 ? "" : "s");
+    }
+    if (localServers > 0) {
+        activeLines << QString("• %1 in-process local dedicated server%2 (quitting will stop it gracefully)")
+                           .arg(localServers).arg(localServers == 1 ? "" : "s");
     }
     if (txns > 0) {
-        activeLines << QString("• %1 active download or installation transaction%2 (quitting will interrupt active operations)")
+        activeLines << QString("• %1 active download or installation transaction%2 (cannot be safely transferred; exiting will cancel it)")
                            .arg(txns).arg(txns == 1 ? "" : "s");
     }
 
@@ -523,25 +550,32 @@ bool MainWindow::confirmShutdownIfActive(const QString& actionTitle,
     mb.setText("Active Minecraft processes or operations are currently running:");
     mb.setInformativeText(activeLines.join("\n") + "\n\nWhat would you like to do?");
 
+    QPushButton* keepBgExitBtn = nullptr;
+    if (bgServers > 0 && txns == 0) {
+        keepBgExitBtn = mb.addButton("Keep Servers Running && Exit", QMessageBox::AcceptRole);
+    }
     QPushButton* hideBtn = nullptr;
     if (allowHideToTrayOption && m_tray && m_tray->isActive()) {
-        hideBtn = mb.addButton("Keep Running in Tray", QMessageBox::AcceptRole);
+        hideBtn = mb.addButton("Keep Running in Tray", QMessageBox::ActionRole);
     }
-    auto* quitBtn = mb.addButton(servers > 0 ? "Stop Servers && Quit" : "Quit Anyway", QMessageBox::DestructiveRole);
+    auto* stopQuitBtn = mb.addButton(servers > 0 ? "Stop Servers && Exit" : "Exit Anyway", QMessageBox::DestructiveRole);
     auto* cancelBtn = mb.addButton(QMessageBox::Cancel);
-    mb.setDefaultButton(hideBtn ? hideBtn : cancelBtn);
+    mb.setDefaultButton(keepBgExitBtn ? keepBgExitBtn : (hideBtn ? hideBtn : cancelBtn));
     mb.exec();
 
+    if (keepBgExitBtn && mb.clickedButton() == keepBgExitBtn) {
+        if (keepBackgroundServersOut) *keepBackgroundServersOut = true;
+        return true;
+    }
     if (hideBtn && mb.clickedButton() == hideBtn) {
         if (choseHideToTray) *choseHideToTray = true;
         return false;
     }
-    return mb.clickedButton() == quitBtn;
+    return mb.clickedButton() == stopQuitBtn;
 }
 
 void MainWindow::requestQuitWithConfirmation() {
     if (!isVisible()) {
-        // Only show confirmation if active operations require user decision
         const int games = m_state->launcherService().runningGameCount();
         const int servers = m_state->runningServerCount();
         const int txns = m_state->activeTransactionCount();
@@ -550,10 +584,15 @@ void MainWindow::requestQuitWithConfirmation() {
             restoreFromTray(true);
         }
     }
-    if (!confirmShutdownIfActive("Quit hikoLauncher?", false)) {
+    bool keepBgServers = false;
+    if (!confirmShutdownIfActive("Quit hikoLauncher?", false, nullptr, &keepBgServers)) {
         return;
     }
-    m_state->stopAllDedicatedServersGracefully();
+    if (keepBgServers) {
+        m_state->serverSupervisorClient().disconnectCleanly();
+    } else {
+        m_state->stopAllDedicatedServersGracefully();
+    }
     m_state->saveSettings();
     m_forceExit = true;
     qApp->setQuitOnLastWindowClosed(true);
@@ -614,9 +653,10 @@ void MainWindow::closeEvent(QCloseEvent* event) {
         }
     }
 
+    bool keepBgServers = false;
     if (decision == CloseWindowDecision::PromptUserConfirmation) {
         bool choseHide = false;
-        if (!confirmShutdownIfActive("Close hikoLauncher?", true, &choseHide)) {
+        if (!confirmShutdownIfActive("Close hikoLauncher?", true, &choseHide, &keepBgServers)) {
             if (choseHide && m_trayPolicy.onUserRequestedHideToTray(m_state->settings().tray, trayActive)) {
                 hideToTray(false);
             }
@@ -625,7 +665,11 @@ void MainWindow::closeEvent(QCloseEvent* event) {
         }
     }
 
-    m_state->stopAllDedicatedServersGracefully();
+    if (keepBgServers) {
+        m_state->serverSupervisorClient().disconnectCleanly();
+    } else {
+        m_state->stopAllDedicatedServersGracefully();
+    }
     m_state->saveSettings();
     m_forceExit = true;
     qApp->setQuitOnLastWindowClosed(true);

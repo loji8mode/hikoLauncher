@@ -194,7 +194,10 @@ void TrayManager::updateToolTip() {
         }
     }
     if (servers > 0) {
-        parts << QString("%1 local server%2 running").arg(servers).arg(servers == 1 ? "" : "s");
+        const int bg = m_state->serverProcessManager().backgroundHostedServerCount();
+        parts << QString("%1 local server%2 running%3")
+                     .arg(servers).arg(servers == 1 ? "" : "s")
+                     .arg(bg > 0 ? QString(" (%1 background)").arg(bg) : QString());
     }
     if (tasks > 0) {
         parts << QString("%1 active download%2").arg(tasks).arg(tasks == 1 ? "" : "s");
@@ -252,8 +255,11 @@ void TrayManager::rebuildMenu() {
         for (const auto& s : m_state->dedicatedServers()) {
             const auto st = m_state->serverProcessManager().serverState(s.id);
             if (st == DedicatedServerState::Running || st == DedicatedServerState::Starting || st == DedicatedServerState::Stopping) {
+                const bool bg = m_state->serverProcessManager().isServerHostedInBackground(s.id);
                 auto* act = srvMenu->addAction(
-                    QString("%1 (%2 — %3)").arg(s.name, s.displayConnectAddress(), dedicatedServerStateName(st)));
+                    QString("%1 (%2 — %3%4)")
+                        .arg(s.name, s.displayConnectAddress(), dedicatedServerStateName(st),
+                             bg ? QStringLiteral(", Background") : QString()));
                 const QString id = s.id;
                 connect(act, &QAction::triggered, this, [this, id]() {
                     emit openServerManagerRequested(id);
