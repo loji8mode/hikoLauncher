@@ -3,6 +3,7 @@
 #include "LaunchConfig.h"
 #include "ProcessSignalGuard.h"
 #include "ServerConfigService.h"
+#include "ServerMetricsService.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -249,6 +250,22 @@ QString ServerProcessManager::lastErrorForServer(const QString& serverId) const 
     return m_lastErrors.value(serverId);
 }
 
+qint64 ServerProcessManager::serverPid(const QString& serverId) const {
+    const auto it = m_handles.constFind(serverId);
+    if (it != m_handles.constEnd() && it.value()) {
+        if (it.value()->process && it.value()->process->state() != QProcess::NotRunning) {
+            return it.value()->process->processId();
+        }
+        return it.value()->pid;
+    }
+    return 0;
+}
+
+quint64 ServerProcessManager::serverStartTimeTicks(const QString& serverId) const {
+    const auto it = m_handles.constFind(serverId);
+    return (it != m_handles.constEnd() && it.value()) ? it.value()->startTimeTicks : 0;
+}
+
 const QVector<ServerConsoleLine>& ServerProcessManager::consoleLines(const QString& serverId) const {
     const auto it = m_consoleBuffers.constFind(serverId);
     return (it != m_consoleBuffers.constEnd()) ? it.value() : m_emptyConsole;
@@ -368,6 +385,16 @@ bool ServerProcessManager::startServer(const QString& serverId, QString* errorOu
         appendConsoleLine(serverId, "[hikoLauncher WARNING] " + w, true, &sev);
     }
 
+    connect(rawH->process, &QProcess::started, this, [this, serverId]() {
+        const auto it = m_handles.find(serverId);
+        if (it == m_handles.end() || !it.value() || !it.value()->process) return;
+        auto& h = *it.value();
+        h.pid = h.process->processId();
+        const auto procRead = ServerMetricsService::readLinuxProcessMetrics(h.pid, false, 0, nullptr);
+        h.startTimeTicks = procRead.valid ? procRead.startTimeTicks : 0;
+        emit serverProcessStarted(serverId, h.pid, h.startTimeTicks);
+    });
+
     connect(rawH->process, &QProcess::readyReadStandardOutput, this, [this, serverId]() {
         const auto it = m_handles.find(serverId);
         if (it == m_handles.end() || !it.value() || !it.value()->process) return;
@@ -420,6 +447,8 @@ bool ServerProcessManager::startServer(const QString& serverId, QString* errorOu
             h.process->deleteLater();
             h.process = nullptr;
         }
+        h.pid = 0;
+        h.startTimeTicks = 0;
 
         const bool crashed = !h.stopRequested && !h.forceKillRequested && ((status == QProcess::CrashExit) || (exitCode != 0));
         const bool shouldRestart = h.restartPending && !crashed;
@@ -547,6 +576,14 @@ bool ServerProcessManager::sendCommand(const QString& serverId,
     }
     h.process->waitForBytesWritten(1000);
     return true;
+}
+
+bool ServerProcessManager::requestTpsSample(const QString& serverId, QString* errorOut) {
+    if (serverState(serverId) != DedicatedServerState::Running) {
+        if (errorOut) *errorOut = "Server must be Running before sampling TPS/MSPT.";
+        return false;
+    }
+    return sendCommand(serverId, QStringLiteral("tick query"), errorOut);
 }
 
 void ServerProcessManager::stopAllServersGracefully(int maxWaitMs) {

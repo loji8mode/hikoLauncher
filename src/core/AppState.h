@@ -21,6 +21,7 @@
 #include "ServerConfigService.h"
 #include "ServerCompatibilityService.h"
 #include "ServerInstallerService.h"
+#include "ServerMetricsService.h"
 #include "ServerProcessManager.h"
 #include "ServerRepository.h"
 
@@ -104,6 +105,8 @@ public:
     const ServerInstallerService& serverInstaller() const { return *m_serverInstaller; }
     ServerProcessManager& serverProcessManager() { return *m_serverProcessManager; }
     const ServerProcessManager& serverProcessManager() const { return *m_serverProcessManager; }
+    ServerMetricsService& serverMetricsService() { return *m_serverMetricsService; }
+    const ServerMetricsService& serverMetricsService() const { return *m_serverMetricsService; }
     ServerCompatibilityService& serverCompatibilityService() { return *m_serverCompatService; }
     const ServerCompatibilityService& serverCompatibilityService() const { return *m_serverCompatService; }
     const QVector<DedicatedServerRecord>& dedicatedServers() const { return m_serverRepo->servers(); }
@@ -295,6 +298,7 @@ private:
     std::unique_ptr<ServerRepository> m_serverRepo;
     std::unique_ptr<ServerInstallerService> m_serverInstaller;
     std::unique_ptr<ServerProcessManager> m_serverProcessManager;
+    std::unique_ptr<ServerMetricsService> m_serverMetricsService;
     std::unique_ptr<ServerCompatibilityService> m_serverCompatService;
 
     SystemProbeInfo m_systemInfo;

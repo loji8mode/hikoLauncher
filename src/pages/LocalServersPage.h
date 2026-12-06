@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../core/AppState.h"
+#include "../widgets/ServerResourceGraphWidget.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -28,6 +29,10 @@ public:
     QString selectedServerId() const { return m_selectedServerId; }
     void selectServer(const QString& serverId);
     void selectDetailTab(int tabIndex);
+    ServerResourceGraphWidget* cpuGraphWidget() const { return m_monCpuGraph; }
+    ServerResourceGraphWidget* ramGraphWidget() const { return m_monRamGraph; }
+    ServerResourceGraphWidget* tpsGraphWidget() const { return m_monTpsGraph; }
+    ServerResourceGraphWidget* msptGraphWidget() const { return m_monMsptGraph; }
 
 signals:
     void openServerPolicySettingsRequested();
@@ -48,6 +53,7 @@ private:
     void refreshWorldsTable(const DedicatedServerRecord& srv);
     void refreshModsTable(const DedicatedServerRecord& srv);
     void refreshDiskLogs(const DedicatedServerRecord& srv);
+    void refreshMonitoringPanel(const DedicatedServerRecord& srv);
 
     bool ensureEulaAcceptedInteractively(const QString& serverId);
     void startSelectedServer();
@@ -162,6 +168,22 @@ private:
     // Tab 5: Logs
     QPlainTextEdit* m_diskLogView = nullptr;
     QLabel* m_diskLogPathLbl = nullptr;
+
+    // Tab 6: Real-Time Resource Monitoring (Milestone 4.2A, §§5-9)
+    QComboBox* m_monRangeCombo = nullptr;
+    QPushButton* m_monSampleTpsBtn = nullptr;
+    QLabel* m_monStateCardLbl = nullptr;
+    QLabel* m_monPlayersCardLbl = nullptr;
+    QLabel* m_monCpuCardLbl = nullptr;
+    QLabel* m_monRamCardLbl = nullptr;
+    QLabel* m_monUptimeCardLbl = nullptr;
+    QLabel* m_monTpsCardLbl = nullptr;
+    QFrame* m_monWarnBanner = nullptr;
+    QLabel* m_monWarnLbl = nullptr;
+    ServerResourceGraphWidget* m_monCpuGraph = nullptr;
+    ServerResourceGraphWidget* m_monRamGraph = nullptr;
+    ServerResourceGraphWidget* m_monTpsGraph = nullptr;
+    ServerResourceGraphWidget* m_monMsptGraph = nullptr;
 };
 
 } // namespace hiko

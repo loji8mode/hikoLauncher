@@ -36,6 +36,7 @@
 #include "core/ServerCompatibilityService.h"
 #include "core/ServerConfigService.h"
 #include "core/ServerInstallerService.h"
+#include "core/ServerMetricsService.h"
 #include "core/ServerModClassifier.h"
 #include "core/ServerProcessManager.h"
 #include "core/ServerRepository.h"
@@ -7276,6 +7277,202 @@ versionRange="*"
               "Idle state with 0 games/servers/transactions requires no confirmation");
     }
 
-    std::cout << "hiko_models_test PASSED (all 133 Milestone 2.0–4.1D suites verified)\n";
+    // ================= MILESTONE 4.2A: REAL-TIME SERVER RESOURCE MONITORING =================
+
+    // 134. Linux /proc Parsing (Spaces/Parens in Comm, VmRSS, Threads, Meminfo) & PID-Reuse Detection (§6, §28)
+    {
+        // Comm containing spaces & parentheses must be parsed via lastIndexOf(')')!
+        const QByteArray fakeStat =
+            "4242 (java (server)) S 1 4242 4242 0 -1 4194304 100 0 0 0 2500 500 0 0 20 0 38 0 10000 0 0 0 0";
+        hiko::ProcProcessReading rd;
+        CHECK(hiko::ServerMetricsService::parseProcStatContent(fakeStat, 100, 150.0, &rd),
+              "parseProcStatContent parses comm containing spaces and nested parentheses");
+        CHECK(rd.valid && rd.pid == 4242 && rd.totalCpuTicks == 3000 && rd.threadCount == 38
+                  && rd.startTimeTicks == 10000 && rd.uptimeSeconds == 50,
+              "Parsed PID, utime+stime ticks, thread count, startTimeTicks and uptime accurately");
+
+        const QByteArray fakeStatus = "Name:\tjava\nThreads:\t44\nVmSize:\t3400000 kB\nVmRSS:\t786432 kB\n";
+        qint64 rssKb = 0;
+        int threads = 0;
+        CHECK(hiko::ServerMetricsService::parseProcStatusContent(fakeStatus, &rssKb, &threads)
+                  && rssKb == 786432 && threads == 44,
+              "parseProcStatusContent extracts VmRSS KiB and Threads cleanly");
+
+        const QByteArray fakeMem = "MemTotal:       16384000 kB\nMemFree:         2048000 kB\nMemAvailable:    9216000 kB\n";
+        qint64 totMb = 0, availMb = 0;
+        CHECK(hiko::ServerMetricsService::parseProcMeminfoContent(fakeMem, &totMb, &availMb)
+                  && totMb == 16000 && availMb == 9000,
+              "parseProcMeminfoContent parses MemTotal and MemAvailable MiB");
+
+        // Real /proc/self reading & PID reuse guard
+        const qint64 selfPid = QCoreApplication::applicationPid();
+        bool reused = false;
+        const auto selfRd = hiko::ServerMetricsService::readLinuxProcessMetrics(selfPid, false, 0, &reused);
+        CHECK(selfRd.valid && !reused && selfRd.pid == selfPid && selfRd.startTimeTicks > 0 && selfRd.rssKb > 0,
+              "Real Linux /proc/<selfPid> read yields valid startTimeTicks and non-zero RSS");
+
+        bool reusedMismatch = false;
+        const auto mismatchRd = hiko::ServerMetricsService::readLinuxProcessMetrics(
+            selfPid, false, selfRd.startTimeTicks + 99999ULL, &reusedMismatch);
+        CHECK(!mismatchRd.valid && reusedMismatch,
+              "PID reuse guard rejects mismatched process startTimeTicks");
+    }
+
+    // 135. CPU Core % vs Host % Calculation & RSS vs Configured -Xmx / JVM Heap Distinction (§6, §28)
+    {
+        double corePct = 0.0, hostPct = 0.0;
+        // 200 ticks in 1.0 sec at 100 Hz = 2 full cores occupied -> 200% process core CPU, 50% of 4-core host!
+        CHECK(hiko::ServerMetricsService::computeCpuPercentages(1000, 1200, 1.0, 100, 4, &corePct, &hostPct),
+              "computeCpuPercentages succeeds for valid interval");
+        CHECK(std::abs(corePct - 200.0) < 0.01 && std::abs(hostPct - 50.0) < 0.01,
+              "Distinguishes Process Core % (200% = 2 cores) from Host CPU % (50% of 4-core Ryzen 3200G)");
+
+        // Verify negative/backwards ticks or zero-elapsed interval rejected safely
+        CHECK(!hiko::ServerMetricsService::computeCpuPercentages(500, 400, 1.0, 100, 4, &corePct, &hostPct),
+              "Rejects backwards CPU tick counter");
+        CHECK(!hiko::ServerMetricsService::computeCpuPercentages(500, 600, 0.01, 100, 4, &corePct, &hostPct),
+              "Rejects near-zero elapsed wall interval");
+
+        // Verify ServerMetricsService NEVER conflates RSS or -Xmx with live JVM heap!
+        hiko::ServerMetricsService svc(nullptr, nullptr);
+        const qint64 selfPid = QCoreApplication::applicationPid();
+        svc.trackServerProcess("srv-distinction", selfPid, 0, hiko::DedicatedServerState::Running,
+                               1024, 6144, 10, "127.0.0.1", 25565, "/tmp", false);
+        svc.sampleNow();
+        const auto snap = svc.snapshotForServer("srv-distinction");
+        CHECK(snap.hasRssMetrics && snap.rssMb > 1.0 && snap.configuredMaxHeapMb == 6144
+                  && !snap.hasJvmHeap && snap.jvmHeapUsedMb == 0.0,
+              "Process RSS and configured -Xmx (6144 MiB) are strictly separated from unavailable live JVM heap");
+        CHECK(!snap.hasTps && !snap.hasMspt && snap.tpsUnavailableReason.contains("Unavailable"),
+              "Unmeasured TPS/MSPT remain honestly Unavailable (never fabricated as 20.0 or 0.0)");
+    }
+
+    // 136. Bounded Ring Buffer Enforcement (Max 3,600 pts = 1h) & History Ranges (§8, §28)
+    {
+        hiko::ServerMetricsService svc(nullptr, nullptr);
+        const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+        for (int i = 0; i < 4000; ++i) {
+            hiko::ServerMetricsSnapshot s;
+            s.serverId = "srv-ring";
+            s.state = hiko::DedicatedServerState::Running;
+            s.hostedInBackground = true;
+            s.sampledAtMs = nowMs - (4000 - i) * 1000LL;
+            s.hasCpuMetrics = true;
+            s.hostCpuPercent = 12.5;
+            s.processCpuCorePercent = 50.0;
+            s.hasRssMetrics = true;
+            s.rssMb = 512.0;
+            svc.applyRemoteSnapshot(s);
+        }
+        const auto fullHist = svc.fullHistoryForServer("srv-ring");
+        CHECK(fullHist.size() == hiko::ServerMetricsService::kMaxHistoryPoints,
+              "Per-server metric history strictly bounded to 3,600 samples (1 hour @ 1 Hz)");
+        const auto hist1m = svc.historyForServer("srv-ring", hiko::MetricsHistoryRange::Last1Min);
+        const auto hist5m = svc.historyForServer("srv-ring", hiko::MetricsHistoryRange::Last5Min);
+        CHECK(hist1m.size() <= 60 && hist1m.size() >= 58 && hist5m.size() <= 300 && hist5m.size() > hist1m.size(),
+              "Selectable history windows (1m, 5m, 15m, 1h) filter bounded ring buffer accurately");
+
+        // Snapshot JSON round-trip (used by Stage 4.2B supervisor IPC)
+        auto orig = svc.snapshotForServer("srv-ring");
+        orig.hasTps = true; orig.tps = 19.8; orig.hasMspt = true; orig.mspt = 14.2;
+        orig.tpsSource = "Minecraft /tick query";
+        const auto restored = hiko::ServerMetricsSnapshot::fromJson(orig.toJson());
+        CHECK(restored.serverId == "srv-ring" && restored.hasTps && std::abs(restored.tps - 19.8) < 0.01
+                  && restored.hasMspt && std::abs(restored.mspt - 14.2) < 0.01
+                  && restored.tpsSource == "Minecraft /tick query",
+              "ServerMetricsSnapshot JSON serialization round-trips cleanly");
+    }
+
+    // 137. Minecraft Performance Log Parsing (/tick query, spark, player join/leave, overload) & SLP Wire Helpers (§7)
+    {
+        const auto joinEv = hiko::ServerMetricsService::parseServerPerformanceLogLine(
+            "[23:05:01] [Server thread/INFO]: HikoTester joined the game");
+        CHECK(joinEv.kind == hiko::ParsedServerLogMetricEvent::Kind::PlayerJoined && joinEv.playerName == "HikoTester",
+              "Parses real Minecraft player join line");
+
+        const auto leaveEv = hiko::ServerMetricsService::parseServerPerformanceLogLine(
+            "[23:06:12] [Server thread/INFO]: HikoTester left the game");
+        CHECK(leaveEv.kind == hiko::ParsedServerLogMetricEvent::Kind::PlayerLeft && leaveEv.playerName == "HikoTester",
+              "Parses real Minecraft player leave line");
+
+        const auto tickEv = hiko::ServerMetricsService::parseServerPerformanceLogLine(
+            "[23:06:20] [Server thread/INFO]: Average time per tick: 12.5ms (Target: 50.0ms)");
+        CHECK(tickEv.kind == hiko::ParsedServerLogMetricEvent::Kind::TickQueryAverageMspt
+                  && std::abs(tickEv.mspt - 12.5) < 0.01 && std::abs(tickEv.tps - 20.0) < 0.01,
+              "Parses Minecraft 1.20.3+ /tick query average MSPT and derives 20.0 TPS");
+
+        const auto slowTickEv = hiko::ServerMetricsService::parseServerPerformanceLogLine(
+            "[23:06:30] [Server thread/INFO]: Average time per tick: 80.0ms");
+        CHECK(slowTickEv.kind == hiko::ParsedServerLogMetricEvent::Kind::TickQueryAverageMspt
+                  && std::abs(slowTickEv.tps - 12.5) < 0.01,
+              "Derives degraded 12.5 TPS accurately when MSPT exceeds 50ms budget (80.0ms)");
+
+        const auto ovEv = hiko::ServerMetricsService::parseServerPerformanceLogLine(
+            "[23:06:40] [Server thread/WARN]: Can't keep up! Is the server overloaded? Running 2341ms or 46 ticks behind");
+        CHECK(ovEv.kind == hiko::ParsedServerLogMetricEvent::Kind::ServerOverloaded
+                  && ovEv.behindMs == 2341 && ovEv.behindTicks == 46,
+              "Parses Minecraft server overload advisory log line");
+
+        // SLP wire packet & JSON parser
+        const QByteArray pkt = hiko::ServerMetricsService::buildSlpHandshakeAndStatusPackets("127.0.0.1", 25565, 767);
+        CHECK(pkt.size() > 10 && pkt.endsWith(QByteArray("\x01\x00", 2)),
+              "SLP handshake + status request packet properly framed");
+        hiko::SlpStatusResult slp;
+        const QByteArray slpJson =
+            R"({"version":{"name":"1.21.4","protocol":769},"players":{"max":10,"online":2,"sample":[{"name":"Alice","id":"1"},{"name":"Bob","id":"2"}]}})";
+        CHECK(hiko::ServerMetricsService::parseSlpStatusJson(slpJson, &slp)
+                  && slp.ok && slp.onlinePlayers == 2 && slp.maxPlayers == 10 && slp.samplePlayerNames.size() == 2,
+              "SLP status JSON parser extracts live player count, max players, and sample names");
+    }
+
+    // 138. Debounced Resource Warnings Engine (16 GB Desktop Client+Server Pressure, Cooldown, Measured TPS/MSPT) (§9)
+    {
+        hiko::ServerMetricsSnapshot snap;
+        snap.serverId = "srv-warn";
+        snap.state = hiko::DedicatedServerState::Running;
+        snap.hasCpuMetrics = true;
+        snap.hostCpuPercent = 92.0;
+        snap.processCpuCorePercent = 368.0;
+        snap.systemTotalRamMb = 16384;
+        snap.systemAvailableRamMb = 900;
+        snap.configuredMaxHeapMb = 6144;
+        snap.diskFreeMb = 1024;
+        snap.hasTps = true;
+        snap.tps = 14.5;
+        snap.tpsSource = "Minecraft /tick query";
+        snap.hasMspt = true;
+        snap.mspt = 68.9;
+
+        hiko::ServerMonitoringSettings cfg;
+        cfg.warningCooldownSeconds = 60;
+        QHash<int, qint64> cooldowns;
+        const qint64 t0 = 1000000;
+        // 8192 MiB running client + 6144 MiB server = 14336 MiB on 16384 MiB desktop -> headroom warning!
+        const auto w1 = hiko::ServerMetricsService::evaluateResourceWarnings(snap, cfg, 20, 8192, t0, &cooldowns);
+        CHECK(w1.size() >= 6, "Triggers CPU saturation, low host RAM, combined client+server RAM, low TPS, high MSPT & low disk warnings");
+
+        // Immediate re-evaluation within cooldown window must suppress duplicate spam!
+        const auto w2 = hiko::ServerMetricsService::evaluateResourceWarnings(snap, cfg, 21, 8192, t0 + 5000, &cooldowns);
+        CHECK(w2.isEmpty(), "Warning cooldown suppresses repeated notification spam");
+
+        // After cooldown expires, warnings may re-emit cleanly
+        const auto w3 = hiko::ServerMetricsService::evaluateResourceWarnings(snap, cfg, 85, 8192, t0 + 65000, &cooldowns);
+        CHECK(!w3.isEmpty(), "Warnings re-evaluate cleanly after cooldown expires");
+
+        // When TPS/MSPT are NOT measured, never emit false Low TPS / High MSPT warnings!
+        snap.hasTps = false;
+        snap.hasMspt = false;
+        cooldowns.clear();
+        const auto wNoTps = hiko::ServerMetricsService::evaluateResourceWarnings(snap, cfg, 0, 0, t0, &cooldowns);
+        bool sawTpsWarn = false;
+        for (const auto& w : wNoTps) {
+            if (w.kind == hiko::ResourceWarningKind::LowMeasuredTps || w.kind == hiko::ResourceWarningKind::HighMeasuredMspt) {
+                sawTpsWarn = true;
+            }
+        }
+        CHECK(!sawTpsWarn, "Unavailable TPS/MSPT never trigger false low-TPS or high-MSPT warnings");
+    }
+
+    std::cout << "hiko_models_test PASSED (all 138 Milestone 2.0–4.2A suites verified)\n";
     return 0;
 }

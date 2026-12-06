@@ -17,6 +17,7 @@
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QFrame>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
@@ -488,6 +489,93 @@ LocalServersPage::LocalServersPage(AppState* state, QWidget* parent)
     tlLay->addWidget(m_diskLogView, 1);
     m_tabs->addTab(tabLogs, "Logs");
 
+    // --- TAB 6: Real-Time Resource Monitoring (Milestone 4.2A, §§5-9) ---
+    auto* tabMonScroll = new QScrollArea(m_tabs);
+    tabMonScroll->setWidgetResizable(true);
+    tabMonScroll->setFrameShape(QFrame::NoFrame);
+    auto* tabMon = new QWidget(tabMonScroll);
+    auto* monLay = new QVBoxLayout(tabMon);
+    monLay->setContentsMargins(10, 10, 12, 10);
+    monLay->setSpacing(8);
+
+    auto* monTools = new QHBoxLayout();
+    monTools->setSpacing(8);
+    auto* rangeLbl = new QLabel("History:", tabMon);
+    m_monRangeCombo = new QComboBox(tabMon);
+    m_monRangeCombo->addItem("Last 1 min", static_cast<int>(MetricsHistoryRange::Last1Min));
+    m_monRangeCombo->addItem("Last 5 min", static_cast<int>(MetricsHistoryRange::Last5Min));
+    m_monRangeCombo->addItem("Last 15 min", static_cast<int>(MetricsHistoryRange::Last15Min));
+    m_monRangeCombo->addItem("Last 1 hour", static_cast<int>(MetricsHistoryRange::Last1Hour));
+    m_monRangeCombo->setCurrentIndex(1); // 5 min default
+    m_monSampleTpsBtn = new QPushButton("Sample TPS/MSPT (/tick query)", tabMon);
+    m_monSampleTpsBtn->setToolTip("Sends one explicit Minecraft 1.20.3+ '/tick query' command to measure real MSPT & TPS (never spams automatically).");
+    m_monSampleTpsBtn->setStyleSheet("padding: 4px 9px;");
+    auto* defLbl = new QLabel("Host % = total CPU • Core % = 100%/core • RSS ≠ JVM heap", tabMon);
+    defLbl->setObjectName("MutedText");
+    monTools->addWidget(rangeLbl);
+    monTools->addWidget(m_monRangeCombo);
+    monTools->addWidget(m_monSampleTpsBtn);
+    monTools->addStretch();
+    monTools->addWidget(defLbl);
+    monLay->addLayout(monTools);
+
+    // Compact 2x3 metric summary cards
+    auto* cardsGrid = new QGridLayout();
+    cardsGrid->setSpacing(6);
+    auto makeCard = [&](const QString& title, QLabel** valOut) -> QFrame* {
+        auto* card = new QFrame(tabMon);
+        card->setObjectName("Card");
+        auto* cl = new QVBoxLayout(card);
+        cl->setContentsMargins(8, 6, 8, 6);
+        cl->setSpacing(2);
+        auto* t = new QLabel(title, card);
+        t->setObjectName("MutedText");
+        t->setStyleSheet("font-size: 10px; font-weight: 600;");
+        auto* v = new QLabel("—", card);
+        v->setStyleSheet("font-size: 12px; font-weight: 700;");
+        v->setWordWrap(true);
+        cl->addWidget(t);
+        cl->addWidget(v);
+        *valOut = v;
+        return card;
+    };
+    cardsGrid->addWidget(makeCard("State & Process", &m_monStateCardLbl), 0, 0);
+    cardsGrid->addWidget(makeCard("Players", &m_monPlayersCardLbl), 0, 1);
+    cardsGrid->addWidget(makeCard("CPU (Host / Core)", &m_monCpuCardLbl), 0, 2);
+    cardsGrid->addWidget(makeCard("Process RSS vs -Xmx", &m_monRamCardLbl), 1, 0);
+    cardsGrid->addWidget(makeCard("Uptime, Threads & Disk", &m_monUptimeCardLbl), 1, 1);
+    cardsGrid->addWidget(makeCard("TPS & MSPT", &m_monTpsCardLbl), 1, 2);
+    monLay->addLayout(cardsGrid);
+
+    // Debounced resource warnings strip (§9)
+    m_monWarnBanner = new QFrame(tabMon);
+    m_monWarnBanner->setStyleSheet(
+        "QFrame { background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.45); border-radius: 6px; }");
+    auto* mwLay = new QHBoxLayout(m_monWarnBanner);
+    mwLay->setContentsMargins(10, 6, 10, 6);
+    m_monWarnLbl = new QLabel(m_monWarnBanner);
+    m_monWarnLbl->setWordWrap(true);
+    m_monWarnLbl->setStyleSheet("font-size: 11px; font-weight: 600;");
+    mwLay->addWidget(m_monWarnLbl);
+    m_monWarnBanner->setVisible(false);
+    monLay->addWidget(m_monWarnBanner);
+
+    // 2x2 native QPainter resource graphs (§8)
+    auto* graphGrid = new QGridLayout();
+    graphGrid->setSpacing(8);
+    m_monCpuGraph = new ServerResourceGraphWidget(m_state, MetricChartKind::CpuCoreAndHost, tabMon);
+    m_monRamGraph = new ServerResourceGraphWidget(m_state, MetricChartKind::MemoryRssVsHeap, tabMon);
+    m_monTpsGraph = new ServerResourceGraphWidget(m_state, MetricChartKind::Tps, tabMon);
+    m_monMsptGraph = new ServerResourceGraphWidget(m_state, MetricChartKind::Mspt, tabMon);
+    graphGrid->addWidget(m_monCpuGraph, 0, 0);
+    graphGrid->addWidget(m_monRamGraph, 0, 1);
+    graphGrid->addWidget(m_monTpsGraph, 1, 0);
+    graphGrid->addWidget(m_monMsptGraph, 1, 1);
+    monLay->addLayout(graphGrid, 1);
+
+    tabMonScroll->setWidget(tabMon);
+    m_tabs->addTab(tabMonScroll, "Monitoring");
+
     dLay->addWidget(m_tabs, 1);
     rLay->addWidget(m_detailContainer, 1);
     splitter->addWidget(rightWrap);
@@ -878,6 +966,30 @@ LocalServersPage::LocalServersPage(AppState* state, QWidget* parent)
         if (sid == m_selectedServerId) refreshSelectedServerDetail();
     });
 
+    // Monitoring controls & reactive live updates (zero unnecessary work when hidden!)
+    connect(m_monRangeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        const auto rng = static_cast<MetricsHistoryRange>(m_monRangeCombo->itemData(idx).toInt());
+        for (auto* g : {m_monCpuGraph, m_monRamGraph, m_monTpsGraph, m_monMsptGraph}) {
+            if (g) g->setHistoryRange(rng);
+        }
+    });
+    connect(m_monSampleTpsBtn, &QPushButton::clicked, this, [this]() {
+        if (m_selectedServerId.isEmpty()) return;
+        QString err;
+        if (!m_state->serverProcessManager().requestTpsSample(m_selectedServerId, &err)) {
+            QMessageBox::information(this, "TPS / MSPT Check", err);
+        }
+    });
+    connect(&m_state->serverMetricsService(), &ServerMetricsService::serverMetricsUpdated,
+            this, [this](const QString& sid, const ServerMetricsSnapshot&) {
+        if (!isVisible() || m_state->isUiSuspendedForTray()) return;
+        if (sid == m_selectedServerId) {
+            if (const auto* s = m_state->serverRepository().findById(sid)) {
+                refreshMonitoringPanel(*s);
+            }
+        }
+    });
+
     rebuildView();
 }
 
@@ -1012,6 +1124,7 @@ void LocalServersPage::refreshSelectedServerDetail() {
     refreshWorldsTable(*s);
     refreshModsTable(*s);
     refreshDiskLogs(*s);
+    refreshMonitoringPanel(*s);
 }
 
 void LocalServersPage::refreshConsoleForSelected() {
@@ -1239,6 +1352,107 @@ void LocalServersPage::refreshDiskLogs(const DedicatedServerRecord& srv) {
     if (f.size() > maxBytes) f.seek(f.size() - maxBytes);
     m_diskLogView->setPlainText(QString::fromUtf8(f.readAll()));
     m_diskLogView->verticalScrollBar()->setValue(m_diskLogView->verticalScrollBar()->maximum());
+}
+
+void LocalServersPage::refreshMonitoringPanel(const DedicatedServerRecord& srv) {
+    if (!m_monCpuGraph) return;
+    for (auto* g : {m_monCpuGraph, m_monRamGraph, m_monTpsGraph, m_monMsptGraph}) {
+        if (g) g->setServerId(srv.id);
+    }
+
+    const auto snap = m_state->serverMetricsService().snapshotForServer(srv.id);
+    const auto st = m_state->serverProcessManager().serverState(srv.id);
+    const bool running = (st == DedicatedServerState::Running);
+    const bool active = (st == DedicatedServerState::Starting || running || st == DedicatedServerState::Stopping);
+
+    m_monSampleTpsBtn->setEnabled(running);
+
+    QString stateTxt = dedicatedServerStateName(st);
+    if (active && snap.pid > 0) {
+        stateTxt += QString(" • PID %1").arg(snap.pid);
+        stateTxt += snap.hostedInBackground ? " (Background)" : " (In-App)";
+    } else if (snap.pidReuseDetected) {
+        stateTxt += " • Process identity lost";
+    }
+    m_monStateCardLbl->setText(stateTxt);
+
+    if (snap.hasPlayerCount) {
+        QString plTxt = QString("%1 / %2 online").arg(snap.playerCount).arg(qMax(1, snap.maxPlayers));
+        if (!snap.onlinePlayers.isEmpty()) plTxt += QString(" (%1)").arg(snap.onlinePlayers.join(", "));
+        m_monPlayersCardLbl->setText(plTxt);
+    } else {
+        m_monPlayersCardLbl->setText(active ? QString("0 / %1 (starting)").arg(qMax(1, snap.maxPlayers)) : "Offline");
+    }
+
+    if (snap.hasCpuMetrics) {
+        m_monCpuCardLbl->setText(QString("%1% host • %2% core")
+                                     .arg(snap.hostCpuPercent, 0, 'f', 1)
+                                     .arg(snap.processCpuCorePercent, 0, 'f', 1));
+    } else {
+        m_monCpuCardLbl->setText(active ? "Sampling..." : "0.0% (Stopped)");
+    }
+
+    if (snap.hasRssMetrics) {
+        QString ramTxt = QString("%1 MiB RSS • -Xmx %2 MiB")
+                             .arg(snap.rssMb, 0, 'f', 0)
+                             .arg(snap.configuredMaxHeapMb > 0 ? snap.configuredMaxHeapMb : srv.maxRamMb);
+        if (snap.hasJvmHeap) {
+            ramTxt += QString(" (Heap %1 MiB)").arg(snap.jvmHeapUsedMb, 0, 'f', 0);
+        }
+        m_monRamCardLbl->setText(ramTxt);
+        m_monRamCardLbl->setToolTip(snap.jvmHeapUnavailableReason);
+    } else {
+        m_monRamCardLbl->setText(QString("0 MiB RSS • -Xmx %1 MiB").arg(srv.maxRamMb));
+        m_monRamCardLbl->setToolTip(snap.jvmHeapUnavailableReason);
+    }
+
+    if (active) {
+        QString upTxt = ServerMetricsService::formatUptime(snap.uptimeSeconds);
+        if (snap.threadCount > 0) upTxt += QString(" • %1 thr").arg(snap.threadCount);
+        if (snap.diskFreeMb >= 0) upTxt += QString(" • %1 GiB free").arg(snap.diskFreeMb / 1024.0, 0, 'f', 1);
+        m_monUptimeCardLbl->setText(upTxt);
+    } else {
+        m_monUptimeCardLbl->setText("0s (Stopped)");
+    }
+
+    if (snap.hasTps || snap.hasMspt) {
+        QString tpsTxt;
+        if (snap.hasTps) tpsTxt += QString("%1 TPS").arg(snap.tps, 0, 'f', 1);
+        if (snap.hasMspt) {
+            if (!tpsTxt.isEmpty()) tpsTxt += " • ";
+            tpsTxt += QString("%1 ms/tick").arg(snap.mspt, 0, 'f', 1);
+        }
+        m_monTpsCardLbl->setText(tpsTxt);
+        m_monTpsCardLbl->setToolTip(QString("Measured via %1").arg(snap.tpsSource));
+    } else {
+        m_monTpsCardLbl->setText("Unavailable");
+        m_monTpsCardLbl->setToolTip(snap.tpsUnavailableReason);
+    }
+
+    if (!snap.warnings.isEmpty()) {
+        QStringList lines;
+        for (const auto& w : snap.warnings) {
+            lines << QString("• %1: %2").arg(w.title, w.detail);
+        }
+        m_monWarnLbl->setText(lines.join("\n"));
+        m_monWarnBanner->setVisible(true);
+    } else {
+        m_monWarnBanner->setVisible(false);
+    }
+
+    QString meta = QString("Minecraft %1 • %2%3 • -Xmx %4 MiB")
+                       .arg(srv.mcVersion, loaderName(srv.loader),
+                            srv.loaderVersion.isEmpty() ? QString() : (" " + srv.loaderVersion))
+                       .arg(srv.maxRamMb);
+    if (active) {
+        if (snap.hasPlayerCount) meta += QString(" • %1/%2 players").arg(snap.playerCount).arg(qMax(1, snap.maxPlayers));
+        if (snap.hasCpuMetrics) meta += QString(" • CPU %1%").arg(snap.hostCpuPercent, 0, 'f', 1);
+        if (snap.hasRssMetrics) meta += QString(" • RSS %1 MiB").arg(snap.rssMb, 0, 'f', 0);
+        meta += " • Up " + ServerMetricsService::formatUptime(snap.uptimeSeconds);
+    } else if (!srv.lastLaunchedAt.isEmpty()) {
+        meta += " • Last launched: " + srv.lastLaunchedAt.left(19).replace('T', ' ');
+    }
+    m_srvMetaLbl->setText(meta);
 }
 
 bool LocalServersPage::ensureEulaAcceptedInteractively(const QString& serverId) {

@@ -51,6 +51,8 @@ public:
     int readyServerCount() const;   // Strictly Running
     QStringList activeServerIds() const;
     QString lastErrorForServer(const QString& serverId) const;
+    qint64 serverPid(const QString& serverId) const;
+    quint64 serverStartTimeTicks(const QString& serverId) const;
 
     const QVector<ServerConsoleLine>& consoleLines(const QString& serverId) const;
     QString consoleLogFilePath(const QString& serverId) const;
@@ -61,12 +63,14 @@ public:
     bool forceKillServer(const QString& serverId, QString* errorOut = nullptr);
     bool restartServer(const QString& serverId, QString* errorOut = nullptr);
     bool sendCommand(const QString& serverId, const QString& rawCommand, QString* errorOut = nullptr);
+    bool requestTpsSample(const QString& serverId, QString* errorOut = nullptr);
 
     // Graceful shutdown of all active dedicated servers (used only after explicit user confirmation on quit).
     void stopAllServersGracefully(int maxWaitMs = 15000);
 
 signals:
     void serverStateChanged(const QString& serverId, DedicatedServerState newState, const QString& detail);
+    void serverProcessStarted(const QString& serverId, qint64 pid, quint64 startTimeTicks);
     void consoleLineAdded(const QString& serverId, const ServerConsoleLine& line);
     void serverReady(const QString& serverId);
     void serverStopped(const QString& serverId, int exitCode, bool unexpectedCrash);
@@ -79,6 +83,8 @@ private:
         QString serverName;
         QString runtimeDir;
         DedicatedServerState state = DedicatedServerState::Stopped;
+        qint64 pid = 0;
+        quint64 startTimeTicks = 0;
         QPointer<QProcess> process;
         QFile logFile;
         bool stopRequested = false;

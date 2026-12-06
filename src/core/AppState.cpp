@@ -260,11 +260,72 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
     m_serverProcessManager = std::make_unique<ServerProcessManager>(
         &m_paths, m_serverRepo.get(), m_serverInstaller.get(), &m_versionService, &m_javaService,
         &m_settings, &m_systemInfo, this);
+    m_serverMetricsService = std::make_unique<ServerMetricsService>(
+        m_serverRepo.get(), m_serverProcessManager.get(), this);
+
     connect(m_serverProcessManager.get(), &ServerProcessManager::logMessage, this, &AppState::addLog);
+    connect(m_serverProcessManager.get(), &ServerProcessManager::serverProcessStarted,
+            this, [this](const QString& sid, qint64 pid, quint64 startTicks) {
+                if (!m_serverMetricsService || !m_serverRepo) return;
+                const auto* rec = m_serverRepo->findById(sid);
+                int maxPlayers = 10;
+                QString bindIp = rec ? rec->bindAddress : QStringLiteral("127.0.0.1");
+                int port = rec ? rec->port : 25565;
+                if (rec) {
+                    ServerPropertiesDocument doc;
+                    if (ServerConfigService::loadPropertiesFile(rec->runtimeDir, &doc)) {
+                        const auto cfg = doc.toConfig();
+                        maxPlayers = cfg.maxPlayers;
+                        if (!cfg.serverIp.isEmpty()) bindIp = cfg.serverIp;
+                        if (cfg.serverPort > 0) port = cfg.serverPort;
+                    }
+                }
+                m_serverMetricsService->trackServerProcess(
+                    sid, pid, startTicks, DedicatedServerState::Starting,
+                    rec ? rec->minRamMb : 1024, rec ? rec->maxRamMb : 2048,
+                    maxPlayers, bindIp, port, rec ? rec->runtimeDir : QString(), false);
+            });
     connect(m_serverProcessManager.get(), &ServerProcessManager::serverStateChanged,
-            this, [this](const QString&, DedicatedServerState, const QString&) {
+            this, [this](const QString& sid, DedicatedServerState st, const QString&) {
+                if (m_serverMetricsService) m_serverMetricsService->updateServerState(sid, st);
                 emit serversChanged();
             });
+    connect(m_serverProcessManager.get(), &ServerProcessManager::consoleLineAdded,
+            this, [this](const QString& sid, const ServerConsoleLine& line) {
+                if (m_serverMetricsService) m_serverMetricsService->ingestConsoleLine(sid, line.text);
+            });
+    connect(m_serverProcessManager.get(), &ServerProcessManager::serverStopped,
+            this, [this](const QString& sid, int, bool crashed) {
+                if (m_serverMetricsService) {
+                    m_serverMetricsService->untrackServerProcess(
+                        sid, crashed ? DedicatedServerState::Failed : DedicatedServerState::Stopped);
+                }
+            });
+    connect(m_serverMetricsService.get(), &ServerMetricsService::metricsTickCompleted,
+            this, [this]() {
+                recordServerResourceSample(false);
+            });
+    connect(m_serverMetricsService.get(), &ServerMetricsService::serverMetricsUpdated,
+            this, [this](const QString&, const ServerMetricsSnapshot&) {
+                emit serverMetricsUpdated();
+            });
+
+    // Keep simultaneous client + server RAM headroom warning accurate (§9)
+    auto refreshClientRamBudget = [this]() {
+        if (!m_serverMetricsService) return;
+        int totalClientMaxMb = 0;
+        for (const QString& pid : m_launcherService.runningGameProfileIds()) {
+            if (const auto* prof = m_profileRepo.findById(pid)) {
+                totalClientMaxMb += prof->useGlobalMemory ? m_settings.globalMaxRamMb : prof->maxRamMb;
+            }
+        }
+        m_serverMetricsService->setRunningClientRamMb(totalClientMaxMb);
+    };
+    connect(&m_launcherService, &MinecraftLauncherService::gameProcessStarted, this,
+            [refreshClientRamBudget](const QString&, qint64) { refreshClientRamBudget(); });
+    connect(&m_launcherService, &MinecraftLauncherService::gameExited, this,
+            [refreshClientRamBudget](const QString&, const CrashDiagnosticReport&) { refreshClientRamBudget(); });
+
     m_serverCompatService = std::make_unique<ServerCompatibilityService>(
         &m_paths, m_browserManager.get(), &m_contentService, m_serverProcessManager.get(), this);
     {
@@ -453,25 +514,8 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
         }
     }
 
-    // 4. Seed mock Local Server resource usage history (still mock in Milestone 2.1)
-    for (int i = 0; i < 24; ++i) {
-        const double wave = std::sin(i * 0.45) * 3.4 + std::cos(i * 0.9) * 1.6;
-        const int running = runningServerCount();
-        ServerResourceSample smp;
-        smp.runningServers = running;
-        smp.ramAllocatedMb = totalAllocatedRunningServerRamMb();
-        if (running > 0) {
-            smp.cpuPercent = qBound(4.0, totalRunningServerCpuPercent() + wave, 95.0);
-            smp.ramUsedMb = qBound(256, totalRunningServerRamUsedMb() + static_cast<int>(wave * 24), qMax(512, smp.ramAllocatedMb));
-        }
-        m_serverHistory.push_back(smp);
-    }
-
-    m_serverMetricsTimer.setInterval(1500);
-    connect(&m_serverMetricsTimer, &QTimer::timeout, this, [this]() {
-        recordServerResourceSample(true);
-    });
-    m_serverMetricsTimer.start();
+    // 4. Real server resource monitoring is driven on-demand by ServerMetricsService
+    //    (0% idle CPU when no dedicated server is running; ZERO fabricated sine-wave samples!).
 }
 
 std::unique_ptr<QSettings> AppState::createSettingsStore() const {
@@ -670,13 +714,10 @@ void AppState::notifySettingsChanged() {
 void AppState::setUiSuspendedForTray(bool suspended) {
     if (m_uiSuspendedForTray == suspended) return;
     m_uiSuspendedForTray = suspended;
-    // Pause purely visual background animations/metrics polling when hidden in tray (§8).
-    // Minecraft QProcess supervision, server QProcess supervision, downloads, transactions,
-    // QFileSystemWatcher, and logging remain 100% active.
-    if (suspended) {
-        m_serverMetricsTimer.stop();
-    } else if (!m_serverMetricsTimer.isActive()) {
-        m_serverMetricsTimer.start();
+    // Relax non-essential visual polling/SLP probes when hidden in tray (§8, §27).
+    // Minecraft QProcess supervision, server supervision, downloads, transactions, and logging stay 100% active.
+    if (m_serverMetricsService) {
+        m_serverMetricsService->setLowPowerSampling(suspended);
     }
 }
 
@@ -1020,6 +1061,9 @@ int AppState::totalAllocatedRunningServerRamMb() const {
 }
 
 int AppState::totalRunningServerRamUsedMb() const {
+    if (m_serverMetricsService && m_serverMetricsService->totalRunningServerCount() > 0) {
+        return static_cast<int>(std::llround(m_serverMetricsService->totalRunningServerRssMb()));
+    }
     int total = 0;
     for (const auto& s : m_servers) {
         if (s.status == ServerStatus::Running || s.status == ServerStatus::Starting) total += s.ramUsedMb;
@@ -1028,6 +1072,9 @@ int AppState::totalRunningServerRamUsedMb() const {
 }
 
 double AppState::totalRunningServerCpuPercent() const {
+    if (m_serverMetricsService && m_serverMetricsService->totalRunningServerCount() > 0) {
+        return m_serverMetricsService->totalRunningServerHostCpuPercent();
+    }
     double total = 0.0;
     for (const auto& s : m_servers) {
         if (s.status == ServerStatus::Running || s.status == ServerStatus::Starting) total += s.cpuPercent;
@@ -1035,31 +1082,17 @@ double AppState::totalRunningServerCpuPercent() const {
     return qBound(0.0, total, 100.0);
 }
 
-void AppState::recordServerResourceSample(bool jitter) {
-    static int tick = 0;
-    ++tick;
+void AppState::recordServerResourceSample(bool) {
     const int running = runningServerCount();
     ServerResourceSample smp;
     smp.runningServers = running;
     smp.ramAllocatedMb = totalAllocatedRunningServerRamMb();
-
     if (running > 0) {
-        if (jitter) {
-            for (auto& s : m_servers) {
-                if (s.status == ServerStatus::Running) {
-                    const double delta = std::sin(tick * 0.7 + s.port) * 2.2;
-                    s.cpuPercent = qBound(4.0, 15.5 + delta + (s.onlinePlayers * 2.1), 85.0);
-                    const int baseRam = qMin(s.ramAllocatedMb - 256, 1750 + s.onlinePlayers * 180);
-                    s.ramUsedMb = qBound(512, baseRam + static_cast<int>(std::cos(tick * 0.5 + s.port) * 65), s.ramAllocatedMb);
-                }
-            }
-        }
         smp.cpuPercent = totalRunningServerCpuPercent();
         smp.ramUsedMb = totalRunningServerRamUsedMb();
     }
-
     m_serverHistory.push_back(smp);
-    while (m_serverHistory.size() > 36) m_serverHistory.removeFirst();
+    while (m_serverHistory.size() > 60) m_serverHistory.removeFirst();
     emit serverMetricsUpdated();
 }
 
