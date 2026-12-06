@@ -18,6 +18,10 @@
 #include "ModpackService.h"
 #include "PresetService.h"
 #include "ProfileRepository.h"
+#include "ServerConfigService.h"
+#include "ServerInstallerService.h"
+#include "ServerProcessManager.h"
+#include "ServerRepository.h"
 
 #include <QObject>
 #include <QSettings>
@@ -91,6 +95,16 @@ public:
     const PresetService& presetService() const { return *m_presetService; }
     LocalSkinService& localSkinService() { return *m_skinService; }
     const LocalSkinService& localSkinService() const { return *m_skinService; }
+
+    // Real Dedicated Local Minecraft Server Management (Milestone 4.0B)
+    ServerRepository& serverRepository() { return *m_serverRepo; }
+    const ServerRepository& serverRepository() const { return *m_serverRepo; }
+    ServerInstallerService& serverInstaller() { return *m_serverInstaller; }
+    const ServerInstallerService& serverInstaller() const { return *m_serverInstaller; }
+    ServerProcessManager& serverProcessManager() { return *m_serverProcessManager; }
+    const ServerProcessManager& serverProcessManager() const { return *m_serverProcessManager; }
+    const QVector<DedicatedServerRecord>& dedicatedServers() const { return m_serverRepo->servers(); }
+    void stopAllDedicatedServersGracefully(int maxWaitMs = 15000);
 
     // System & Real Java Runtimes (Milestone 2.1)
     const SystemProbeInfo& systemInfo() const { return m_systemInfo; }
@@ -275,6 +289,9 @@ private:
     std::unique_ptr<ModpackService> m_modpackService;
     std::unique_ptr<PresetService> m_presetService;
     std::unique_ptr<LocalSkinService> m_skinService;
+    std::unique_ptr<ServerRepository> m_serverRepo;
+    std::unique_ptr<ServerInstallerService> m_serverInstaller;
+    std::unique_ptr<ServerProcessManager> m_serverProcessManager;
 
     SystemProbeInfo m_systemInfo;
     GlobalSettings m_settings;

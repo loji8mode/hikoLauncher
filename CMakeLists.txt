@@ -96,6 +96,16 @@ set(HIKO_CORE_SOURCES
     src/core/LaunchConfig.cpp
     src/core/ProfileRepository.h
     src/core/ProfileRepository.cpp
+    src/core/ServerModels.h
+    src/core/ServerRepository.h
+    src/core/ServerRepository.cpp
+    src/core/ServerConfigService.h
+    src/core/ServerConfigService.cpp
+    src/core/ServerInstallerService.h
+    src/core/ServerInstallerService.cpp
+    src/core/ServerProcessManager.h
+    src/core/ServerProcessManager.cpp
+    src/core/TrayVisibilityPolicy.h
     src/core/MockData.h
     src/core/MockData.cpp
     src/core/AppState.h

@@ -88,6 +88,7 @@ struct VersionPackageMetadata {
     int complianceLevel = 0;
 
     ArtifactDownload clientJar;
+    ArtifactDownload serverJar;     // Official Mojang dedicated server JAR (downloads.server)
     AssetIndexMeta assetIndex;
     LoggingClientMeta logging;
     MinecraftJavaRequirement javaRequirement;

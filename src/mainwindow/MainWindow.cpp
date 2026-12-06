@@ -553,7 +553,7 @@ void MainWindow::requestQuitWithConfirmation() {
     if (!confirmShutdownIfActive("Quit hikoLauncher?", false)) {
         return;
     }
-    m_state->stopAllServersMock();
+    m_state->stopAllDedicatedServersGracefully();
     m_state->saveSettings();
     m_forceExit = true;
     qApp->setQuitOnLastWindowClosed(true);
@@ -625,7 +625,7 @@ void MainWindow::closeEvent(QCloseEvent* event) {
         }
     }
 
-    m_state->stopAllServersMock();
+    m_state->stopAllDedicatedServersGracefully();
     m_state->saveSettings();
     m_forceExit = true;
     qApp->setQuitOnLastWindowClosed(true);

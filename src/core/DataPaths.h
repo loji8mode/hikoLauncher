@@ -32,6 +32,7 @@ public:
     QString sharedVersionDir(const QString& versionId) const;
     QString sharedVersionJsonPath(const QString& versionId) const;
     QString sharedVersionJarPath(const QString& versionId) const;
+    QString sharedVersionServerJarPath(const QString& versionId) const;
     QString sharedLogConfigsDir() const;
     QString sharedJavaDir() const;
     QString sharedLoadersDir() const;
@@ -56,6 +57,12 @@ public:
     QString manifestCacheFilePath() const;
     QString logsDir() const;
     QString serversDir() const;
+    QString serverRootDir(const QString& serverId) const;
+    QString serverRuntimeDir(const QString& serverId) const;
+    QString serverModsDir(const QString& serverId) const;
+    QString serverConfigDir(const QString& serverId) const;
+    QString serverLogsDir(const QString& serverId) const;
+    QString serverStagingDir() const;
     QString backupsDir() const;
 
     // Resolve a relative path stored in SQLite (e.g., "media/covers/<id>.png") to absolute path
@@ -65,6 +72,7 @@ public:
 
     // Security & path safety validators (§12)
     static bool isValidProfileId(const QString& profileId);
+    static bool isValidServerId(const QString& serverId) { return isValidProfileId(serverId); }
     static bool isValidVersionId(const QString& versionId);
     static bool isValidLoaderVersion(const QString& loaderVersion);
     static bool isSafeSingleFileName(const QString& fileName);

@@ -249,11 +249,11 @@ void TrayManager::rebuildMenu() {
 
     if (runningSrv > 0) {
         auto* srvMenu = m_menu->addMenu(QString("Running Servers (%1)").arg(runningSrv));
-        for (const auto& s : m_state->servers()) {
-            if (s.status == ServerStatus::Running || s.status == ServerStatus::Starting) {
-                const QString statusTag = (s.status == ServerStatus::Starting) ? "Starting" : "Running";
+        for (const auto& s : m_state->dedicatedServers()) {
+            const auto st = m_state->serverProcessManager().serverState(s.id);
+            if (st == DedicatedServerState::Running || st == DedicatedServerState::Starting || st == DedicatedServerState::Stopping) {
                 auto* act = srvMenu->addAction(
-                    QString("%1 (%2:%3 — %4)").arg(s.name, s.address).arg(s.port).arg(statusTag));
+                    QString("%1 (%2 — %3)").arg(s.name, s.displayConnectAddress(), dedicatedServerStateName(st)));
                 const QString id = s.id;
                 connect(act, &QAction::triggered, this, [this, id]() {
                     emit openServerManagerRequested(id);

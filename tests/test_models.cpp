@@ -33,6 +33,10 @@
 #include "core/MinecraftVersionService.h"
 #include "core/ProcessSignalGuard.h"
 #include "core/ProfileRepository.h"
+#include "core/ServerConfigService.h"
+#include "core/ServerInstallerService.h"
+#include "core/ServerProcessManager.h"
+#include "core/ServerRepository.h"
 #include "widgets/ProfileMediaManager.h"
 #include "widgets/SkinPreviewWidget.h"
 
@@ -42,6 +46,7 @@
 #include <QCryptographicHash>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QTcpServer>
 #include <QUrl>
 #include <QEventLoop>
 #include <QFile>
@@ -5595,7 +5600,7 @@ versionRange="*"
         QString accId;
         {
             hiko::AppState st(v8Dir.path(), false);
-            CHECK(st.database().schemaVersion() == 8, "Fresh database initializes cleanly at schema v8");
+            CHECK(st.database().schemaVersion() >= 8, "Fresh database initializes cleanly at schema >= v8");
             // Seed default skin texture for ari (slim)
             QDir().mkpath(st.dataPaths().defaultSkinsDir() + "/slim");
             QByteArray rgba(64 * 64 * 4, char(0x88));
@@ -6166,6 +6171,501 @@ versionRange="*"
         CHECK(!st.isUiSuspendedForTray(), "UI visual timers resumed cleanly on restore");
     }
 
-    std::cout << "hiko_models_test PASSED (all 112 Milestone 2.0–4.0A suites verified)\n";
+    // ================= MILESTONE 4.0B: DEDICATED SERVER CORE ARCHITECTURE =================
+
+    // 113. Schema v9 Migration, ServerRepository CRUD, Rename Without Moving Dir, Duplicate & Safe Delete
+    {
+        QTemporaryDir srvDir;
+        QString sid1, sidDup, origRoot;
+        {
+            hiko::AppState st(srvDir.path(), false);
+            CHECK(st.database().schemaVersion() == 9, "Fresh database initializes cleanly at schema v9");
+
+            // Create an existing account + profile to confirm zero interference
+            const QString accId = st.addLocalAccount("ServerOwner", "#72D6A0");
+            hiko::GameProfile gp; gp.name = "ClientProf"; gp.mcVersion = "1.21.1"; gp.loader = hiko::LoaderType::Fabric;
+            const QString pid = st.addProfile(gp, true);
+            CHECK(!accId.isEmpty() && !pid.isEmpty(), "Client account & profile created alongside server DB");
+
+            hiko::DedicatedServerRecord rec;
+            rec.name = "My Survival SMP";
+            rec.mcVersion = "1.21.1";
+            rec.loader = hiko::LoaderType::Fabric;
+            rec.loaderVersion = "0.18.4";
+            rec.minRamMb = 1024;
+            rec.maxRamMb = 2048;
+            rec.port = 25565;
+            rec.bindAddress = "127.0.0.1";
+            sid1 = st.serverRepository().createServer(rec);
+            CHECK(!sid1.isEmpty(), "Created dedicated server in SQLite");
+
+            const auto* loaded = st.serverRepository().findById(sid1);
+            CHECK(loaded && loaded->bindAddress == "127.0.0.1" && loaded->port == 25565
+                      && QDir(loaded->runtimeDir + "/mods").exists(),
+                  "Independent server directory & loopback-only default created");
+            origRoot = loaded->rootDir;
+
+            // Place a marker file inside runtimeDir -> rename must NOT move or lose it!
+            { QFile f(loaded->runtimeDir + "/marker.txt"); CHECK(f.open(QIODevice::WriteOnly), "Write marker"); f.write("KEEP"); }
+            CHECK(st.serverRepository().renameServer(sid1, "Renamed SMP"), "Renamed server cleanly");
+            const auto* renamed = st.serverRepository().findById(sid1);
+            CHECK(renamed && renamed->name == "Renamed SMP" && renamed->rootDir == origRoot
+                      && QFileInfo::exists(origRoot + "/server/marker.txt"),
+                  "Server rename preserved stable UUID and directory path on disk");
+
+            // Duplicate server -> deep copy with independent directory & incremented default port
+            sidDup = st.serverRepository().duplicateServer(sid1, "SMP Clone");
+            CHECK(!sidDup.isEmpty() && sidDup != sid1, "Duplicated server cleanly");
+            const auto* dup = st.serverRepository().findById(sidDup);
+            CHECK(dup && dup->rootDir != origRoot && dup->port == 25566
+                      && QFileInfo::exists(dup->runtimeDir + "/marker.txt"),
+                  "Duplicated server has independent directory & copied marker");
+
+            // Metadata-only delete keeps files; deleteLocalFiles=true removes directory safely
+            CHECK(st.serverRepository().deleteServer(sidDup, true) && !QDir(dup->rootDir).exists(),
+                  "Delete server with deleteLocalFiles=true removed server directory safely");
+            CHECK(QFileInfo::exists(origRoot + "/server/marker.txt"),
+                  "Deleting clone left original server untouched");
+        }
+        // Reopen DB -> confirm persistence + zero stale Running state
+        {
+            hiko::AppState st2(srvDir.path(), false);
+            CHECK(st2.dedicatedServers().size() == 1 && st2.dedicatedServers().first().name == "Renamed SMP",
+                  "Dedicated server persisted across restart");
+            CHECK(st2.serverProcessManager().serverState(sid1) == hiko::DedicatedServerState::NotInstalled
+                      && st2.runningServerCount() == 0,
+                  "Never persists a stale Running state across restart");
+        }
+    }
+
+    // 114. Interrupted Server Installation Recovery & Rollback Safety
+    {
+        QTemporaryDir recDir;
+        QString sid;
+        {
+            hiko::AppState st(recDir.path(), false);
+            hiko::DedicatedServerRecord r;
+            r.name = "InterruptedSrv"; r.mcVersion = "1.21.4"; r.loader = hiko::LoaderType::Vanilla;
+            r.installState = hiko::ServerInstallState::Installing;
+            sid = st.serverRepository().createServer(r);
+            const auto* created = st.serverRepository().findById(sid);
+            // Simulate an orphaned install-journal.json left by a crash mid-install + existing world
+            QDir().mkpath(created->runtimeDir + "/world");
+            { QFile f(created->runtimeDir + "/world/level.dat"); CHECK(f.open(QIODevice::WriteOnly), "Write world"); f.write("WORLD"); }
+            { QFile f(created->rootDir + "/install-journal.json"); CHECK(f.open(QIODevice::WriteOnly), "Write journal"); f.write("{\"phase\":\"downloading\"}"); }
+        }
+        {
+            hiko::AppState st2(recDir.path(), false);
+            const auto* rec = st2.serverRepository().findById(sid);
+            CHECK(rec && rec->installState == hiko::ServerInstallState::Failed,
+                  "Interrupted server installation recovered on startup and marked Failed (never falsely usable)");
+            CHECK(!QFileInfo::exists(rec->rootDir + "/install-journal.json")
+                      && QFileInfo::exists(rec->runtimeDir + "/world/level.dat"),
+                  "Orphaned install journal cleaned while existing world stayed intact");
+        }
+    }
+
+    // 115. Mojang downloads.server Parsing, Fabric Launcher URL & Loader-Specific Launch Commands
+    {
+        const QByteArray samplePkgJson = R"({
+            "id": "1.21.4",
+            "type": "release",
+            "mainClass": "net.minecraft.client.main.Main",
+            "assets": "19",
+            "assetIndex": {"id":"19","url":"https://piston-meta.mojang.com/v1/packages/a/19.json","sha1":"0123456789abcdef0123456789abcdef01234567","size":100,"totalSize":1000},
+            "downloads": {
+                "client": {"url":"https://piston-data.mojang.com/v1/objects/a/client.jar","sha1":"0123456789abcdef0123456789abcdef01234567","size":2000},
+                "server": {"url":"https://piston-data.mojang.com/v1/objects/b/server.jar","sha1":"fedcba9876543210fedcba9876543210fedcba98","size":50000000}
+            },
+            "javaVersion": {"component":"java-runtime-delta","majorVersion":21},
+            "arguments": {"game": ["--version", "${version_name}"], "jvm": ["-cp", "${classpath}"]},
+            "libraries": []
+        })";
+        hiko::VersionPackageMetadata meta;
+        CHECK(hiko::MinecraftMetadata::parseVersionPackageJson(samplePkgJson, &meta), "Parsed package JSON with server download");
+        CHECK(meta.serverJar.hasRemoteDownload()
+                  && meta.serverJar.url == "https://piston-data.mojang.com/v1/objects/b/server.jar"
+                  && meta.serverJar.sha1 == "fedcba9876543210fedcba9876543210fedcba98"
+                  && meta.serverJar.size == 50000000,
+              "Extracted official Mojang downloads.server URL, SHA-1, and size");
+
+        CHECK(hiko::ServerInstallerService::fabricServerLauncherUrl("26.3", "0.20.1", "1.1.2")
+                  == "https://meta.fabricmc.net/v2/versions/loader/26.3/0.20.1/1.1.2/server/jar",
+              "Built exact official Fabric server launcher URL");
+
+        // Build structured launch commands for Vanilla, Fabric, Forge, and NeoForge
+        QTemporaryDir cmdDir;
+        hiko::JavaRuntime j21;
+        j21.id = "j21"; j21.path = "/usr/bin/java"; j21.majorVersion = 21; j21.version = "21.0.5"; j21.verified = true;
+        j21.validationStatus = hiko::JavaValidationStatus::Valid;
+        hiko::MinecraftJavaRequirement req21; req21.recommendedMajor = 21; req21.minMajor = 21;
+
+        // Vanilla
+        const QString vanRt = cmdDir.path() + "/van";
+        QDir().mkpath(vanRt);
+        CHECK(makeZipArchive(vanRt + "/server.jar", {{"META-INF/MANIFEST.MF", "Main-Class: net.minecraft.bundler.Main\n"}}), "Mock vanilla server.jar");
+        hiko::DedicatedServerRecord sVan;
+        sVan.id = "s-van"; sVan.name = "Van"; sVan.mcVersion = "1.21.4"; sVan.loader = hiko::LoaderType::Vanilla;
+        sVan.runtimeDir = vanRt; sVan.minRamMb = 1024; sVan.maxRamMb = 2048; sVan.jvmArgs = "-XX:+UseG1GC";
+        const auto cVan = hiko::ServerProcessManager::buildLaunchCommand(sVan, {j21}, req21, {}, 16384);
+        CHECK(cVan.ok && cVan.arguments.contains("-jar") && cVan.arguments.contains("server.jar")
+                  && cVan.arguments.contains("nogui") && cVan.arguments.contains("-Xmx2048M") && cVan.warnings.isEmpty(),
+              "Vanilla launch command uses -jar server.jar nogui with exact RAM & zero warnings");
+
+        // Excessive RAM warning on 16 GB machine
+        sVan.maxRamMb = 14000;
+        const auto cWarn = hiko::ServerProcessManager::buildLaunchCommand(sVan, {j21}, req21, {}, 16384);
+        CHECK(cWarn.ok && !cWarn.warnings.isEmpty(), "Warned when server RAM leaves insufficient headroom for client + OS");
+
+        // Fabric
+        const QString fabRt = cmdDir.path() + "/fab";
+        QDir().mkpath(fabRt);
+        CHECK(makeZipArchive(fabRt + "/server.jar", {{"META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n"}}), "Mock base jar");
+        CHECK(makeZipArchive(fabRt + "/fabric-server-launch.jar", {{"META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n"}}), "Mock fabric jar");
+        hiko::DedicatedServerRecord sFab = sVan;
+        sFab.loader = hiko::LoaderType::Fabric; sFab.loaderVersion = "0.20.1"; sFab.runtimeDir = fabRt; sFab.maxRamMb = 2048;
+        const auto cFab = hiko::ServerProcessManager::buildLaunchCommand(sFab, {j21}, req21, {}, 16384);
+        CHECK(cFab.ok && cFab.arguments.contains("fabric-server-launch.jar") && cFab.arguments.contains("nogui"),
+              "Fabric launch command uses fabric-server-launch.jar nogui");
+
+        // NeoForge @unix_args.txt
+        const QString neoRt = cmdDir.path() + "/neo";
+        QDir().mkpath(neoRt + "/libraries/net/neoforged/neoforge/21.1.219");
+        { QFile f(neoRt + "/libraries/net/neoforged/neoforge/21.1.219/unix_args.txt"); CHECK(f.open(QIODevice::WriteOnly), "Write unix_args"); f.write("-cp foo\n"); }
+        hiko::DedicatedServerRecord sNeo = sVan;
+        sNeo.loader = hiko::LoaderType::NeoForge; sNeo.mcVersion = "1.21.1"; sNeo.loaderVersion = "21.1.219"; sNeo.runtimeDir = neoRt; sNeo.maxRamMb = 2048;
+        const auto cNeo = hiko::ServerProcessManager::buildLaunchCommand(sNeo, {j21}, req21, {}, 16384);
+        CHECK(cNeo.ok && cNeo.arguments.contains("@libraries/net/neoforged/neoforge/21.1.219/unix_args.txt")
+                  && !cNeo.arguments.contains("-jar") && cNeo.arguments.contains("nogui"),
+              "NeoForge launch command invokes @unix_args.txt directly instead of -jar");
+    }
+
+    // 116. server.properties Round-Trip Preserving Comments & Unknown Keys
+    {
+        QTemporaryDir pDir;
+        const QByteArray origProps =
+            "# Custom admin comment\n"
+            "motd=Original MOTD\n"
+            "server-port=25565\n"
+            "online-mode=true\n"
+            "custom-mod-setting=keep_this_value\n"
+            "unknown.extra.flag=42\n";
+        { QFile f(pDir.path() + "/server.properties"); CHECK(f.open(QIODevice::WriteOnly), "Write props"); f.write(origProps); }
+
+        hiko::ServerPropertiesDocument doc;
+        CHECK(hiko::ServerConfigService::loadPropertiesFile(pDir.path(), &doc), "Loaded existing server.properties");
+        auto cfg = doc.toConfig();
+        CHECK(cfg.motd == "Original MOTD" && cfg.serverPort == 25565 && cfg.onlineMode, "Parsed structured server.properties");
+        cfg.motd = "Updated MOTD";
+        cfg.maxPlayers = 20;
+        doc.applyConfig(cfg);
+        CHECK(hiko::ServerConfigService::savePropertiesFile(pDir.path(), doc), "Saved updated server.properties");
+
+        hiko::ServerPropertiesDocument doc2;
+        CHECK(hiko::ServerConfigService::loadPropertiesFile(pDir.path(), &doc2), "Reloaded server.properties");
+        const QByteArray raw = doc2.serialize();
+        CHECK(raw.contains("# Custom admin comment")
+                  && doc2.value("custom-mod-setting") == "keep_this_value"
+                  && doc2.value("unknown.extra.flag") == "42"
+                  && doc2.value("motd") == "Updated MOTD"
+                  && doc2.value("max-players") == "20",
+              "Preserved comments and unknown properties while updating structured settings");
+
+        // ensureInitialProperties does NOT overwrite existing file
+        hiko::ServerPropertiesConfig other; other.motd = "SHOULD_NOT_OVERWRITE";
+        CHECK(hiko::ServerConfigService::ensureInitialProperties(pDir.path(), other, false), "ensureInitialProperties succeeded");
+        hiko::ServerPropertiesDocument doc3;
+        hiko::ServerConfigService::loadPropertiesFile(pDir.path(), &doc3);
+        CHECK(doc3.value("motd") == "Updated MOTD", "Did not overwrite existing server.properties unnecessarily");
+    }
+
+    // 117. Explicit EULA Enforcement & Real TCP Port Conflict Detection
+    {
+        QTemporaryDir epDir;
+        hiko::AppState st(epDir.path(), false);
+        hiko::DedicatedServerRecord rec;
+        rec.name = "GuardSrv"; rec.mcVersion = "1.21.4"; rec.loader = hiko::LoaderType::Vanilla;
+        rec.eulaAccepted = false; rec.bindAddress = "127.0.0.1"; rec.port = 25599;
+        const QString sid = st.serverRepository().createServer(rec);
+        const auto* created = st.serverRepository().findById(sid);
+        CHECK(makeZipArchive(created->runtimeDir + "/server.jar", {{"META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n"}}), "Mock server jar");
+
+        // Refuses start when EULA not accepted (never silently writes eula=true!)
+        QString startErr;
+        CHECK(!st.serverProcessManager().startServer(sid, &startErr)
+                  && startErr.contains("EULA", Qt::CaseInsensitive)
+                  && !hiko::ServerConfigService::isEulaAcceptedOnDisk(created->runtimeDir),
+              "Blocked server launch when EULA was not accepted and did not silently write eula=true");
+
+        // Explicit EULA refusal writes eula=false
+        CHECK(hiko::ServerConfigService::writeEulaFile(created->runtimeDir, false)
+                  && !hiko::ServerConfigService::isEulaAcceptedOnDisk(created->runtimeDir),
+              "Explicit EULA refusal writes eula=false");
+
+        // Explicit EULA acceptance writes eula=true
+        CHECK(hiko::ServerConfigService::writeEulaFile(created->runtimeDir, true)
+                  && st.serverRepository().markEulaAccepted(sid, true)
+                  && hiko::ServerConfigService::isEulaAcceptedOnDisk(created->runtimeDir),
+              "Explicit EULA acceptance persisted cleanly");
+
+        // Real TCP port conflict detection via QTcpServer (blocks start without silently changing port!)
+        QTcpServer blocker;
+        CHECK(blocker.listen(QHostAddress::LocalHost, 0), "Bound ephemeral local port for conflict test");
+        const int busyPort = blocker.serverPort();
+        QString portErr;
+        CHECK(!hiko::ServerConfigService::checkPortAvailable("127.0.0.1", busyPort, &portErr)
+                  && portErr.contains("already in use", Qt::CaseInsensitive),
+              "Detected occupied TCP port accurately");
+        auto upd = *st.serverRepository().findById(sid);
+        upd.port = busyPort;
+        st.serverRepository().updateServer(upd);
+        startErr.clear();
+        CHECK(!st.serverProcessManager().startServer(sid, &startErr)
+                  && startErr.contains("Port", Qt::CaseInsensitive)
+                  && st.serverRepository().findById(sid)->port == busyPort,
+              "Blocked launch on occupied port without silently changing configured port");
+        blocker.close();
+        CHECK(hiko::ServerConfigService::checkPortAvailable("127.0.0.1", busyPort), "Port available again after closing blocker");
+    }
+
+    // 118. Readiness Detection, Console Command Sanitization, Live Stdin Delivery, Graceful Stop & Bounded Ring Buffer
+    {
+        CHECK(hiko::ServerProcessManager::isServerReadyLogLine(R"([14:22:01] [Server thread/INFO]: Done (3.412s)! For help, type "help")"),
+              "Recognized official Minecraft dedicated server Done readiness line");
+        CHECK(!hiko::ServerProcessManager::isServerReadyLogLine("[14:22:00] [Server thread/INFO]: Preparing spawn area: 45%"),
+              "Did not prematurely report Running during spawn preparation");
+
+        QString cleaned, cmdErr;
+        CHECK(hiko::ServerProcessManager::sanitizeConsoleCommand("  say hello world  ", &cleaned) && cleaned == "say hello world",
+              "Sanitized valid console command");
+        CHECK(!hiko::ServerProcessManager::sanitizeConsoleCommand("", &cleaned, &cmdErr), "Rejected empty command");
+        CHECK(!hiko::ServerProcessManager::sanitizeConsoleCommand("say hi\nstop", &cleaned, &cmdErr), "Rejected multiline command injection");
+
+        // Real process lifecycle test using a tiny python3 mock-server script (zero shell invocation!)
+        QTemporaryDir procDir;
+        hiko::AppState st(procDir.path(), false);
+        hiko::DedicatedServerRecord rec;
+        rec.name = "MockProcSrv"; rec.mcVersion = "1.21.4"; rec.loader = hiko::LoaderType::Vanilla;
+        rec.eulaAccepted = true; rec.bindAddress = "127.0.0.1"; rec.port = 25601;
+        const QString sid = st.serverRepository().createServer(rec);
+        const auto* created = st.serverRepository().findById(sid);
+        CHECK(hiko::ServerConfigService::writeEulaFile(created->runtimeDir, true), "Write EULA");
+        CHECK(makeZipArchive(created->runtimeDir + "/server.jar", {{"META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n"}}), "Mock server jar");
+
+        // Create a tiny executable script pretending to be Java so ServerProcessManager exercises real QProcess stdin/stdout/readiness/stop!
+        const QString fakeJava = procDir.path() + "/fake_java.sh";
+        {
+            QFile fj(fakeJava);
+            CHECK(fj.open(QIODevice::WriteOnly), "Write fake java script");
+            fj.write("#!/usr/bin/env python3\n"
+                     "import sys, time\n"
+                     "print('[12:00:00] [Server thread/INFO]: Starting minecraft server', flush=True)\n"
+                     "time.sleep(0.05)\n"
+                     "print('[12:00:01] [Server thread/INFO]: Done (0.050s)! For help, type \"help\"', flush=True)\n"
+                     "for line in sys.stdin:\n"
+                     "    cmd = line.strip()\n"
+                     "    if cmd == 'stop':\n"
+                     "        print('[12:00:02] [Server thread/INFO]: Stopping server', flush=True)\n"
+                     "        sys.exit(0)\n"
+                     "    print(f'[12:00:01] [Server thread/INFO]: ECHO:{cmd}', flush=True)\n");
+            fj.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        }
+        hiko::JavaRuntime fakeRt;
+        fakeRt.id = "fake-j21"; fakeRt.path = fakeJava; fakeRt.majorVersion = 21; fakeRt.version = "21.0.0";
+        fakeRt.verified = true; fakeRt.validationStatus = hiko::JavaValidationStatus::Valid;
+        st.javaRuntimes().push_back(fakeRt);
+
+        auto upd = *st.serverRepository().findById(sid);
+        upd.javaOverrideMode = hiko::JavaOverrideMode::ManualPath;
+        upd.javaPath = fakeJava;
+        st.serverRepository().updateServer(upd);
+
+        bool readyFired = false;
+        bool sawEcho = false;
+        bool stoppedFired = false;
+        QObject::connect(&st.serverProcessManager(), &hiko::ServerProcessManager::serverReady,
+                         &st, [&](const QString& s) { if (s == sid) readyFired = true; });
+        QObject::connect(&st.serverProcessManager(), &hiko::ServerProcessManager::consoleLineAdded,
+                         &st, [&](const QString& s, const hiko::ServerConsoleLine& l) {
+                             if (s == sid && l.text.contains("ECHO:say hiko_test")) sawEcho = true;
+                         });
+        QObject::connect(&st.serverProcessManager(), &hiko::ServerProcessManager::serverStopped,
+                         &st, [&](const QString& s, int code, bool crashed) {
+                             if (s == sid && code == 0 && !crashed) stoppedFired = true;
+                         });
+
+        QString sErr;
+        CHECK(st.serverProcessManager().startServer(sid, &sErr), "Started mock dedicated server QProcess");
+        // Duplicate launch blocked while starting/running!
+        QString dupErr;
+        CHECK(!st.serverProcessManager().startServer(sid, &dupErr), "Blocked duplicate launch of already-active server");
+
+        // Pump event loop until ready
+        {
+            QEventLoop l;
+            QTimer t; t.setInterval(50);
+            QObject::connect(&t, &QTimer::timeout, &l, [&]() { if (readyFired) l.quit(); });
+            QTimer::singleShot(5000, &l, &QEventLoop::quit);
+            t.start(); l.exec();
+        }
+        CHECK(readyFired && st.serverProcessManager().serverState(sid) == hiko::DedicatedServerState::Running
+                  && st.runningServerCount() == 1 && st.serverProcessManager().isServerLocked(sid),
+              "Transitioned Starting -> Running strictly on Done log marker and locked running server");
+
+        // Deliver interactive console command via stdin
+        CHECK(st.serverProcessManager().sendCommand(sid, "say hiko_test"), "Sent console command through stdin");
+        {
+            QEventLoop l;
+            QTimer t; t.setInterval(40);
+            QObject::connect(&t, &QTimer::timeout, &l, [&]() { if (sawEcho) l.quit(); });
+            QTimer::singleShot(3000, &l, &QEventLoop::quit);
+            t.start(); l.exec();
+        }
+        CHECK(sawEcho, "Verified console command delivered through running server stdin and echoed in console");
+
+        // Graceful shutdown via 'stop'
+        CHECK(st.serverProcessManager().stopServer(sid), "Initiated graceful server shutdown");
+        {
+            QEventLoop l;
+            QTimer t; t.setInterval(40);
+            QObject::connect(&t, &QTimer::timeout, &l, [&]() { if (stoppedFired) l.quit(); });
+            QTimer::singleShot(4000, &l, &QEventLoop::quit);
+            t.start(); l.exec();
+        }
+        CHECK(stoppedFired && st.serverProcessManager().serverState(sid) == hiko::DedicatedServerState::Stopped
+                  && st.runningServerCount() == 0 && !st.serverProcessManager().isServerLocked(sid),
+              "Graceful 'stop' saved & stopped server cleanly (exit 0) and released lock");
+    }
+
+    // 119. World Inspection, Unsafe Downgrade Warning, Isolated Copy Import & Multi-Dimension Export
+    {
+        QTemporaryDir wDir;
+        const QString clientWorld = wDir.path() + "/client_saves/AdventureWorld";
+        QDir().mkpath(clientWorld + "/region");
+        QDir().mkpath(clientWorld + "/DIM-1/region");
+        QDir().mkpath(clientWorld + "/DIM1/region");
+        QDir().mkpath(clientWorld + "/dimensions/custom_ns/sky");
+
+        // Build valid gzipped NBT level.dat for MC 1.21.4
+        QByteArray nbt;
+        auto writeBe16 = [&](quint16 v) { nbt.append(char((v >> 8) & 0xFF)); nbt.append(char(v & 0xFF)); };
+        auto writeStr = [&](const QByteArray& s) { writeBe16(static_cast<quint16>(s.size())); nbt.append(s); };
+        nbt.append(char(10)); writeStr(""); // Root compound
+        nbt.append(char(10)); writeStr("Data");
+        nbt.append(char(8)); writeStr("LevelName"); writeStr("AdventureWorld");
+        nbt.append(char(10)); writeStr("Version");
+        nbt.append(char(8)); writeStr("Name"); writeStr("1.21.4");
+        nbt.append(char(0)); // end Version
+        nbt.append(char(0)); // end Data
+        nbt.append(char(0)); // end Root
+        QByteArray gzNbt;
+        CHECK(hiko::ContentArchiveReader::gzipCompress(nbt, gzNbt), "Compress test level.dat");
+        { QFile f(clientWorld + "/level.dat"); CHECK(f.open(QIODevice::WriteOnly), "Write level.dat"); f.write(gzNbt); }
+        { QFile f(clientWorld + "/region/r.0.0.mca"); CHECK(f.open(QIODevice::WriteOnly), "Write overworld"); f.write("OVERWORLD_V1"); }
+        { QFile f(clientWorld + "/DIM-1/region/r.0.0.mca"); CHECK(f.open(QIODevice::WriteOnly), "Write nether"); f.write("NETHER_V1"); }
+        { QFile f(clientWorld + "/DIM1/region/r.0.0.mca"); CHECK(f.open(QIODevice::WriteOnly), "Write end"); f.write("END_V1"); }
+        { QFile f(clientWorld + "/dimensions/custom_ns/sky/marker.dat"); CHECK(f.open(QIODevice::WriteOnly), "Write custom dim"); f.write("SKY"); }
+
+        // Unsafe downgrade detection (1.21.4 world -> 1.20.1 server!)
+        const auto inspDown = hiko::ServerConfigService::inspectWorldSource(clientWorld, "1.20.1");
+        CHECK(inspDown.valid && inspDown.isUnsafeDowngrade && inspDown.hasNether && inspDown.hasEnd
+                  && inspDown.customDimensions.contains("custom_ns"),
+              "Detected unsafe world downgrade (1.21.4 -> 1.20.1) and preserved Nether/End/custom dimensions");
+
+        // Isolated copy into server -> mutate server copy -> verify client world SHA-256 unchanged!
+        const QString srvRt = wDir.path() + "/server_rt";
+        QDir().mkpath(srvRt);
+        const QString origHash = hiko::DownloadManager::computeFileSha1(clientWorld + "/region/r.0.0.mca");
+        CHECK(hiko::ServerConfigService::copyWorldToServer(clientWorld, srvRt, "world", true),
+              "Copied world cleanly into server directory");
+        { QFile f(srvRt + "/world/region/r.0.0.mca"); CHECK(f.open(QIODevice::WriteOnly | QIODevice::Truncate), "Mutate server world"); f.write("SERVER_MUTATED_V2"); }
+        CHECK(hiko::DownloadManager::computeFileSha1(clientWorld + "/region/r.0.0.mca") == origHash,
+              "Original client world file hash is 100% unchanged after server world mutation");
+
+        // Export server world ZIP -> verify all dimensions packaged cleanly
+        const QString zipOut = wDir.path() + "/exported_world.zip";
+        CHECK(hiko::ServerConfigService::exportServerWorldToZip(srvRt, "world", zipOut), "Exported server world ZIP");
+        const auto inspZip = hiko::ServerConfigService::inspectWorldSource(zipOut, "1.21.4");
+        CHECK(inspZip.valid && !inspZip.isUnsafeDowngrade && inspZip.hasNether && inspZip.hasEnd
+                  && inspZip.customDimensions.contains("custom_ns"),
+              "Exported world ZIP contains level.dat, DIM-1, DIM1, and custom dimensions");
+    }
+
+    // 120. Conservative Profile-to-Server Mod Analysis & Hash-Verified Client/Server Isolation
+    {
+        QTemporaryDir isoDir;
+        const QString profGame = isoDir.path() + "/client/game";
+        const QString srvRt = isoDir.path() + "/srv/server";
+        QDir().mkpath(profGame + "/mods");
+        QDir().mkpath(profGame + "/config");
+        QDir().mkpath(profGame + "/shaderpacks");
+        QDir().mkpath(srvRt + "/mods");
+
+        CHECK(makeZipArchive(profGame + "/mods/sodium.jar", {{"fabric.mod.json", R"({"schemaVersion":1,"id":"sodium","version":"0.8.13","name":"Sodium"})"}}), "Sodium jar");
+        CHECK(makeZipArchive(profGame + "/mods/waystones.jar", {{"fabric.mod.json", R"({"schemaVersion":1,"id":"waystones","version":"14.1.0","name":"Waystones"})"}}), "Waystones jar");
+        { QFile f(profGame + "/config/waystones-common.toml"); CHECK(f.open(QIODevice::WriteOnly), "Write cfg"); f.write("cost=1\n"); }
+        { QFile f(profGame + "/options.txt"); CHECK(f.open(QIODevice::WriteOnly), "Write options.txt"); f.write("fov:0.0\n"); }
+
+        hiko::InstalledContentItem mSod; mSod.type = hiko::LocalContentType::Mod; mSod.modId = "sodium"; mSod.relativePath = "mods/sodium.jar"; mSod.enabled = true;
+        hiko::InstalledContentItem mWay; mWay.type = hiko::LocalContentType::Mod; mWay.modId = "waystones"; mWay.relativePath = "mods/waystones.jar"; mWay.enabled = true;
+        const auto cands = hiko::ServerConfigService::analyzeProfileModsForServerCopy({mSod, mWay});
+        CHECK(cands.size() == 2 && !cands[0].selectedByDefault && cands[0].hint == hiko::ProfileModServerSideHint::LikelyClientOnly
+                  && cands[1].selectedByDefault,
+              "Conservative profile analysis unchecks known client-only rendering mods (Sodium) while keeping gameplay mods selectable");
+
+        const QString origCfgHash = hiko::DownloadManager::computeFileSha1(profGame + "/config/waystones-common.toml");
+        int copied = 0;
+        CHECK(hiko::ServerConfigService::copySelectedProfileContentToServer(
+                  profGame, srvRt, {"mods/waystones.jar"}, {"config/waystones-common.toml"}, &copied)
+                  && copied == 2,
+              "Copied selected mod and config cleanly into server");
+        CHECK(!QFileInfo::exists(srvRt + "/options.txt") && !QFileInfo::exists(srvRt + "/mods/sodium.jar"),
+              "Did not copy client options.txt or unselected client-only Sodium mod");
+
+        // Mutate server config -> client profile config hash MUST remain 100% identical!
+        { QFile f(srvRt + "/config/waystones-common.toml"); CHECK(f.open(QIODevice::WriteOnly | QIODevice::Truncate), "Edit server cfg"); f.write("cost=99\n"); }
+        CHECK(hiko::DownloadManager::computeFileSha1(profGame + "/config/waystones-common.toml") == origCfgHash,
+              "Client profile config hash 100% untouched after mutating server config");
+    }
+
+    // 121. Independent Server Mod Management & Missing Dependency Compatibility
+    {
+        QTemporaryDir smDir;
+        hiko::DedicatedServerRecord srv;
+        srv.id = "srv-mods"; srv.name = "ModSrv"; srv.mcVersion = "1.21.1"; srv.loader = hiko::LoaderType::Fabric; srv.loaderVersion = "0.18.4";
+        srv.rootDir = smDir.path(); srv.runtimeDir = smDir.path() + "/server";
+        QDir().mkpath(srv.runtimeDir + "/mods");
+
+        const QString srcJar = smDir.path() + "/waystones.jar";
+        CHECK(makeZipArchive(srcJar, {{"fabric.mod.json", R"({"schemaVersion":1,"id":"waystones","version":"14.1.0","name":"Waystones","depends":{"balm":"*"}})"}}),
+              "Create test server mod needing balm");
+        CHECK(hiko::ServerConfigService::addLocalServerMod(srv, srcJar), "Added local mod JAR to server");
+
+        auto mods = hiko::ServerConfigService::scanServerMods(srv);
+        CHECK(mods.size() == 1 && mods[0].modId == "waystones" && mods[0].enabled, "Scanned server mod cleanly");
+
+        // MissingDependencyService reuses v0.3.4 analyzer against synthetic server profile!
+        hiko::ProfileContentSnapshot snap;
+        snap.loaded = true;
+        snap.mods = mods;
+        const auto analysis = hiko::MissingDependencyService::analyzeProfileMissingDependencies(
+            hiko::ServerConfigService::makeSyntheticServerProfile(srv), snap);
+        CHECK(analysis.missingCount() == 1 && analysis.requirements.first().depModId == "balm",
+              "Server mod dependency analysis reused v0.3.4 MissingDependencyService and detected missing balm");
+
+        // Toggle disable / enable / remove
+        QString newRel;
+        CHECK(hiko::ServerConfigService::setServerModEnabled(srv, "mods/waystones.jar", false, &newRel)
+                  && newRel == "mods/waystones.jar.disabled",
+              "Disabled server mod cleanly");
+        CHECK(hiko::ServerConfigService::setServerModEnabled(srv, newRel, true, &newRel)
+                  && newRel == "mods/waystones.jar",
+              "Re-enabled server mod cleanly");
+        CHECK(hiko::ServerConfigService::removeServerMod(srv, "mods/waystones.jar")
+                  && hiko::ServerConfigService::scanServerMods(srv).isEmpty(),
+              "Removed server mod cleanly");
+    }
+
+    std::cout << "hiko_models_test PASSED (all 121 Milestone 2.0–4.0B suites verified)\n";
     return 0;
 }

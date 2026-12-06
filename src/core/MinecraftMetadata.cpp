@@ -220,6 +220,18 @@ bool MinecraftMetadata::parseVersionPackageJson(const QByteArray& rawJson,
         return false;
     }
 
+    // Optional Official Dedicated Server JAR download (downloads.server)
+    const QJsonObject serverObj = downloads.value("server").toObject();
+    if (!serverObj.isEmpty()) {
+        const QString surl = serverObj.value("url").toString().trimmed();
+        if (surl.startsWith("https://")) {
+            meta.serverJar.url = surl;
+            meta.serverJar.sha1 = serverObj.value("sha1").toString().trimmed().toLower();
+            meta.serverJar.size = static_cast<qint64>(serverObj.value("size").toDouble(0));
+            meta.serverJar.path = meta.id + "/server.jar";
+        }
+    }
+
     // Asset Index
     const QJsonObject aiObj = root.value("assetIndex").toObject();
     meta.assetIndex.id = aiObj.value("id").toString().trimmed();

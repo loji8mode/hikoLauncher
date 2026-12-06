@@ -71,6 +71,11 @@ QString DataPaths::sharedVersionJarPath(const QString& versionId) const {
     return dir.isEmpty() ? QString() : (dir + "/" + versionId + ".jar");
 }
 
+QString DataPaths::sharedVersionServerJarPath(const QString& versionId) const {
+    const QString dir = sharedVersionDir(versionId);
+    return dir.isEmpty() ? QString() : (dir + "/server.jar");
+}
+
 QString DataPaths::sharedLogConfigsDir() const { return sharedAssetsDir() + "/log_configs"; }
 QString DataPaths::sharedJavaDir() const { return sharedDir() + "/java"; }
 QString DataPaths::sharedLoadersDir() const { return sharedDir() + "/loaders"; }
@@ -127,6 +132,34 @@ QString DataPaths::providerSecretsFilePath() const { return databaseDir() + "/pr
 QString DataPaths::manifestCacheFilePath() const { return cacheDir() + "/mojang_version_manifest_v2.json"; }
 QString DataPaths::logsDir() const { return m_rootDir + "/logs"; }
 QString DataPaths::serversDir() const { return m_rootDir + "/servers"; }
+
+QString DataPaths::serverRootDir(const QString& serverId) const {
+    if (!isValidServerId(serverId)) return {};
+    return serversDir() + "/" + serverId;
+}
+
+QString DataPaths::serverRuntimeDir(const QString& serverId) const {
+    const QString root = serverRootDir(serverId);
+    return root.isEmpty() ? QString() : (root + "/server");
+}
+
+QString DataPaths::serverModsDir(const QString& serverId) const {
+    const QString rt = serverRuntimeDir(serverId);
+    return rt.isEmpty() ? QString() : (rt + "/mods");
+}
+
+QString DataPaths::serverConfigDir(const QString& serverId) const {
+    const QString rt = serverRuntimeDir(serverId);
+    return rt.isEmpty() ? QString() : (rt + "/config");
+}
+
+QString DataPaths::serverLogsDir(const QString& serverId) const {
+    const QString rt = serverRuntimeDir(serverId);
+    return rt.isEmpty() ? QString() : (rt + "/logs");
+}
+
+QString DataPaths::serverStagingDir() const { return cacheDir() + "/server_staging"; }
+
 QString DataPaths::backupsDir() const { return m_rootDir + "/backups"; }
 
 QString DataPaths::resolveManagedPath(const QString& storedPath) const {

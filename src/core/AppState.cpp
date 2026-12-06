@@ -36,7 +36,6 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
     m_contentProjects = MockData::createContentProjects();
     m_providers = MockData::createProviders();
     m_templates = MockData::createTemplates();
-    m_servers = MockData::createLocalServers();
     m_backups = MockData::createBackups();
     m_logs = MockData::createInitialLogs();
 
@@ -240,6 +239,32 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
     m_launcherService.setLocalSkinIntegration(m_skinService.get(), &m_contentService);
     m_skinService->cleanupOrphanedSkins();
     m_skinService->ensureDefaultSkinsCachedFromLocalJars();
+
+    // 2c. Real Dedicated Local Minecraft Server Subsystem (Milestone 4.0B)
+    m_serverRepo = std::make_unique<ServerRepository>(&m_database, &m_paths, this);
+    connect(m_serverRepo.get(), &ServerRepository::logMessage, this, &AppState::addLog);
+    connect(m_serverRepo.get(), &ServerRepository::serversChanged, this, &AppState::serversChanged);
+    if (m_database.isOpen()) {
+        QString srvErr;
+        if (!m_serverRepo->loadAll(&srvErr)) {
+            addLog(LogSeverity::Error, "Servers", srvErr);
+        } else {
+            addLog(LogSeverity::Info, "Servers",
+                   QString("Loaded %1 persistent local dedicated server(s) from SQLite.")
+                       .arg(m_serverRepo->servers().size()));
+        }
+    }
+    m_serverInstaller = std::make_unique<ServerInstallerService>(
+        &m_paths, m_serverRepo.get(), &m_versionService, &m_loaderMetaService, &m_javaService, &m_settings, this);
+    connect(m_serverInstaller.get(), &ServerInstallerService::logMessage, this, &AppState::addLog);
+    m_serverProcessManager = std::make_unique<ServerProcessManager>(
+        &m_paths, m_serverRepo.get(), m_serverInstaller.get(), &m_versionService, &m_javaService,
+        &m_settings, &m_systemInfo, this);
+    connect(m_serverProcessManager.get(), &ServerProcessManager::logMessage, this, &AppState::addLog);
+    connect(m_serverProcessManager.get(), &ServerProcessManager::serverStateChanged,
+            this, [this](const QString&, DedicatedServerState, const QString&) {
+                emit serversChanged();
+            });
     connect(m_modpackService.get(), &ModpackService::modpackInstallProgress, this,
             [this](const QString& statusText, int percent, const DownloadBatchProgress& prog) {
                 TaskItem* existing = nullptr;
@@ -655,8 +680,15 @@ int AppState::activeTransactionCount() const {
     }
     if (m_modpackService && m_modpackService->isBusy()) ++count;
     if (m_javaInstaller.isBusy()) ++count;
+    if (m_serverInstaller && m_serverInstaller->isInstalling()) ++count;
     if (m_launcherService.isBusy() && !m_launcherService.isRunningGame()) ++count;
     return count;
+}
+
+void AppState::stopAllDedicatedServersGracefully(int maxWaitMs) {
+    if (m_serverProcessManager) {
+        m_serverProcessManager->stopAllServersGracefully(maxWaitMs);
+    }
 }
 
 // ================= Real Persistent Account Management =================
@@ -965,11 +997,10 @@ LocalServer* AppState::findServer(const QString& id) {
 }
 
 int AppState::runningServerCount() const {
-    int count = 0;
-    for (const auto& s : m_servers) {
-        if (s.status == ServerStatus::Running || s.status == ServerStatus::Starting) ++count;
+    if (m_serverProcessManager) {
+        return m_serverProcessManager->runningServerCount();
     }
-    return count;
+    return 0;
 }
 
 int AppState::totalAllocatedRunningServerRamMb() const {

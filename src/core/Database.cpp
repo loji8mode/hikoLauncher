@@ -363,6 +363,34 @@ bool Database::runMigrations(QString* errorOut) {
         currentVer = 8;
     }
 
+    if (currentVer < 9) {
+        if (!db.transaction()) {
+            m_lastError = "Failed to start schema v9 migration transaction: " + db.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            return false;
+        }
+        if (!applyMigrationV9(db, errorOut)) {
+            db.rollback();
+            return false;
+        }
+        QSqlQuery mark(db);
+        mark.prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)");
+        mark.addBindValue(9);
+        mark.addBindValue(QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+        if (!mark.exec()) {
+            m_lastError = "Failed to record schema v9 migration: " + mark.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            db.rollback();
+            return false;
+        }
+        if (!db.commit()) {
+            m_lastError = "Failed to commit schema v9 migration: " + db.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            return false;
+        }
+        currentVer = 9;
+    }
+
     m_schemaVersion = currentVer;
     return true;
 }
@@ -799,6 +827,52 @@ bool Database::applyMigrationV8(QSqlDatabase& db, QString* errorOut) {
         m_lastError = "Schema v8 failed migrating existing custom skins: " + upd.lastError().text();
         if (errorOut) *errorOut = m_lastError;
         return false;
+    }
+    return true;
+}
+
+bool Database::applyMigrationV9(QSqlDatabase& db, QString* errorOut) {
+    // Additive migration v8 -> v9 (Milestone 4.0B):
+    // Dedicated local Minecraft servers persisted independently from client profiles.
+    // Never stores stale 'Running' state across unexpected restarts.
+    const QStringList ddl = {
+        R"(
+        CREATE TABLE IF NOT EXISTS dedicated_servers (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            mc_version TEXT NOT NULL,
+            loader_type INTEGER NOT NULL DEFAULT 0,
+            loader_version TEXT NOT NULL DEFAULT '',
+            server_dir TEXT NOT NULL,
+            java_override_mode INTEGER NOT NULL DEFAULT 0,
+            java_path TEXT NOT NULL DEFAULT '',
+            min_ram_mb INTEGER NOT NULL DEFAULT 1024,
+            max_ram_mb INTEGER NOT NULL DEFAULT 2048,
+            jvm_args TEXT NOT NULL DEFAULT '',
+            bind_address TEXT NOT NULL DEFAULT '127.0.0.1',
+            port INTEGER NOT NULL DEFAULT 25565,
+            eula_accepted INTEGER NOT NULL DEFAULT 0,
+            eula_accepted_at TEXT NOT NULL DEFAULT '',
+            install_state INTEGER NOT NULL DEFAULT 0,
+            world_name TEXT NOT NULL DEFAULT 'world',
+            source_profile_id TEXT NOT NULL DEFAULT '',
+            source_profile_name TEXT NOT NULL DEFAULT '',
+            imported_world_source TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            last_launched_at TEXT NOT NULL DEFAULT ''
+        )
+        )",
+        "CREATE INDEX IF NOT EXISTS idx_dedicated_servers_created ON dedicated_servers(created_at)"
+    };
+
+    QSqlQuery q(db);
+    for (const QString& sql : ddl) {
+        if (!q.exec(sql)) {
+            m_lastError = "Schema migration v9 failed: " + q.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            return false;
+        }
     }
     return true;
 }
