@@ -69,9 +69,14 @@ QString DirectoryOpener::queryDefaultDirectoryDesktopId() {
     if (!xdgMime.isEmpty()) {
         QProcess p;
         p.start(xdgMime, {"query", "default", "inode/directory"});
-        if (p.waitForFinished(1500) && p.exitStatus() == QProcess::NormalExit && p.exitCode() == 0) {
-            const QString out = QString::fromUtf8(p.readAllStandardOutput()).trimmed();
-            if (!out.isEmpty()) return out;
+        if (p.waitForStarted(1000)) {
+            if (!p.waitForFinished(1500)) {
+                p.kill();
+                p.waitForFinished(500);
+            } else if (p.exitStatus() == QProcess::NormalExit && p.exitCode() == 0) {
+                const QString out = QString::fromUtf8(p.readAllStandardOutput()).trimmed();
+                if (!out.isEmpty()) return out;
+            }
         }
     }
 

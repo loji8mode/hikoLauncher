@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
-project(hikoLauncher VERSION 0.3.2 LANGUAGES CXX)
+project(hikoLauncher VERSION 0.3.3 LANGUAGES CXX)
+
+include(GNUInstallDirs)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -19,6 +21,8 @@ set(HIKO_CORE_SOURCES
     src/core/BackendBoundary.h
     src/core/DataPaths.h
     src/core/DataPaths.cpp
+    src/core/ProcessSignalGuard.h
+    src/core/ProcessSignalGuard.cpp
     src/core/DirectoryOpener.h
     src/core/DirectoryOpener.cpp
     src/core/Database.h
@@ -166,6 +170,20 @@ add_executable(hikoLauncher
 )
 target_link_libraries(hikoLauncher PRIVATE hiko_core Qt6::Widgets Qt6::Gui Qt6::Svg)
 target_compile_options(hikoLauncher PRIVATE -Wall -Wextra)
+
+# Portable Linux freedesktop desktop entry & icon installation (no hardcoded personal paths)
+set(HIKO_DESKTOP_EXEC "hikoLauncher")
+configure_file(
+    ${CMAKE_CURRENT_SOURCE_DIR}/packaging/linux/org.hikolauncher.hikoLauncher.desktop.in
+    ${CMAKE_CURRENT_BINARY_DIR}/org.hikolauncher.hikoLauncher.desktop
+    @ONLY
+)
+install(TARGETS hikoLauncher RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/org.hikolauncher.hikoLauncher.desktop
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/assets/icons/hikolauncher-logo.svg
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps
+        RENAME org.hikolauncher.hikoLauncher.svg)
 
 # Automated unit & integration tests (isolated temporary data directories)
 enable_testing()

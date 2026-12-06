@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.5
+Type=Application
+Name=hikoLauncher
+GenericName=Minecraft Launcher
+Comment=Native Linux-first Minecraft Launcher
+Exec=@HIKO_DESKTOP_EXEC@
+Icon=org.hikolauncher.hikoLauncher
+Terminal=false
+Categories=Game;
+Keywords=Minecraft;Launcher;Mods;Modpacks;Fabric;Forge;NeoForge;
+StartupNotify=false
+StartupWMClass=org.hikolauncher.hikoLauncher

@@ -1,5 +1,6 @@
 #include "ArchiveExtractor.h"
 #include "DataPaths.h"
+#include "ProcessSignalGuard.h"
 
 #include <QDir>
 #include <QFile>
@@ -85,9 +86,23 @@ bool ArchiveExtractor::extractNativeJarSafely(const QString& jarPath,
         listProc.setProgram(unzipExe);
         listProc.setArguments({"-Z", jarPath});
         listProc.start();
-        if (!listProc.waitForFinished(15000) || listProc.exitStatus() != QProcess::NormalExit || listProc.exitCode() != 0) {
+        if (!listProc.waitForStarted(3000)) {
             if (errorOut) *errorOut = "Failed to inspect native JAR '" + jarPath + "': " +
-                                      QString::fromUtf8(listProc.readAllStandardError()).trimmed();
+                                      ProcessSignalGuard::describeProcessFailure("unzip (-Z)", listProc, false, false, 3000);
+            return false;
+        }
+        const bool listFin = listProc.waitForFinished(15000);
+        if (!listFin) {
+            listProc.kill();
+            listProc.waitForFinished(1000);
+            if (errorOut) *errorOut = "Failed to inspect native JAR '" + jarPath + "': " +
+                                      ProcessSignalGuard::describeProcessFailure("unzip (-Z)", listProc, true, false, 15000);
+            return false;
+        }
+        if (listProc.exitStatus() != QProcess::NormalExit || listProc.exitCode() != 0) {
+            if (errorOut) *errorOut = "Failed to inspect native JAR '" + jarPath + "': " +
+                                      ProcessSignalGuard::describeProcessFailure("unzip (-Z)", listProc, true, true, 15000,
+                                                                                 QString::fromUtf8(listProc.readAllStandardError()));
             return false;
         }
         const QString listing = QString::fromUtf8(listProc.readAllStandardOutput());
@@ -125,9 +140,23 @@ bool ArchiveExtractor::extractNativeJarSafely(const QString& jarPath,
     extProc.setProgram(unzipExe);
     extProc.setArguments(args);
     extProc.start();
-    if (!extProc.waitForFinished(30000) || extProc.exitStatus() != QProcess::NormalExit || extProc.exitCode() != 0) {
+    if (!extProc.waitForStarted(3000)) {
         if (errorOut) *errorOut = "Failed extracting native JAR '" + jarPath + "': " +
-                                  QString::fromUtf8(extProc.readAllStandardError()).trimmed();
+                                  ProcessSignalGuard::describeProcessFailure("unzip", extProc, false, false, 3000);
+        return false;
+    }
+    const bool extFin = extProc.waitForFinished(30000);
+    if (!extFin) {
+        extProc.kill();
+        extProc.waitForFinished(1000);
+        if (errorOut) *errorOut = "Failed extracting native JAR '" + jarPath + "': " +
+                                  ProcessSignalGuard::describeProcessFailure("unzip", extProc, true, false, 30000);
+        return false;
+    }
+    if (extProc.exitStatus() != QProcess::NormalExit || extProc.exitCode() != 0) {
+        if (errorOut) *errorOut = "Failed extracting native JAR '" + jarPath + "': " +
+                                  ProcessSignalGuard::describeProcessFailure("unzip", extProc, true, true, 30000,
+                                                                             QString::fromUtf8(extProc.readAllStandardError()));
         return false;
     }
     return true;

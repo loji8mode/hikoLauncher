@@ -1,4 +1,5 @@
 #include "JavaRuntimeService.h"
+#include "ProcessSignalGuard.h"
 
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -178,7 +179,7 @@ JavaRuntime JavaRuntimeService::probeExecutable(const QString& executablePath, J
     if (!proc.waitForStarted(1500)) {
         rt.validationStatus = JavaValidationStatus::ProbeFailed;
         rt.verified = false;
-        rt.statusMessage = "Failed to start Java executable: " + proc.errorString();
+        rt.statusMessage = ProcessSignalGuard::describeProcessFailure("Java probe", proc, false, false, 1500);
         return rt;
     }
 
@@ -195,7 +196,8 @@ JavaRuntime JavaRuntimeService::probeExecutable(const QString& executablePath, J
     if (proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0) {
         rt.validationStatus = JavaValidationStatus::ProbeFailed;
         rt.verified = false;
-        rt.statusMessage = QString("Java exited with code %1.").arg(proc.exitCode());
+        const QString snippet = QString::fromUtf8(output).trimmed().left(240);
+        rt.statusMessage = ProcessSignalGuard::describeProcessFailure("Java probe", proc, true, true, timeoutMs, snippet);
         return rt;
     }
 

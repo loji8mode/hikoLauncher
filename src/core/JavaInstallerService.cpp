@@ -1,4 +1,5 @@
 #include "JavaInstallerService.h"
+#include "ProcessSignalGuard.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -11,6 +12,7 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QStandardPaths>
+#include <QStorageInfo>
 #include <QSysInfo>
 #include <QUrl>
 #include <QUuid>
@@ -182,10 +184,56 @@ bool JavaInstallerService::validateTarListingEntry(const QString& listingLine, Q
 bool JavaInstallerService::extractTarGzSafely(const QString& archivePath,
                                               const QString& targetStagingDir,
                                               QString* errorOut) {
+    const QFileInfo archiveInfo(archivePath);
+    if (!archiveInfo.exists() || !archiveInfo.isFile()) {
+        if (errorOut) *errorOut = "Java archive file does not exist: " + archivePath;
+        return false;
+    }
+    if (archiveInfo.size() < 20) {
+        if (errorOut) *errorOut = QString("Downloaded Java archive is empty or truncated (%1 bytes).").arg(archiveInfo.size());
+        return false;
+    }
+
+    // Verify gzip compression header (RFC 1952 magic bytes 0x1F 0x8B) before invoking tar
+    {
+        QFile f(archivePath);
+        if (!f.open(QIODevice::ReadOnly)) {
+            if (errorOut) *errorOut = "Unable to open Java archive for format verification: " + archivePath;
+            return false;
+        }
+        const QByteArray magic = f.read(4);
+        if (magic.size() < 2 || static_cast<unsigned char>(magic[0]) != 0x1F || static_cast<unsigned char>(magic[1]) != 0x8B) {
+            if (errorOut) {
+                *errorOut = "Unsupported compression or invalid archive format: expected a gzip-compressed .tar.gz archive.";
+            }
+            return false;
+        }
+    }
+
     const QString tarExe = QStandardPaths::findExecutable("tar");
     if (tarExe.isEmpty()) {
         if (errorOut) *errorOut = "Required 'tar' executable was not found on PATH.";
         return false;
+    }
+
+    // Check available disk space before extraction (require at least 4x compressed size or 16 MiB minimum)
+    if (!QDir().mkpath(targetStagingDir)) {
+        if (errorOut) *errorOut = "Unable to create staging directory: " + targetStagingDir;
+        return false;
+    }
+    {
+        const QStorageInfo storage(targetStagingDir);
+        if (storage.isValid() && storage.bytesAvailable() >= 0) {
+            const qint64 minRequired = qMax<qint64>(archiveInfo.size() * 4, 16LL * 1024 * 1024);
+            if (storage.bytesAvailable() < minRequired) {
+                if (errorOut) {
+                    *errorOut = QString("Insufficient storage to extract Java runtime (%1 MB available, at least %2 MB recommended).")
+                                    .arg(storage.bytesAvailable() / (1024.0 * 1024.0), 0, 'f', 1)
+                                    .arg(minRequired / (1024.0 * 1024.0), 0, 'f', 1);
+                }
+                return false;
+            }
+        }
     }
 
     // 1. Inspect every archive entry BEFORE extracting anything to disk
@@ -194,8 +242,29 @@ bool JavaInstallerService::extractTarGzSafely(const QString& archivePath,
         listProc.setProgram(tarExe);
         listProc.setArguments({"-tzvf", archivePath});
         listProc.start();
-        if (!listProc.waitForFinished(30000) || listProc.exitStatus() != QProcess::NormalExit || listProc.exitCode() != 0) {
-            if (errorOut) *errorOut = "Failed to inspect Java archive contents: " + QString::fromUtf8(listProc.readAllStandardError()).trimmed();
+        if (!listProc.waitForStarted(5000)) {
+            if (errorOut) {
+                *errorOut = "Failed to inspect Java archive contents: " +
+                            ProcessSignalGuard::describeProcessFailure("tar (-tzvf)", listProc, false, false, 5000);
+            }
+            return false;
+        }
+        const bool finished = listProc.waitForFinished(30000);
+        if (!finished) {
+            listProc.kill();
+            listProc.waitForFinished(1000);
+            if (errorOut) {
+                *errorOut = "Failed to inspect Java archive contents: " +
+                            ProcessSignalGuard::describeProcessFailure("tar (-tzvf)", listProc, true, false, 30000);
+            }
+            return false;
+        }
+        const QString errTxt = QString::fromUtf8(listProc.readAllStandardError()).trimmed();
+        if (listProc.exitStatus() != QProcess::NormalExit || listProc.exitCode() != 0) {
+            if (errorOut) {
+                *errorOut = "Failed to inspect Java archive contents: " +
+                            ProcessSignalGuard::describeProcessFailure("tar (-tzvf)", listProc, true, true, 30000, errTxt);
+            }
             return false;
         }
         const QString listing = QString::fromUtf8(listProc.readAllStandardOutput());
@@ -214,17 +283,37 @@ bool JavaInstallerService::extractTarGzSafely(const QString& archivePath,
     }
 
     // 2. Extract safely into clean staging directory
-    if (!QDir().mkpath(targetStagingDir)) {
-        if (errorOut) *errorOut = "Unable to create staging directory: " + targetStagingDir;
-        return false;
-    }
-
     QProcess extProc;
     extProc.setProgram(tarExe);
     extProc.setArguments({"-xzf", archivePath, "-C", targetStagingDir, "--no-same-owner", "--no-same-permissions"});
     extProc.start();
-    if (!extProc.waitForFinished(120000) || extProc.exitStatus() != QProcess::NormalExit || extProc.exitCode() != 0) {
-        if (errorOut) *errorOut = "Archive extraction failed: " + QString::fromUtf8(extProc.readAllStandardError()).trimmed();
+    if (!extProc.waitForStarted(5000)) {
+        if (errorOut) {
+            *errorOut = "Archive extraction failed: " +
+                        ProcessSignalGuard::describeProcessFailure("tar (-xzf)", extProc, false, false, 5000);
+        }
+        return false;
+    }
+    const bool extFinished = extProc.waitForFinished(120000);
+    if (!extFinished) {
+        extProc.kill();
+        extProc.waitForFinished(1000);
+        if (errorOut) {
+            *errorOut = "Archive extraction failed: " +
+                        ProcessSignalGuard::describeProcessFailure("tar (-xzf)", extProc, true, false, 120000);
+        }
+        return false;
+    }
+    const QString extStderr = QString::fromUtf8(extProc.readAllStandardError()).trimmed();
+    if (extProc.exitStatus() != QProcess::NormalExit || extProc.exitCode() != 0) {
+        if (errorOut) {
+            if (extStderr.contains("No space left on device", Qt::CaseInsensitive)) {
+                *errorOut = "Insufficient storage while extracting Java archive: " + extStderr;
+            } else {
+                *errorOut = "Archive extraction failed: " +
+                            ProcessSignalGuard::describeProcessFailure("tar (-xzf)", extProc, true, true, 120000, extStderr);
+            }
+        }
         return false;
     }
     return true;
@@ -252,7 +341,7 @@ void JavaInstallerService::queryAvailableRuntime(int majorVersion, bool offlineM
     QNetworkRequest req((QUrl(urlStr)));
     req.setTransferTimeout(15000);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.2.1");
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.3.3");
 
     m_activeReply = m_nam.get(req);
     connect(m_activeReply, &QNetworkReply::finished, this, [this, majorVersion]() {
@@ -305,6 +394,19 @@ void JavaInstallerService::startInstall(const JavaInstallOffer& offer) {
     QDir().mkpath(m_paths->cacheDir());
     QDir().mkpath(m_paths->sharedJavaDir());
 
+    // Pre-flight storage check before downloading large Java archive
+    if (offer.sizeBytes > 0) {
+        const QStorageInfo cacheStorage(m_paths->cacheDir());
+        const qint64 neededBytes = qMax<qint64>(offer.sizeBytes * 5, 200LL * 1024 * 1024);
+        if (cacheStorage.isValid() && cacheStorage.bytesAvailable() >= 0 && cacheStorage.bytesAvailable() < neededBytes) {
+            emit installFailed(QString("Insufficient storage to download and extract Java %1 (%2 MB available, ~%3 MB recommended).")
+                                   .arg(offer.majorVersion)
+                                   .arg(cacheStorage.bytesAvailable() / (1024.0 * 1024.0), 0, 'f', 1)
+                                   .arg(neededBytes / (1024.0 * 1024.0), 0, 'f', 1));
+            return;
+        }
+    }
+
     const QString token = QUuid::createUuid().toString(QUuid::Id128).left(12);
     m_tempArchivePath = m_paths->cacheDir() + "/tmp-java-" + token + ".tar.gz";
     m_tempStagingDir = m_paths->sharedJavaDir() + "/.staging-" + token;
@@ -328,7 +430,7 @@ void JavaInstallerService::startInstall(const JavaInstallOffer& offer) {
     QNetworkRequest req((QUrl(offer.downloadUrl)));
     req.setTransferTimeout(60000);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.2.1");
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.3.3");
 
     m_activeReply = m_nam.get(req);
     connect(m_activeReply, &QNetworkReply::readyRead, this, [this, outFile]() {
@@ -368,6 +470,18 @@ void JavaInstallerService::startInstall(const JavaInstallOffer& offer) {
             return;
         }
         reply->deleteLater();
+
+        // 0. Verify downloaded size matches Adoptium metadata when known
+        const qint64 actualSize = QFileInfo(m_tempArchivePath).size();
+        if (offer.sizeBytes > 0 && actualSize != offer.sizeBytes) {
+            const QString err = QString("Downloaded Java archive size mismatch (expected %1 bytes, got %2 bytes).")
+                                    .arg(offer.sizeBytes).arg(actualSize);
+            cleanupTempFiles();
+            m_busy = false;
+            emit logMessage(LogSeverity::Error, "JavaInstall", err);
+            emit installFailed(err);
+            return;
+        }
 
         // 1. Verify SHA-256 against official Adoptium checksum
         emit stageChanged("Verifying SHA-256 integrity checksum...");

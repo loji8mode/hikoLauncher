@@ -1,5 +1,6 @@
 #include "ForgeInstallerProcessor.h"
 #include "DownloadManager.h"
+#include "ProcessSignalGuard.h"
 
 #include <QDir>
 #include <QFile>
@@ -342,11 +343,31 @@ bool ForgeInstallerProcessor::readZipEntryBytes(const QString& zipPath,
     }
     QProcess p;
     p.start(unzipExe, {"-p", zipPath, entryPath});
-    if (!p.waitForFinished(15000) || p.exitCode() != 0) {
+    if (!p.waitForStarted(3000)) {
         if (errorOut) {
             *errorOut = QString("Failed to read '%1' from archive '%2': %3")
                             .arg(entryPath, QFileInfo(zipPath).fileName(),
-                                 QString::fromUtf8(p.readAllStandardError()).trimmed());
+                                 ProcessSignalGuard::describeProcessFailure("unzip (-p)", p, false, false, 3000));
+        }
+        return false;
+    }
+    const bool fin = p.waitForFinished(15000);
+    if (!fin) {
+        p.kill();
+        p.waitForFinished(1000);
+        if (errorOut) {
+            *errorOut = QString("Failed to read '%1' from archive '%2': %3")
+                            .arg(entryPath, QFileInfo(zipPath).fileName(),
+                                 ProcessSignalGuard::describeProcessFailure("unzip (-p)", p, true, false, 15000));
+        }
+        return false;
+    }
+    if (p.exitStatus() != QProcess::NormalExit || p.exitCode() != 0) {
+        if (errorOut) {
+            *errorOut = QString("Failed to read '%1' from archive '%2': %3")
+                            .arg(entryPath, QFileInfo(zipPath).fileName(),
+                                 ProcessSignalGuard::describeProcessFailure("unzip (-p)", p, true, true, 15000,
+                                                                            QString::fromUtf8(p.readAllStandardError())));
         }
         return false;
     }
@@ -618,8 +639,11 @@ void ForgeInstallerProcessor::runNextStep() {
             const QString detail = m_stepOutputTail.isEmpty()
                                        ? "(no processor output)"
                                        : m_stepOutputTail.mid(qMax(0, m_stepOutputTail.size() - 10)).join('\n');
-            finishRun(false, QString("Installer processor %1/%2 (%3) failed with exit code %4:\n%5")
-                                 .arg(stepNum).arg(totalSteps).arg(taskLabel).arg(exitCode).arg(detail));
+            const QString reason = (status == QProcess::CrashExit)
+                                       ? QString("terminated abnormally (CrashExit, code %1)").arg(exitCode)
+                                       : QString("failed with exit code %1").arg(exitCode);
+            finishRun(false, QString("Installer processor %1/%2 (%3) %4:\n%5")
+                                 .arg(stepNum).arg(totalSteps).arg(taskLabel, reason, detail));
             return;
         }
 

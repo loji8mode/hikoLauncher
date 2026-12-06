@@ -3,6 +3,7 @@
 #include "core/ContentMetadataParser.h"
 #include "core/DependencyResolver.h"
 #include "core/DirectoryOpener.h"
+#include "core/ProcessSignalGuard.h"
 #include "core/RepoDirectProvider.h"
 #include "dialogs/ContentDetailDialog.h"
 #include "dialogs/ContentUpdateDialog.h"
@@ -41,14 +42,22 @@
 #include <iostream>
 
 int main(int argc, char* argv[]) {
+    // Normalize inherited POSIX SIGCHLD (SIG_IGN / SA_NOCLDWAIT / blocked) BEFORE Qt,
+    // QProcess, or any worker threads are initialized (§5-§6).
+    const hiko::SigchldInitReport sigchldReport =
+        hiko::ProcessSignalGuard::normalizeSigchldForChildProcesses();
+    if (!sigchldReport.ok) {
+        std::cerr << "[hikoLauncher WARNING] " << sigchldReport.errorMessage.toStdString() << "\n" << std::flush;
+    }
+
     QApplication app(argc, argv);
     app.setApplicationName("hikoLauncher");
-    app.setApplicationVersion("0.3.2");
+    app.setApplicationVersion("0.3.3");
     app.setOrganizationName("hikoLauncher-dev");
     app.setDesktopFileName("org.hikolauncher.hikoLauncher");
 
     QCommandLineParser parser;
-    parser.setApplicationDescription("hikoLauncher — Native Linux-first Minecraft Launcher (Milestone 3.0)");
+    parser.setApplicationDescription("hikoLauncher — Native Linux-first Minecraft Launcher (v0.3.3)");
     parser.addHelpOption();
     parser.addVersionOption();
 
@@ -84,7 +93,13 @@ int main(int argc, char* argv[]) {
     QCommandLineOption verifyM32Opt("verify-m32",
                                     "Run real Milestone 3.2 live modpack install/import/export, preset application, rollback & screenshot verification.",
                                     "dir");
+    QCommandLineOption verifySigchldOpt("verify-sigchld",
+                                        "Verify inherited SIGCHLD normalization, Java 21/25/27 detection, and optional isolated managed Java 25 installation.");
+    QCommandLineOption testManagedJava25Opt("test-managed-java25",
+                                            "When paired with --verify-sigchld and --data-dir, also run a real isolated Eclipse Temurin Java 25 install.");
     parser.addOption(verifyM32Opt);
+    parser.addOption(verifySigchldOpt);
+    parser.addOption(testManagedJava25Opt);
     parser.addOption(dataDirOpt);
     parser.addOption(startupUpdateOpt);
     parser.addOption(tourDirOpt);
@@ -99,6 +114,11 @@ int main(int argc, char* argv[]) {
 
     const QString customDataDir = parser.isSet(dataDirOpt) ? parser.value(dataDirOpt) : QString();
     hiko::AppState state(customDataDir, true);
+    if (!sigchldReport.ok) {
+        state.addLog(hiko::LogSeverity::Warning, "Startup", sigchldReport.errorMessage);
+    } else if (sigchldReport.normalized) {
+        state.addLog(hiko::LogSeverity::Info, "Startup", sigchldReport.summary);
+    }
     hiko::ThemeManager themeManager;
     themeManager.applyTheme(&app, state.settings());
 
@@ -3931,6 +3951,104 @@ int main(int argc, char* argv[]) {
             }
 
             std::cout << "[M31-VERIFY] ALL MILESTONE 3.1 LIVE VERIFICATIONS PASSED!\n" << std::flush;
+            win.forceCloseWithoutPrompt();
+            app.quit();
+        });
+    }
+
+    if (parser.isSet(verifySigchldOpt)) {
+        QTimer::singleShot(150, [&]() {
+            win.setSuppressModalPopups(true);
+            std::cout << "[SIGCHLD-VERIFY] ok=" << sigchldReport.ok
+                      << " normalized=" << sigchldReport.normalized
+                      << " wasIgnored=" << sigchldReport.wasIgnored
+                      << " wasBlocked=" << sigchldReport.wasBlocked
+                      << " summary=" << sigchldReport.summary.toStdString() << "\n" << std::flush;
+
+            QElapsedTimer jt;
+            jt.start();
+            state.javaService().scanNow();
+            const qint64 scanMs = jt.elapsed();
+
+            bool has21 = false, has25 = false, has27 = false;
+            for (const auto& rt : state.javaRuntimes()) {
+                std::cout << "[SIGCHLD-VERIFY] Java: " << rt.path.toStdString()
+                          << " ver=" << rt.version.toStdString()
+                          << " major=" << rt.majorVersion
+                          << " vendor=" << rt.vendor.toStdString()
+                          << " arch=" << rt.arch.toStdString()
+                          << " verified=" << rt.verified
+                          << " msg=" << rt.statusMessage.toStdString() << "\n" << std::flush;
+                if (rt.verified) {
+                    if (rt.majorVersion == 21) has21 = true;
+                    if (rt.majorVersion == 25) has25 = true;
+                    if (rt.majorVersion == 27) has27 = true;
+                }
+            }
+            std::cout << "[SIGCHLD-VERIFY] Java discovery took " << scanMs << " ms (21=" << has21
+                      << " 25=" << has25 << " 27=" << has27 << ").\n" << std::flush;
+
+            if (!has21 || !has25 || !has27) {
+                std::cerr << "[SIGCHLD-VERIFY] FAIL: Expected system Java 21, 25, and 27 to all validate!\n" << std::flush;
+                win.forceCloseWithoutPrompt();
+                app.exit(1);
+                return;
+            }
+
+            if (parser.isSet(testManagedJava25Opt)) {
+                if (customDataDir.isEmpty()) {
+                    std::cerr << "[SIGCHLD-VERIFY] FAIL: Refusing --test-managed-java25 without isolated --data-dir!\n" << std::flush;
+                    win.forceCloseWithoutPrompt();
+                    app.exit(1);
+                    return;
+                }
+                hiko::JavaInstallOffer offer25;
+                QString oErr;
+                {
+                    QEventLoop ol;
+                    QObject::connect(&state.javaInstaller(), &hiko::JavaInstallerService::offerReady, &ol,
+                                     [&](const hiko::JavaInstallOffer& o) { offer25 = o; ol.quit(); });
+                    QObject::connect(&state.javaInstaller(), &hiko::JavaInstallerService::offerFailed, &ol,
+                                     [&](const QString& err) { oErr = err; ol.quit(); });
+                    QTimer::singleShot(30000, &ol, &QEventLoop::quit);
+                    state.javaInstaller().queryAvailableRuntime(25, false);
+                    ol.exec();
+                }
+                if (!offer25.valid) {
+                    std::cerr << "[SIGCHLD-VERIFY] FAIL: Adoptium Java 25 offer query failed: " << oErr.toStdString() << "\n" << std::flush;
+                    win.forceCloseWithoutPrompt();
+                    app.exit(1);
+                    return;
+                }
+                std::cout << "[SIGCHLD-VERIFY] Adoptium Java 25 offer: " << offer25.semver.toStdString()
+                          << " (" << offer25.archiveName.toStdString() << ", " << offer25.sizeBytes << " bytes)\n" << std::flush;
+
+                bool ok25 = false;
+                QString iErr, installedExe, installedVer;
+                QElapsedTimer it;
+                it.start();
+                {
+                    QEventLoop il;
+                    QObject::connect(&state.javaInstaller(), &hiko::JavaInstallerService::installSucceeded, &il,
+                                     [&](const QString& exe, const QString& ver) { ok25 = true; installedExe = exe; installedVer = ver; il.quit(); });
+                    QObject::connect(&state.javaInstaller(), &hiko::JavaInstallerService::installFailed, &il,
+                                     [&](const QString& err) { ok25 = false; iErr = err; il.quit(); });
+                    QTimer::singleShot(300000, &il, &QEventLoop::quit);
+                    state.javaInstaller().startInstall(offer25);
+                    il.exec();
+                }
+                if (!ok25) {
+                    std::cerr << "[SIGCHLD-VERIFY] FAIL: Managed Java 25 install failed: " << iErr.toStdString() << "\n" << std::flush;
+                    win.forceCloseWithoutPrompt();
+                    app.exit(1);
+                    return;
+                }
+                std::cout << "[SIGCHLD-VERIFY] PASS: Isolated managed Java 25 installed & validated ("
+                          << installedVer.toStdString() << " at " << installedExe.toStdString()
+                          << " in " << it.elapsed() << " ms).\n" << std::flush;
+            }
+
+            std::cout << "[SIGCHLD-VERIFY] PASS: All SIGCHLD & Java checks succeeded!\n" << std::flush;
             win.forceCloseWithoutPrompt();
             app.quit();
         });

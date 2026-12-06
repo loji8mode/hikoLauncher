@@ -953,7 +953,7 @@ void MinecraftLauncherService::launchGameProcess(const BuiltLaunchCommand& cmd) 
             m_gameProcess = nullptr;
         }
 
-        const bool crashedExit = (status == QProcess::CrashExit) || (exitCode != 0 && !m_stopRequested);
+        const bool crashedExit = !m_stopRequested && ((status == QProcess::CrashExit) || (exitCode != 0));
         const auto report = analyzeFailureOutput(exitCode, crashedExit, m_recentOutputLines,
                                                  m_activeProfileCopy.gameDir, m_launchStartUtc);
 

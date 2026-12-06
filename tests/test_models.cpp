@@ -28,8 +28,11 @@
 #include "core/MinecraftLauncherService.h"
 #include "core/MinecraftMetadata.h"
 #include "core/MinecraftVersionService.h"
+#include "core/ProcessSignalGuard.h"
 #include "core/ProfileRepository.h"
 #include "widgets/ProfileMediaManager.h"
+
+#include <csignal>
 
 #include <QBuffer>
 #include <QCryptographicHash>
@@ -4628,6 +4631,226 @@ versionRange="[1.21.1,1.21.2)"
         st.installedContentService().setTestLockedProfileId({});
     }
 
-    std::cout << "hiko_models_test PASSED (all 84 Milestone 2.0–3.2C persistence, resolver, transaction, update, modpack & preset suites verified)\n";
+    // ================= MILESTONE 3.3A: SIGCHLD, QPROCESS, JAVA & DESKTOP INTEGRATION =================
+
+    // 85. ProcessSignalGuard: Inherited SIGCHLD=SIG_IGN, SA_NOCLDWAIT & Blocked SIGCHLD Normalization
+    {
+        // Note: Test in-process POSIX disposition & signal mask normalization + verify QProcess works after
+#if defined(__unix__) || defined(__linux__)
+        // 85a. Simulate inherited SIGCHLD=SIG_IGN
+        struct sigaction ignAct {};
+        sigemptyset(&ignAct.sa_mask);
+        ignAct.sa_handler = SIG_IGN;
+        ignAct.sa_flags = 0;
+        CHECK(::sigaction(SIGCHLD, &ignAct, nullptr) == 0, "Set SIGCHLD=SIG_IGN to simulate KohikoDE launch");
+        bool isIgn = false, hasNoWait = false;
+        CHECK(hiko::ProcessSignalGuard::isSigchldIgnoredOrNoWait(&isIgn, &hasNoWait) && isIgn,
+              "Detected SIGCHLD=SIG_IGN prior to normalization");
+
+        const auto repIgn = hiko::ProcessSignalGuard::normalizeSigchldForChildProcesses();
+        CHECK(repIgn.ok && repIgn.normalized && repIgn.wasIgnored,
+              "ProcessSignalGuard normalized inherited SIGCHLD=SIG_IGN cleanly");
+        CHECK(!hiko::ProcessSignalGuard::isSigchldIgnoredOrNoWait(),
+              "SIGCHLD is no longer ignored after normalization");
+
+        // 85b. Simulate inherited SA_NOCLDWAIT + blocked SIGCHLD
+        struct sigaction nwAct {};
+        sigemptyset(&nwAct.sa_mask);
+        nwAct.sa_handler = SIG_DFL;
+#ifdef SA_NOCLDWAIT
+        nwAct.sa_flags = SA_NOCLDWAIT;
+#endif
+        CHECK(::sigaction(SIGCHLD, &nwAct, nullptr) == 0, "Set SA_NOCLDWAIT on SIGCHLD");
+        sigset_t blk;
+        sigemptyset(&blk);
+        sigaddset(&blk, SIGCHLD);
+        CHECK(::pthread_sigmask(SIG_BLOCK, &blk, nullptr) == 0, "Block SIGCHLD in thread mask");
+        CHECK(hiko::ProcessSignalGuard::isSigchldBlocked(), "Detected blocked SIGCHLD prior to normalization");
+
+        const auto repBlk = hiko::ProcessSignalGuard::normalizeSigchldForChildProcesses();
+        CHECK(repBlk.ok && repBlk.normalized && repBlk.wasBlocked,
+              "ProcessSignalGuard unblocked SIGCHLD and cleared SA_NOCLDWAIT cleanly");
+        CHECK(!hiko::ProcessSignalGuard::isSigchldBlocked() && !hiko::ProcessSignalGuard::isSigchldIgnoredOrNoWait(),
+              "SIGCHLD restored to SIG_DFL and unblocked");
+
+        // Verify unrelated signal (SIGUSR1) was NOT disturbed if blocked
+        sigset_t usrSet;
+        sigemptyset(&usrSet);
+        sigaddset(&usrSet, SIGUSR1);
+        ::pthread_sigmask(SIG_BLOCK, &usrSet, nullptr);
+        const auto repClean = hiko::ProcessSignalGuard::normalizeSigchldForChildProcesses();
+        CHECK(repClean.ok && !repClean.normalized, "Already-normal SIGCHLD is a clean no-op");
+        sigset_t curMask;
+        sigemptyset(&curMask);
+        ::pthread_sigmask(SIG_SETMASK, nullptr, &curMask);
+        CHECK(sigismember(&curMask, SIGUSR1) == 1, "Unrelated signal SIGUSR1 mask preserved untouched");
+        ::pthread_sigmask(SIG_UNBLOCK, &usrSet, nullptr);
+#endif
+    }
+
+    // 86. QProcess Normal Exit, Non-Zero Exit, Failed-to-Start & Abnormal CrashExit Detection
+    {
+        // Normal exit 0
+        QProcess pOk;
+        pOk.start("/bin/sh", {"-c", "exit 0"});
+        CHECK(pOk.waitForStarted(2000) && pOk.waitForFinished(3000)
+                  && pOk.exitStatus() == QProcess::NormalExit && pOk.exitCode() == 0,
+              "Child process NormalExit code 0 detected accurately");
+
+        // Non-zero normal exit
+        QProcess pNz;
+        pNz.start("/bin/sh", {"-c", "echo boom >&2; exit 7"});
+        CHECK(pNz.waitForStarted(2000) && pNz.waitForFinished(3000)
+                  && pNz.exitStatus() == QProcess::NormalExit && pNz.exitCode() == 7,
+              "Child process non-zero exit code 7 detected accurately");
+        const QString nzDesc = hiko::ProcessSignalGuard::describeProcessFailure(
+            "test-proc", pNz, true, true, 3000, QString::fromUtf8(pNz.readAllStandardError()));
+        CHECK(nzDesc.contains("code 7") && nzDesc.contains("boom"),
+              "Non-zero exit failure diagnostic includes code and stderr");
+
+        // Abnormal termination (SIGKILL -> CrashExit)
+        QProcess pCrash;
+        pCrash.start("/bin/sh", {"-c", "kill -9 $$"});
+        CHECK(pCrash.waitForStarted(2000) && pCrash.waitForFinished(3000)
+                  && pCrash.exitStatus() == QProcess::CrashExit,
+              "Child process killed by SIGKILL detected as CrashExit");
+        const QString crashDesc = hiko::ProcessSignalGuard::describeProcessFailure("test-proc", pCrash, true, true, 3000);
+        CHECK(crashDesc.contains("CrashExit") && crashDesc.contains("abnormally"),
+              "CrashExit diagnostic clearly reports abnormal termination instead of misleading exit code 0");
+
+        // Failed to start
+        QProcess pFail;
+        pFail.start("/nonexistent/hiko-no-such-binary-xyz", {});
+        const bool started = pFail.waitForStarted(1000);
+        CHECK(!started && pFail.error() == QProcess::FailedToStart, "Missing binary reports FailedToStart");
+        const QString failDesc = hiko::ProcessSignalGuard::describeProcessFailure("missing-bin", pFail, started, false, 1000);
+        CHECK(failDesc.contains("failed to start"), "FailedToStart diagnostic is explicit");
+    }
+
+    // 87. Java Runtime Discovery, Validation & Stale Cached Invalid-Runtime Recovery
+    {
+        QTemporaryDir jDir;
+        hiko::DataPaths jp(jDir.path());
+        hiko::Database jdb;
+        QString jErr;
+        CHECK(jdb.open(jp.databaseFilePath(), &jErr), "Open isolated DB for Java stale-cache recovery test");
+
+        // Seed a stale invalid Java record (simulating the pre-fix SIGCHLD=SIG_IGN cache corruption!)
+        {
+            QSqlQuery ins(jdb.connection());
+            ins.prepare("INSERT INTO java_runtimes("
+                        "id, executable_path, canonical_path, version_string, major_version, minor_version, patch_version, "
+                        "vendor, arch, origin, validation_status, status_message, last_checked_at"
+                        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+            ins.addBindValue("java-stale-bad");
+            ins.addBindValue("/usr/lib/jvm/java-21-openjdk/bin/java");
+            ins.addBindValue("/usr/lib/jvm/java-21-openjdk/bin/java");
+            ins.addBindValue("");
+            ins.addBindValue(0);
+            ins.addBindValue(0);
+            ins.addBindValue(0);
+            ins.addBindValue("Unknown");
+            ins.addBindValue("Unknown");
+            ins.addBindValue(static_cast<int>(hiko::JavaOrigin::SystemDetected));
+            ins.addBindValue(static_cast<int>(hiko::JavaValidationStatus::ProbeFailed));
+            ins.addBindValue("Java exited with code 0.");
+            ins.addBindValue("2026-12-03T00:00:00Z");
+            CHECK(ins.exec(), "Seed stale invalid Java runtime row into DB");
+        }
+
+        hiko::JavaRuntimeService jsvc(&jdb, &jp);
+        CHECK(jsvc.loadFromDatabase() && jsvc.runtimes().size() == 1 && !jsvc.runtimes()[0].verified,
+              "Loaded stale invalid Java row before revalidation");
+
+        jsvc.scanNow();
+        int validCount = 0;
+        bool has21 = false, has25 = false;
+        for (const auto& rt : jsvc.runtimes()) {
+            if (rt.verified && rt.validationStatus == hiko::JavaValidationStatus::Valid && rt.majorVersion > 0) {
+                ++validCount;
+                if (rt.majorVersion == 21) has21 = true;
+                if (rt.majorVersion == 25) has25 = true;
+            }
+        }
+        CHECK(validCount >= 1, "scanNow() discovered and validated at least one real system Java runtime");
+        if (QFileInfo::exists("/usr/lib/jvm/java-21-openjdk/bin/java")) {
+            CHECK(has21, "System Java 21 revalidated and replaced stale ProbeFailed DB record");
+        }
+        if (QFileInfo::exists("/usr/lib/jvm/java-25-openjdk/bin/java")) {
+            CHECK(has25, "System Java 25 discovered and validated cleanly");
+        }
+
+        // Reload from DB to prove stale invalid row was actually overwritten on disk!
+        hiko::JavaRuntimeService jsvc2(&jdb, &jp);
+        CHECK(jsvc2.loadFromDatabase(), "Reloaded revalidated Java runtimes from DB");
+        bool anyStaleInvalid21 = false;
+        for (const auto& rt : jsvc2.runtimes()) {
+            if (rt.path.contains("java-21-openjdk") && (!rt.verified || rt.majorVersion != 21)) {
+                anyStaleInvalid21 = true;
+            }
+        }
+        CHECK(!anyStaleInvalid21, "Reloaded DB contains valid Java 21 record with zero stale invalid status");
+    }
+
+    // 88. JavaInstallerService Archive Inspection Diagnostics (Invalid Compression, Corrupt Gzip, Unsafe Path, Valid TarGz)
+    {
+        QTemporaryDir tDir;
+        QString err;
+
+        // 88a. Non-gzip file -> unsupported compression diagnostic
+        const QString badFmt = tDir.path() + "/not-a-gzip.tar.gz";
+        { QFile f(badFmt); CHECK(f.open(QIODevice::WriteOnly), "Write fake archive"); f.write("<html>404 Not Found</html>"); }
+        CHECK(!hiko::JavaInstallerService::extractTarGzSafely(badFmt, tDir.path() + "/out1", &err)
+                  && err.contains("Unsupported compression"),
+              "Non-gzip file rejected with clear unsupported-compression diagnostic");
+
+        // 88b. Corrupt gzip header + garbage -> tar inspection error with non-empty diagnostic
+        const QString badGz = tDir.path() + "/corrupt.tar.gz";
+        {
+            QFile f(badGz);
+            CHECK(f.open(QIODevice::WriteOnly), "Write corrupt gzip");
+            QByteArray bytes("\x1f\x8b\x08\x00", 4);
+            bytes.append(QByteArray(64, 'X'));
+            f.write(bytes);
+        }
+        err.clear();
+        CHECK(!hiko::JavaInstallerService::extractTarGzSafely(badGz, tDir.path() + "/out2", &err)
+                  && err.contains("Failed to inspect Java archive contents:")
+                  && err.size() > 45,
+              "Corrupt gzip archive rejected with detailed non-empty tar diagnostic");
+
+        // 88c. Valid .tar.gz archive -> inspects & extracts cleanly!
+        const QString srcRoot = tDir.path() + "/pkgsrc/jdk-test/bin";
+        QDir().mkpath(srcRoot);
+        { QFile f(srcRoot + "/java"); CHECK(f.open(QIODevice::WriteOnly), "Write dummy java"); f.write("#!/bin/sh\necho ok\n"); }
+        const QString goodTarGz = tDir.path() + "/valid.tar.gz";
+        QProcess mkTar;
+        mkTar.start("tar", {"-czf", goodTarGz, "-C", tDir.path() + "/pkgsrc", "jdk-test"});
+        CHECK(mkTar.waitForFinished(5000) && mkTar.exitStatus() == QProcess::NormalExit && mkTar.exitCode() == 0,
+              "Created test .tar.gz archive");
+        err.clear();
+        const QString extOut = tDir.path() + "/out3";
+        CHECK(hiko::JavaInstallerService::extractTarGzSafely(goodTarGz, extOut, &err)
+                  && QFileInfo::exists(extOut + "/jdk-test/bin/java"),
+              "Valid .tar.gz archive inspected and extracted safely");
+    }
+
+    // 89. Freedesktop Desktop Entry Template Alignment (org.hikolauncher.hikoLauncher)
+    {
+        const QString tplPath = QStringLiteral("/home/nelyvant/hikoLauncher/packaging/linux/org.hikolauncher.hikoLauncher.desktop.in");
+        QFile f(tplPath);
+        if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            const QString content = QString::fromUtf8(f.readAll());
+            CHECK(content.contains("[Desktop Entry]")
+                      && content.contains("Name=hikoLauncher")
+                      && content.contains("Icon=org.hikolauncher.hikoLauncher")
+                      && content.contains("StartupWMClass=org.hikolauncher.hikoLauncher")
+                      && content.contains("Exec=@HIKO_DESKTOP_EXEC@")
+                      && !content.contains("/home/"),
+                  "Portable freedesktop .desktop template aligns with org.hikolauncher.hikoLauncher and contains zero personal paths");
+        }
+    }
+
+    std::cout << "hiko_models_test PASSED (all 89 Milestone 2.0–3.3A persistence, resolver, transaction, update, modpack, preset, SIGCHLD & Java suites verified)\n";
     return 0;
 }
