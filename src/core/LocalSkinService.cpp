@@ -453,7 +453,7 @@ bool LocalSkinService::acquireDefaultSkinsFromOfficialMinecraft(MinecraftVersion
     QNetworkRequest req{QUrl(metaUrl)};
     req.setTransferTimeout(20000);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.3.4");
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.4.0");
 
     QNetworkReply* reply = m_nam.get(req);
     m_defaultMetaReply = reply;
@@ -1075,7 +1075,7 @@ bool LocalSkinService::fetchAndValidateSkinFromHttpsUrl(const QString& rawUrl, b
     QNetworkRequest req(url);
     req.setTransferTimeout(15000);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.3.4");
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.4.0");
 
     QNetworkReply* reply = m_nam.get(req);
     m_urlReply = reply;

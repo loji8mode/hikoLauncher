@@ -21,6 +21,7 @@
 #include "VerifyM33.h"
 #include "VerifyM34.h"
 #include "VerifyM40A.h"
+#include "VerifyM40D.h"
 #include "widgets/ProfileMediaManager.h"
 
 #include <QApplication>
@@ -55,12 +56,12 @@ int main(int argc, char* argv[]) {
 
     QApplication app(argc, argv);
     app.setApplicationName("hikoLauncher");
-    app.setApplicationVersion("0.3.4");
+    app.setApplicationVersion("0.4.0");
     app.setOrganizationName("hikoLauncher-dev");
     app.setDesktopFileName("org.hikolauncher.hikoLauncher");
 
     QCommandLineParser parser;
-    parser.setApplicationDescription("hikoLauncher — Native Linux-first Minecraft Launcher (v0.3.4)");
+    parser.setApplicationDescription("hikoLauncher — Native Linux-first Minecraft Launcher (v0.4.0)");
     parser.addHelpOption();
     parser.addVersionOption();
 
@@ -108,6 +109,9 @@ int main(int argc, char* argv[]) {
     QCommandLineOption verifyTrayNoTrayOpt("verify-tray-notray",
                                            "Run Stage 4.0A missing-system-tray fallback verification (for Xvfb / headless displays).",
                                            "dir");
+    QCommandLineOption verifyM40DOpt("verify-m40d",
+                                     "Run Stage 4.0D full multi-loader dedicated server, real multiplayer client connection, world/profile isolation & GUI verification (run inside xvfb-run with isolated --data-dir).",
+                                     "dir");
     QCommandLineOption verifySigchldOpt("verify-sigchld",
                                         "Verify inherited SIGCHLD normalization, Java 21/25/27 detection, and optional isolated managed Java 25 installation.");
     QCommandLineOption testManagedJava25Opt("test-managed-java25",
@@ -117,6 +121,7 @@ int main(int argc, char* argv[]) {
     parser.addOption(verifyM34Opt);
     parser.addOption(verifyTrayOpt);
     parser.addOption(verifyTrayNoTrayOpt);
+    parser.addOption(verifyM40DOpt);
     parser.addOption(verifySigchldOpt);
     parser.addOption(testManagedJava25Opt);
     parser.addOption(dataDirOpt);
@@ -4101,6 +4106,12 @@ int main(int argc, char* argv[]) {
         const QString outDirNT = parser.value(verifyTrayNoTrayOpt);
         QDir().mkpath(outDirNT);
         QTimer::singleShot(450, [&, outDirNT]() { runVerifyM40ATray(app, state, win, themeManager, outDirNT, true); });
+    }
+
+    if (parser.isSet(verifyM40DOpt)) {
+        const QString outDir40D = parser.value(verifyM40DOpt);
+        QDir().mkpath(outDir40D);
+        QTimer::singleShot(450, [&, outDir40D]() { runVerifyM40D(app, state, win, themeManager, outDir40D); });
     }
 
     return app.exec();

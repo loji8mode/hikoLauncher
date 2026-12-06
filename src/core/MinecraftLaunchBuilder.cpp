@@ -138,7 +138,7 @@ BuiltLaunchCommand MinecraftLaunchBuilder::buildCommand(const LaunchBuildInput& 
     QMap<QString, QString> vars;
     vars.insert("natives_directory", input.nativesDirectory);
     vars.insert("launcher_name", "hikoLauncher");
-    vars.insert("launcher_version", "0.3.4");
+    vars.insert("launcher_version", "0.4.0");
     vars.insert("classpath", classpathStr);
     vars.insert("classpath_separator", ":");
     vars.insert("library_directory", input.librariesDirectory);
@@ -231,6 +231,11 @@ BuiltLaunchCommand MinecraftLaunchBuilder::buildCommand(const LaunchBuildInput& 
         javaArgs.push_back(QString::number(cfg.windowWidth));
         javaArgs.push_back("--height");
         javaArgs.push_back(QString::number(cfg.windowHeight));
+    }
+
+    if (!input.quickPlayMultiplayer.trimmed().isEmpty()) {
+        javaArgs.push_back("--quickPlayMultiplayer");
+        javaArgs.push_back(input.quickPlayMultiplayer.trimmed());
     }
 
     // Reject any unresolved ${...} placeholders

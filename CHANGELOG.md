@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.4.0] — 2026-12-06 — Milestone 4.0: Local Dedicated Server Management & Native System Tray Integration
+
+### Added
+- **Native Linux System Tray Integration & Automatic Gameplay Hiding (`TrayVisibilityPolicy.h`, `TrayManager.h/.cpp`, `MainWindow.h/.cpp`, `SettingsPage.cpp`):**
+  - Native Qt 6 `QSystemTrayIcon` using the hikoLauncher logo (live-verified in Arch Linux / KohikoDE top bar under X11 and inherited `SIGCHLD=SIG_IGN`).
+  - Automatic launcher hiding strictly after Minecraft's `QProcess::started` fires (never during downloads, mod installs, Java setup, or confirmation dialogs), keeping process supervision, downloads, and logging active while suspending idle UI refreshes (`AppState::setUiSuspendedForTray()`).
+  - Automatic restoration on normal game exit (tracking multiple running games), launch failure, or crash; respects manual restore/hide actions; preserves window geometry/maximized state; avoids duplicate main windows; falls back safely to window minimization when no desktop tray exists; and prompts for confirmation before quitting while any game, dedicated server, or active transaction is running (never silently killing a dedicated server).
+  - Native context menu (`Show/Hide hikoLauncher`, `Running Games`, `Local Servers`, `Running Servers`, `Downloads`, `Quit hikoLauncher`) and live tooltip.
+  - 5 persistent tray settings in **Settings → General** (`Enable system tray integration` [ON], `Hide launcher to tray when Minecraft starts` [ON], `Restore launcher when Minecraft exits` [ON], `Minimize to tray` [OFF], `Close window to tray` [OFF]) with live tray availability diagnostics.
+- **Widget-Free Dedicated Server Core Architecture (`ServerModels.h`, `ServerRepository.*`, `ServerConfigService.*`, `ServerInstallerService.*`, `ServerProcessManager.*`, SQLite Schema v9):**
+  - Additive transactional SQLite **schema v8 → v9** migration adding `dedicated_servers` (preserving all existing accounts, skins, profiles, presets, and pins; never persisting stale `Running` state; recovering interrupted `Installing` journals on startup).
+  - Strict client/server isolation under `<dataRoot>/servers/<server-uuid>/server/` with independently editable display names.
+  - Official dedicated server installation for **Vanilla** (SHA-1 verified Mojang `server.jar`), **Fabric** (Mojang `server.jar` + official `fabric-server-launch.jar` + `fabric-server-launcher.properties`), **Forge** (`--installServer` processors + `unix_args.txt`), and **NeoForge** (`--installServer` processors + `unix_args.txt`).
+  - Explicit Minecraft EULA enforcement (`https://aka.ms/MinecraftEULA`; never silently writes `eula=true`).
+  - Safe defaults (`127.0.0.1` loopback binding, `online-mode=true`), `QTcpServer` pre-launch port conflict checks, round-trip `server.properties` preserving comments and unknown keys, Java selection + RAM headroom warnings, direct structured launch (`@unix_args.txt nogui` without shell wrapper scripts), `Done (...)! For help` readiness detection, interactive stdin console with bounded `1,500`-line ring buffer + persistent full disk logs, graceful `stop` shutdown, and explicit single-PID `Force Stop`.
+  - World NBT inspection, unsafe-downgrade detection, isolated world copy import, multi-dimension `.zip` export, conservative profile-to-server mod/config copy analysis (flagging client-only mods unchecked by default), and independent server mod management (`+ Add Local JAR`, Modrinth search blocking `server_side=unsupported`, enable/disable, remove, and `Install Missing Dependencies`).
+- **Local Servers Master-Detail GUI & 3-Mode Creation Wizard (`LocalServersPage.*`, `CreateServerWizard.*`):**
+  - Replaced prototype server page with a real master-detail workspace featuring 6 management tabs (**Console**, **Configuration**, **Java & Memory**, **Worlds**, **Mods**, **Logs**).
+  - Implemented 3-step `CreateServerWizard` supporting **From Scratch**, **From Existing Client Profile**, and **From Existing World** (profile world, folder, or `.zip`).
+- **Client Quick Play Support & Verification Harnesses (`MinecraftLaunchBuilder.*`, `MinecraftLauncherService.*`, `VerifyM40A.*`, `VerifyM40D.*`):**
+  - Added optional `--quickPlayMultiplayer` support for Minecraft 1.20+ client launches.
+  - Expanded automated test suite from 107 to **121 suites** (`0` compiler warnings, `0` runtime warnings).
+  - Added `--verify-tray`, `--verify-tray-notray`, and `--verify-m40d` verification harnesses.
+
+### Fixed
+- Dispatched `ServerInstallerService::startInstall()` asynchronously via `QTimer::singleShot(0, ...)` so warm-cached installs never emit `installFinished` re-entrantly before `startInstall()` returns.
+- Fixed UI polish issues caught via visual inspection across Dark, Light, and `1024×640` layouts (`Java && Memory` tab escaping, high-contrast EULA hyperlink, two-row Mods toolbar, compact header/list layout).
+
+### Verified Live (Arch Linux / KohikoDE — 18 Visually Inspected Screenshots)
+- Verified real KohikoDE system tray icon, context menu, gameplay auto-hide/auto-restore, manual restore, failure visibility, disabled settings, and headless `Xvfb` no-tray fallback (`tray_01..05.png`).
+- Verified 6 real dedicated servers and 5 real Minecraft client multiplayer connections end-to-end under inherited `SIGCHLD=SIG_IGN`: **Vanilla `1.21.4`** (with console mutations, restart persistence & F2 in-game screenshot), **Imported World (`1.21.4`)** (with unsafe downgrade guard, ZIP export & 22-file SHA-1 client isolation), **Fabric `26.3`** (`ferritecore`), **Fabric `1.21.1` from client profile** (`Sodium` excluded, `Waystones`+`Balm`+`Fabric API`, strict SHA-1 isolation & F2 in-game screenshot), **Forge `1.20.1`** (Managed Java 17 + `--installServer` + `@unix_args.txt` + `Waystones`+`Balm`), and **NeoForge `1.21.1`** (Java 21 + `--installServer` + `@unix_args.txt` + `Waystones`+`Balm`), with `0 bytes` leftover staging (`m40_01..13.png`).
+- Archived all 18 verified screenshots in `archives/screenshots-m4.0/`.
+
 ## [0.3.4] — 2026-12-06 — Milestone 3.4: Accurate Minecraft Skin Rendering and Missing Dependency Installation
 
 ### Fixed

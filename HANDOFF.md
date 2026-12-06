@@ -4,23 +4,29 @@ Use this document to resume development cleanly in any new conversation without 
 
 ## 1. Project Overview & Checkpoints
 
-- **Repository:** `https://github.com/loji8mode/hikoLauncher` (official website maintained separately in `gh-pages`)
-- **Current Version & Tag:** **`v0.3.4`** — `milestone-3.4-skins-dependency-installation`
-- **Milestone 3.4 Local Stage Checkpoints on `main`:**
-  - `milestone-3.4a-accurate-skins` (`76d8a9b`) — `SkinModelGeometry.h`, perspective-correct Z-buffered 3D `SkinPreviewWidget`, all 9 authentic official default characters extracted from official Minecraft client JARs, exact Mojang `DefaultPlayerSkin` UUID algorithm, SQLite schema v8, `AccountSkinDialog` default character selector (`102` suites)
-  - `milestone-3.4b-missing-dependencies` (`0a5e12e`) — `MissingDependencyService`, `MissingDependenciesDialog`, Browse profile-wide + per-mod + Bulk `Install Missing Dependencies`, unified `DependencyResolver` + `ContentTransactionService` execution (`107` suites)
-  - `milestone-3.4-skins-dependency-installation` (`v0.3.4`) — MC-prefixed/loader-suffixed Modrinth version normalization, `AccountSkinDialog` polish, full 4-loader live verification (`--verify-m34`), pixel-for-pixel preview vs in-game skin comparisons, updated docs, clean source archive, and Gitleaks audit (`107` suites)
-- **Isolated Data Directory:** `~/.local/share/hikoLauncher-dev/` (`database/hiko.sqlite` **schema v8**; `skins/<accountId>.png` and `skins/defaults/{wide,slim}/`; `provider_secrets.ini` `0600` when CurseForge key configured; `shared/{versions,libraries,assets,log_configs,java,loaders/{fabric,forge,neoforge}}/`; `profiles/<uuid>/{game,natives,logs}/`; `presets/<id>/files/`; `cache/{content_icons,remote_media,staging,modpack_staging,journals}/`; overridable with `--data-dir <path>`)
-- **Local Source Archive (`archives/`, gitignored):**
-  - `archives/hikoLauncher-milestone3.4-src.tar.gz` (Final `v0.3.4` clean source archive — verified zero proprietary Minecraft textures, personal skins, DBs, JARs, credentials, or build artifacts)
-- **Milestone 3.4 Verification Screenshots (`archives/screenshots-m3.4/`, gitignored):**
-  - 5 authentic default & asymmetric Classic/Slim preview screenshots (`skin_01..05`), 3 Browse Missing Dependencies UI screenshots (`browse_01..03`), and 2 real Minecraft `1.21.1` in-game third-person F5/F2 comparison screenshots (`in_game_01_asymmetric_classic_comparison.png`, `in_game_02_asymmetric_slim_comparison.png`).
+- **Repository:** `https://github.com/loji8mode/hikoLauncher` (official website maintained separately in `gh-pages`; **nothing pushed yet** pending user review)
+- **Current Version & Tag:** **`v0.4.0`** — `milestone-4.0-local-servers`
+- **Milestone 4.0 Local Stage Checkpoints on `main`:**
+  - `milestone-4.0a-system-tray` (`9b18841`) — Native Qt 6 `QSystemTrayIcon` (`TrayManager`), widget-free `TrayVisibilityPolicy`, gameplay auto-hide strictly on `QProcess::started`, auto-restore on exit/failure/crash, multi-game tracking, manual restore respect, missing-tray fallback, 5 persistent tray settings in Settings → General, active-operation quit confirmation, hidden-UI suspension, real KohikoDE live verification + 5 screenshots (`112` suites)
+  - `milestone-4.0b-server-core` (`f81db49`) — Additive SQLite **schema v9** (`dedicated_servers`), widget-free `ServerModels.h`, `ServerRepository`, `ServerConfigService`, `ServerInstallerService`, `ServerProcessManager`, isolated `<dataRoot>/servers/<uuid>/server/` storage, official Vanilla/Fabric/Forge/NeoForge installation & launch commands (`@unix_args.txt nogui`), explicit EULA enforcement, loopback-only default, port-conflict detection, round-trip `server.properties`, interactive console + disk logs, world import/export & profile copy analysis (`121` suites)
+  - `milestone-4.0c-server-management-gui` (`07d9ea6`) — Complete master-detail `LocalServersPage` (Console, Configuration, Java & Memory, Worlds, Mods, Logs) and 3-mode `CreateServerWizard` (From Scratch, From Existing Profile, From Existing World) (`121` suites)
+  - `milestone-4.0-local-servers` (`v0.4.0`) — Version bump to `0.4.0`, warm-cache async dispatch fix in `ServerInstallerService`, optional `--quickPlayMultiplayer` client launch support, UI polish fixes from visual inspection, full 6-part live verification (`--verify-m40d`) across Vanilla `1.21.4`, World Import & SHA-1 isolation, Fabric `26.3`, Fabric `1.21.1` (from profile), Forge `1.20.1` (managed Java 17), and NeoForge `1.21.1` with real multiplayer client connections, 18 visually inspected screenshots, updated docs, clean source archive, and Gitleaks audit (`121` suites)
+- **Isolated Data Directory:** `~/.local/share/hikoLauncher-dev/` (`database/hiko.sqlite` **schema v9**; `servers/<uuid>/server/`; `profiles/<uuid>/{game,natives,logs}/`; `shared/{versions,libraries,assets,log_configs,java,loaders/}/`; `skins/`; `presets/`; `cache/`; `logs/`; overridable with `--data-dir <path>`)
+- **Local Source Archives (`archives/`, gitignored):**
+  - `archives/hikoLauncher-milestone4.0a-src.tar.gz`
+  - `archives/hikoLauncher-milestone4.0b-src.tar.gz`
+  - `archives/hikoLauncher-milestone4.0c-src.tar.gz`
+  - `archives/hikoLauncher-milestone4.0-src.tar.gz` (Final `v0.4.0` clean source archive — audited zero JARs, DBs, proprietary textures, worlds, credentials, or build artifacts)
+- **Milestone 4.0 Verification Screenshots (`archives/screenshots-m4.0/`, gitignored):**
+  - 5 real KohikoDE system tray screenshots (`tray_01..05.png`)
+  - 11 Local Servers & CreateServerWizard GUI screenshots in Dark, Light, and Narrow `1024×640` layouts (`m40_01..11.png`)
+  - 2 real in-game Minecraft F2 multiplayer screenshots connected to local dedicated servers (`m40_12_ingame_vanilla_multiplayer.png`, `m40_13_ingame_modded_multiplayer.png`)
 
-## 2. Exact Current State (`v0.3.4`)
+## 2. Exact Current State (`v0.4.0`)
 
-- **Accurate 3D Minecraft Skin Rendering Complete:** Exact Minecraft Java Edition `PlayerModel` 32u geometry & `ModelPart$Cube` 6-face UVs rendered with a pure-C++20 perspective-correct Z-buffered software rasterizer (1:1 aspect ratio, nearest-neighbor sampling, double-sided outer layers); all 18 official default skin variants extracted locally from official Minecraft client JARs (never redistributed in GPL repo); exact Mojang UUID selection; pixel-for-pixel verified against real in-game rendering for both Classic (`4px`) and Slim (`3px`) asymmetric skins.
-- **Browse `Install Missing Dependencies` Complete:** Profile-wide button, Bulk menu entry, per-mod context menu action, and rich dependency tooltips targeting the selected Browse profile, reusing `DependencyResolver` and `ContentTransactionService` with full confirmation preview, disabled-mod re-enabling, incompatible-version updates, pin respect, conflict safety, built-in/embedded skipping, and honest unresolved reporting.
-- **Verification Complete:** `107/107` automated suites (`0` compiler warnings, `0` runtime warnings), `5/5` live verification parts across **Fabric `26.3`**, **Fabric `1.21.1`**, **Forge `1.20.1`**, and **NeoForge `1.21.1`**, 10 visually inspected screenshots, and clean full-history `gitleaks` audit.
+- **System Tray Integration Complete:** Native `QSystemTrayIcon` verified live on Arch Linux / KohikoDE under inherited `SIGCHLD=SIG_IGN` and in headless `Xvfb` (no-tray fallback).
+- **Local Dedicated Server Management Complete:** Real independent Vanilla, Fabric, Forge, and NeoForge dedicated servers with 3 creation modes, explicit EULA acceptance, loopback-only defaults, port conflict checks, round-trip `server.properties`, Java/RAM configuration, interactive console & disk logs, worlds import/export/switch, and independent server mod management.
+- **Verification Complete:** `121/121` automated suites (`0` compiler warnings, `0` runtime warnings), live KohikoDE tray verification, 6/6 live multi-loader server & real Minecraft multiplayer client connection tests, strict SHA-1 hash isolation proofs, 18 visually inspected screenshots, and clean full-history `gitleaks` audit.
 
 ## 3. Quick Build, Test & Run Commands
 
@@ -32,14 +38,17 @@ ctest --test-dir build --output-on-failure -V
 ```
 
 Optional verification flags:
-- `--data-dir <path>` — Completely isolated SQLite DB, skins, caches, journals, secrets, profiles, and `settings.ini`.
-- `--verify-m34 <dir>` — Full Milestone 3.4 live verification (official default skins, 4-loader missing dependency installs, real launches, and preview vs in-game skin screenshots).
-- `--verify-sigchld [--test-managed-java25]` — Verify `SIGCHLD` normalization, Java discovery, and optional isolated managed Java 25 install.
+- `--data-dir <path>` — Completely isolated SQLite DB, servers, profiles, skins, caches, journals, secrets, and `settings.ini`.
+- `--verify-tray <dir>` / `--verify-tray-notray <dir>` — Native KohikoDE tray & missing-tray fallback verification.
+- `--verify-m40d <dir>` — Full Milestone 4.0 multi-loader dedicated server, real client multiplayer connection, isolation & GUI verification (run inside `xvfb-run` with an isolated `--data-dir`).
 
-## 4. Next Milestone — Milestone 4.0 (After User Review & Approval)
+## 4. Next Milestones — Milestone 4.1+ (After User Review & Approval)
 
-1. **Milestone 4.0 — Local Dedicated Minecraft Server Management:**
-   - Replace the prototype `LocalServersPage` backend with real widget-free `hiko_core` dedicated server management (`QProcess` server lifecycle, Vanilla/Fabric/Forge/NeoForge server setup, EULA explicit user acceptance, real server-only CPU/RAM telemetry, live server console & command input, profile-to-server mod synchronization, and world/server backups).
+1. **Milestone 4.1 — Advanced Dedicated Server Features:**
+   - Automatic client-only mod filtering via provider metadata & JAR side inspection.
+   - ZeroTier / LAN remote-play integration & connection sharing helpers.
+   - Real-time server-only CPU/RAM telemetry graphs & player management UI (`ops.json`, `whitelist.json`, `banned-players.json`).
+   - Scheduled world/server backups and optional detached server hosting policy.
 2. **Future Milestones:**
+   - Microsoft OAuth device-code authentication (enabling official online-mode multiplayer accounts without `online-mode=false`).
    - CurseForge live API verification once official API access is approved.
-   - Microsoft OAuth device-code authentication.

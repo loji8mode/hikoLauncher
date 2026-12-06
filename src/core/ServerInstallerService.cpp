@@ -15,6 +15,7 @@
 #include <QNetworkRequest>
 #include <QSaveFile>
 #include <QStorageInfo>
+#include <QTimer>
 #include <QUrl>
 
 namespace hiko {
@@ -199,11 +200,17 @@ bool ServerInstallerService::startInstall(const QString& serverId,
         ServerConfigService::writeEulaFile(rec->runtimeDir, true);
     }
 
-    if (rec->loader == LoaderType::Forge || rec->loader == LoaderType::NeoForge) {
-        stepInstallForgeOrNeoForge();
-    } else {
-        stepFetchMojangVersionJson();
-    }
+    // Dispatch asynchronously on next event-loop turn so callers always observe startInstall()
+    // returning true before cached synchronous installFinished() signals can fire.
+    const LoaderType loader = rec->loader;
+    QTimer::singleShot(0, this, [this, loader]() {
+        if (!m_busy || m_cancelled) return;
+        if (loader == LoaderType::Forge || loader == LoaderType::NeoForge) {
+            stepInstallForgeOrNeoForge();
+        } else {
+            stepFetchMojangVersionJson();
+        }
+    });
     return true;
 }
 

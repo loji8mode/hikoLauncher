@@ -92,6 +92,7 @@ public:
 
     void setOfflineMode(bool offline) { m_offlineMode = offline; }
     bool isOfflineMode() const { return m_offlineMode; }
+    void setPendingQuickPlayMultiplayer(const QString& hostPort) { m_pendingQuickPlayMultiplayer = hostPort.trimmed(); }
     void setLocalSkinIntegration(LocalSkinService* skinService, InstalledContentService* contentService) {
         m_skinService = skinService;
         m_contentService = contentService;
@@ -168,6 +169,7 @@ private:
     ForgeInstallerProcessor m_forgeProcessor;
 
     bool m_offlineMode = false;
+    QString m_pendingQuickPlayMultiplayer;
     bool m_launchAfterInstall = true;
     bool m_cancelled = false;
     LaunchWorkflowPhase m_phase = LaunchWorkflowPhase::Idle;

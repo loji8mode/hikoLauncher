@@ -303,7 +303,7 @@ CreateServerWizard::CreateServerWizard(AppState* state,
     eTitle->setObjectName("SectionTitle");
     auto* eText = new QLabel(
         QString("Running a Minecraft dedicated server requires your explicit agreement to Mojang's official Minecraft EULA:<br>"
-                "<a href=\"%1\">%1</a><br><br>"
+                "<a style=\"color:#10B981; text-decoration:underline; font-weight:600;\" href=\"%1\">%1</a><br><br>"
                 "hikoLauncher will <b>never</b> silently write <code>eula=true</code> on your behalf. "
                 "You may create and install the server now without accepting, and accept the EULA later before starting it.")
             .arg(QString::fromLatin1(ServerConfigService::kMinecraftEulaUrl)),

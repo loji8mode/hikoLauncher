@@ -55,8 +55,8 @@ LocalServersPage::LocalServersPage(AppState* state, QWidget* parent)
     // ================= LEFT PANE: Server List =================
     auto* leftPane = new QFrame(splitter);
     leftPane->setObjectName("Card");
-    leftPane->setMinimumWidth(250);
-    leftPane->setMaximumWidth(340);
+    leftPane->setMinimumWidth(232);
+    leftPane->setMaximumWidth(285);
     auto* lLay = new QVBoxLayout(leftPane);
     lLay->setContentsMargins(10, 10, 10, 10);
     lLay->setSpacing(8);
@@ -70,10 +70,12 @@ LocalServersPage::LocalServersPage(AppState* state, QWidget* parent)
 
     auto* lBtns = new QHBoxLayout();
     lBtns->setSpacing(6);
-    m_createBtn = new QPushButton("+ Create Server", leftPane);
+    m_createBtn = new QPushButton("+ New Server", leftPane);
     m_createBtn->setObjectName("PrimaryBtn");
+    m_createBtn->setStyleSheet("padding: 5px 8px;");
     m_stopAllBtn = new QPushButton("Stop All", leftPane);
     m_stopAllBtn->setObjectName("DangerBtn");
+    m_stopAllBtn->setStyleSheet("padding: 5px 8px;");
     lBtns->addWidget(m_createBtn, 1);
     lBtns->addWidget(m_stopAllBtn);
     lLay->addLayout(lBtns);
@@ -158,10 +160,16 @@ LocalServersPage::LocalServersPage(AppState* state, QWidget* parent)
     m_stopBtn->setObjectName("DangerBtn");
     m_restartBtn = new QPushButton("Restart", hdrCard);
     m_forceStopBtn = new QPushButton("Force Stop", hdrCard);
-    m_openFolderBtn = new QPushButton("Open Folder", hdrCard);
+    m_openFolderBtn = new QPushButton("Folder", hdrCard);
+    m_openFolderBtn->setToolTip("Open dedicated server directory in file manager");
     m_renameBtn = new QPushButton("Rename", hdrCard);
     m_dupBtn = new QPushButton("Duplicate", hdrCard);
     m_deleteBtn = new QPushButton("Delete", hdrCard);
+    for (QPushButton* b : {m_installBtn, m_startBtn, m_stopBtn, m_restartBtn, m_forceStopBtn,
+                           m_openFolderBtn, m_renameBtn, m_dupBtn, m_deleteBtn}) {
+        b->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
+        b->setStyleSheet("padding: 5px 9px;");
+    }
 
     hRow2->addWidget(m_installBtn);
     hRow2->addWidget(m_startBtn);
@@ -359,7 +367,7 @@ LocalServersPage::LocalServersPage(AppState* state, QWidget* parent)
     m_saveJavaBtn->setObjectName("PrimaryBtn");
     tjLay->addWidget(m_saveJavaBtn, 0, Qt::AlignLeft);
     tjLay->addStretch();
-    m_tabs->addTab(tabJava, "Java & Memory");
+    m_tabs->addTab(tabJava, "Java && Memory");
 
     // --- TAB 3: Worlds (§22) ---
     auto* tabWorlds = new QWidget(m_tabs);
@@ -404,24 +412,30 @@ LocalServersPage::LocalServersPage(AppState* state, QWidget* parent)
     m_modsNoticeLbl->setWordWrap(true);
     tmLay->addWidget(m_modsNoticeLbl);
 
-    auto* mBar = new QHBoxLayout();
+    auto* mBar1 = new QHBoxLayout();
+    mBar1->setSpacing(6);
     m_modAddLocalBtn = new QPushButton("+ Add Local JAR...", tabMods);
     m_modInstallOnlineBtn = new QPushButton("Install from Modrinth...", tabMods);
     m_modInstallOnlineBtn->setObjectName("PrimaryBtn");
     m_modInstallDepsBtn = new QPushButton("Install Missing Dependencies", tabMods);
     m_modInstallDepsBtn->setObjectName("AccentPinkBtn");
+    mBar1->addWidget(m_modAddLocalBtn);
+    mBar1->addWidget(m_modInstallOnlineBtn);
+    mBar1->addWidget(m_modInstallDepsBtn);
+    mBar1->addStretch();
+    tmLay->addLayout(mBar1);
+
+    auto* mBar2 = new QHBoxLayout();
+    mBar2->setSpacing(6);
     m_modToggleBtn = new QPushButton("Enable / Disable", tabMods);
     m_modRemoveBtn = new QPushButton("Remove", tabMods);
     m_modRemoveBtn->setObjectName("DangerBtn");
     m_modOpenDirBtn = new QPushButton("Open Mods Folder", tabMods);
-    mBar->addWidget(m_modAddLocalBtn);
-    mBar->addWidget(m_modInstallOnlineBtn);
-    mBar->addWidget(m_modInstallDepsBtn);
-    mBar->addWidget(m_modToggleBtn);
-    mBar->addWidget(m_modRemoveBtn);
-    mBar->addStretch();
-    mBar->addWidget(m_modOpenDirBtn);
-    tmLay->addLayout(mBar);
+    mBar2->addWidget(m_modToggleBtn);
+    mBar2->addWidget(m_modRemoveBtn);
+    mBar2->addStretch();
+    mBar2->addWidget(m_modOpenDirBtn);
+    tmLay->addLayout(mBar2);
 
     m_modsTable = new QTableWidget(0, 5, tabMods);
     m_modsTable->setHorizontalHeaderLabels({"Mod", "Mod ID", "Version", "State", "Compatibility / Dependencies"});
@@ -863,12 +877,12 @@ void LocalServersPage::rebuildView() {
     for (int i = 0; i < servers.size(); ++i) {
         const auto& s = servers[i];
         const auto st = m_state->serverProcessManager().serverState(s.id);
-        const QString sub = QString("%1 %2  •  %3\n%4")
+        const QString sub = QString("%1 %2 • %3 • :%4")
                                 .arg(loaderName(s.loader), s.mcVersion,
-                                     dedicatedServerStateName(st), s.displayConnectAddress());
+                                     dedicatedServerStateName(st)).arg(s.port);
         auto* item = new QListWidgetItem(s.name + "\n" + sub, m_serverList);
         item->setData(Qt::UserRole, s.id);
-        item->setSizeHint(QSize(210, 56));
+        item->setSizeHint(QSize(196, 48));
         if (s.id == m_selectedServerId) selRow = i;
     }
     m_serverList->setCurrentRow(selRow);
@@ -1173,7 +1187,7 @@ bool LocalServersPage::ensureEulaAcceptedInteractively(const QString& serverId) 
     mb.setIcon(QMessageBox::Information);
     mb.setTextFormat(Qt::RichText);
     mb.setText(QString("Before starting <b>%1</b>, you must accept Mojang's official Minecraft End User License Agreement:<br><br>"
-                       "<a href=\"%2\">%2</a><br><br>"
+                       "<a style=\"color:#10B981; text-decoration:underline; font-weight:600;\" href=\"%2\">%2</a><br><br>"
                        "Do you explicitly accept the official Minecraft EULA?")
                    .arg(s->name.toHtmlEscaped(), QString::fromLatin1(ServerConfigService::kMinecraftEulaUrl)));
     auto* accBtn = mb.addButton("I Accept the Minecraft EULA", QMessageBox::AcceptRole);

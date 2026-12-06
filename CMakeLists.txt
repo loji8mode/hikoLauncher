@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(hikoLauncher VERSION 0.3.4 LANGUAGES CXX)
+project(hikoLauncher VERSION 0.4.0 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 
@@ -190,6 +190,7 @@ add_executable(hikoLauncher
     src/VerifyM33.cpp
     src/VerifyM34.cpp
     src/VerifyM40A.cpp
+    src/VerifyM40D.cpp
     ${HIKO_GUI_SOURCES}
 )
 target_link_libraries(hikoLauncher PRIVATE hiko_core Qt6::Widgets Qt6::Gui Qt6::Svg)

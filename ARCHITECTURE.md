@@ -1,8 +1,8 @@
 # hikoLauncher — Architecture Document
 
-## 1. Current Architecture Overview (`v0.3.4`, Milestone 3.4)
+## 1. Current Architecture Overview (`v0.4.0`, Milestone 4.0)
 
-`hikoLauncher` separates all non-UI business logic, persistence, networking, archive inspection, dependency solving, modpack/preset engines, process launching, and skin geometry/management into a strictly widget-free **`hiko_core`** static library (`Qt6::Core + Qt6::Sql + Qt6::Network + zlib + minizip`; **zero `Qt6::Widgets` and zero `Qt6::Gui`**), consumed by a native **Qt 6 Widgets** frontend (`hikoLauncher`) with **4 permanent top-level tabs**, **zero web views**, and **zero AI heuristics**.
+`hikoLauncher` separates all non-UI business logic, persistence, networking, archive inspection, dependency solving, modpack/preset engines, process launching, skin geometry/management, tray visibility policy, and dedicated server management into a strictly widget-free **`hiko_core`** static library (`Qt6::Core + Qt6::Sql + Qt6::Network + zlib + minizip`; **zero `Qt6::Widgets` and zero `Qt6::Gui`**), consumed by a native **Qt 6 Widgets** frontend (`hikoLauncher`) with **4 permanent top-level tabs**, **native Linux system tray integration**, **zero web views**, and **zero AI heuristics**.
 
 ```text
 hikoLauncher/
@@ -16,9 +16,17 @@ hikoLauncher/
 │   └── install-desktop-entry.sh          # No-sudo user-local desktop entry & icon installer
 ├── src/
 │   ├── main.cpp                          # Early SIGCHLD normalization BEFORE QApplication, CLI verification flags
+│   ├── VerifyM40D.h / .cpp               # Stage 4.0D multi-loader dedicated server, real multiplayer & isolation harness (--verify-m40d)
+│   ├── VerifyM40A.h / .cpp               # Stage 4.0A native KohikoDE system tray & no-tray fallback harness (--verify-tray / --verify-tray-notray)
 │   ├── VerifyM34.h / .cpp                # Milestone 3.4 live verification harness (--verify-m34)
 │   ├── VerifyM33.h / .cpp                # Milestone 3.3 live verification harness (--verify-m33)
 │   ├── core/                             # hiko_core (ZERO Qt6::Widgets / Qt6::Gui)
+│   │   ├── TrayVisibilityPolicy.h        # Pure widget-free state machine for gameplay auto-hide, multi-game tracking, manual restore respect, no-tray fallback & active-op close protection
+│   │   ├── ServerModels.h                # DedicatedServerRecord (Schema v9), ServerPropertiesDocument, ServerWorldInspection, ProfileModCopyCandidate, ServerConsoleLine, ServerLaunchCommand
+│   │   ├── ServerRepository.h / .cpp     # SQLite dedicated_servers CRUD, rename without moving dir, deep duplicate, metadata-only vs delete-files removal, interrupted-install recovery
+│   │   ├── ServerConfigService.h / .cpp  # Round-trip server.properties (comments + unknown keys), explicit EULA read/write, QTcpServer port check, world inspect/downgrade guard/copy/ZIP export, profile-to-server copy analysis, server mod management
+│   │   ├── ServerInstallerService.*      # Official Vanilla server.jar, Fabric server launcher, Forge & NeoForge --installServer processor runner + unix_args.txt verification, rollback preserving worlds/configs
+│   │   ├── ServerProcessManager.*        # Multi-server QProcess lifecycle, structured @unix_args.txt launch, Done! readiness detection, stdin console (1,500-line ring buffer + full disk logs), graceful stop & single-PID force-kill
 │   │   ├── ProcessSignalGuard.h / .cpp   # POSIX SIGCHLD normalization (SIG_IGN/SA_NOCLDWAIT/blocked -> SIG_DFL unblocked) & QProcess failure diagnostics
 │   │   ├── Models.h                      # Core domain models (profiles, local content, skins/SkinSource, accounts, tasks)
 │   │   ├── SkinModelGeometry.h           # Widget-free exact Minecraft Java Edition PlayerModel geometry (32u tall) & ModelPart$Cube 6-face UV mapping
@@ -38,16 +46,16 @@ hikoLauncher/
 │   │   ├── DownloadManager.h / .cpp      # Bounded-concurrency async downloader (streaming SHA-1 + SHA-512, custom headers, safe destructor cleanup)
 │   │   ├── MinecraftVersionService / LoaderMetadataService / ForgeInstallerProcessor / MinecraftLaunchBuilder / MinecraftLauncherService
 │   │   ├── JavaRuntimeService / JavaInstallerService / ArchiveExtractor / ProfileRepository / AccountRepository / LaunchConfig / DirectoryOpener
-│   │   ├── DataPaths.h / .cpp            # Isolated XDG layout including skinsDir(), defaultSkinsDir(), modpackStagingDir(), contentStagingDir(), contentJournalsDir()
-│   │   ├── Database.h / .cpp             # Versioned SQLite engine (schema v8), WAL, PRAGMA quick_check, additive v1->v8 migrations
-│   │   └── AppState.h / .cpp             # Reactive central state coordinator
+│   │   ├── DataPaths.h / .cpp            # Isolated XDG layout including serversDir(), serverRootDir(), serverRuntimeDir(), serverStagingDir(), sharedVersionServerJarPath(), skinsDir(), defaultSkinsDir(), modpackStagingDir(), contentStagingDir(), contentJournalsDir()
+│   │   ├── Database.h / .cpp             # Versioned SQLite engine (schema v9), WAL, PRAGMA quick_check, additive v1->v9 migrations
+│   │   └── AppState.h / .cpp             # Reactive central state coordinator (clients + servers + UI tray suspension)
 │   ├── theme/                            # Dark (default), Light, System themes + QSS
-│   ├── widgets/                          # SkinPreviewWidget (pure-C++20 perspective-correct Z-buffered 3D Minecraft renderer + head avatar extractor), IconFactory, ProfileMediaManager, Badge, LogViewerWidget, etc.
-│   ├── dialogs/                          # AccountSkinDialog, MissingDependenciesDialog, DependencyDialog, ContentUpdateDialog, ContentDetailDialog, ModpackInstallDialog, ProfileExportDialog, TemplateEditorDialog, ApplyTemplatePreviewDialog, InstanceVersionEditorDialog, etc.
+│   ├── widgets/                          # TrayManager (native QSystemTrayIcon), SkinPreviewWidget, IconFactory, ProfileMediaManager, Badge, LogViewerWidget, etc.
+│   ├── dialogs/                          # CreateServerWizard (3-mode), AccountSkinDialog, MissingDependenciesDialog, DependencyDialog, ContentUpdateDialog, ContentDetailDialog, ModpackInstallDialog, ProfileExportDialog, TemplateEditorDialog, InstanceVersionEditorDialog, etc.
 │   ├── pages/                            # ONLY 4 permanent top-level pages (HomePlayPage, ContentBrowserPage, LocalServersPage, SettingsPage)
-│   └── mainwindow/                       # 4-tab sidebar + persistent bottom launch panel (with authentic default/custom active account skin avatar)
+│   └── mainwindow/                       # 4-tab sidebar + persistent bottom launch panel + native tray lifecycle wiring
 └── tests/
-    └── test_models.cpp                   # 107-suite automated test suite + 180-file performance benchmark
+    └── test_models.cpp                   # 121-suite automated test suite + 180-file performance benchmark
 ```
 
 ---
@@ -133,13 +141,40 @@ hikoLauncher/
 
 ---
 
-## 6. Upstream Technical References & Attribution
+## 6. Native Linux System Tray Integration (`TrayVisibilityPolicy`, `TrayManager`, `MainWindow`)
+
+- **Widget-Free Policy State Machine (`TrayVisibilityPolicy.h`):** Governs every visibility transition deterministically and is directly unit-tested (Suites 108–112):
+  - Triggers hide *only* on `MinecraftLauncherService::gameProcessStarted(profileId, pid)` (emitted strictly from `QProcess::started` — never during downloads, mod installs, Java downloads, or confirmation dialogs).
+  - Distinguishes `AutoHiddenByGame` vs `ManuallyHiddenByUser` and records manual user restore (`m_userManuallyRestoredDuringGame`) so the launcher never fights the user by re-hiding while they inspect logs or manage servers.
+  - Tracks multi-game sets (`m_runningGameIds`) so auto-restore occurs only after the final active game exits (or immediately on launch failure / crash so diagnostics remain visible).
+  - Handles absent system trays safely (`MinimizeFallback` instead of making the window unreachable) and automatically restores if tray availability disappears mid-session.
+  - Guards quit/close requests with explicit confirmation whenever any Minecraft game, dedicated server, or active content/install transaction is running — never silently terminating a dedicated server.
+- **Native Tray Frontend (`TrayManager.h/.cpp`):** Uses native Qt 6 `QSystemTrayIcon` with `IconFactory::appLogoIcon(32)` (verified live in Arch Linux / KohikoDE under X11), live tooltip reflecting active games and dedicated servers, context menu (`Show/Hide`, `Running Games`, `Local Servers`, `Running Servers`, `Downloads`, `Quit`), geometry/maximized state preservation, and `AppState::setUiSuspendedForTray()` to pause non-essential UI timers while hidden without pausing process supervision, downloads, or logging.
+
+---
+
+## 7. Local Dedicated Server Subsystem (`ServerRepository`, `ServerInstallerService`, `ServerProcessManager`, `ServerConfigService`, Schema v9)
+
+- **Strict Client/Server Isolation:** Dedicated servers reside independently under `<dataRoot>/servers/<server-uuid>/server/` (`mods/`, `config/`, `world/`, `logs/`, `server.properties`, `eula.txt`). Server display names are editable without moving directories. Client profile files are never shared or symlinked; profile-to-server and world-to-server imports perform deep copies with allowlisted relative paths.
+- **Additive SQLite Schema Migration (`v8 → v9`):** Adds the `dedicated_servers` table storing UUID, display name, Minecraft version, loader type/version, relative directory, Java override/path, min/max RAM, JVM args, bind address (`127.0.0.1` default), port (`25565` default), explicit EULA acceptance timestamp, install state (`NotInstalled`/`Installing`/`Installed`/`Failed`), active world name, optional source profile / imported world provenance, and timestamps. Runtime `Running` state is **never** persisted to disk; interrupted `Installing` journals recover cleanly to `Failed` on startup.
+- **Official Server Installation (`ServerInstallerService`):**
+  - **Vanilla:** Parses official Mojang `<mcVersion>.json` `downloads.server` (`url`, `sha1`, `size`), caches verified JAR in `shared/versions/<ver>/<ver>-server.jar`, and copies to `<runtimeDir>/server.jar`.
+  - **Fabric:** Verifies official Mojang `server.jar`, downloads official `https://meta.fabricmc.net/v2/versions/loader/<mc>/<loader>/1.1.2/server/jar` → `fabric-server-launch.jar`, and writes `fabric-server-launcher.properties` (`serverJar=server.jar`).
+  - **Forge & NeoForge:** Downloads the official installer JAR via `LoaderMetadataService`, executes `<selectedJava> -jar <installer> --installServer <runtimeDir>` directly (normalized `SIGCHLD`), verifies generated `libraries/net/{minecraftforge/forge,neoforged/neoforge}/.../unix_args.txt`, and dispatches installation asynchronously via `QTimer::singleShot(0, ...)` to prevent synchronous warm-cache re-entrancy. Rollback on failure/cancel cleans partial install artifacts while preserving existing worlds and configs.
+- **Process Supervision & Console (`ServerProcessManager`):**
+  - Pre-launch guards enforce explicit Minecraft EULA acceptance (`eula=true` on disk & DB), verify server installation on disk, detect occupied ports via `QTcpServer` bind check, check compatible Java runtime + RAM headroom warnings, and prevent duplicate server launches.
+  - Launches directly with structured `QStringList` arguments (zero shell scripts): `-Xms.. -Xmx.. -jar server.jar nogui` (Vanilla), `-jar fabric-server-launch.jar nogui` (Fabric), or `@libraries/.../unix_args.txt nogui` (Forge/NeoForge) using the exact selected Java binary.
+  - Detects server readiness (`Done (...)! For help`), streams stdout/stderr to a bounded `1,500`-line in-memory ring buffer + persistent full disk log, supports sanitized interactive stdin commands, performs graceful `stop` shutdown with `30s` timeout, and restricts `Force Stop` to the tracked single child PID after explicit confirmation.
+
+---
+
+## 8. Upstream Technical References & Attribution
 
 Official **Prism Launcher** (`https://github.com/PrismLauncher/PrismLauncher`, GPL-3.0-only, with MultiMC Apache-2.0 heritage) commits `5c7ad67daa624687dc9a2e798f498af0082216fb`, `19b7e82232d4993633a6075bd77506efec4cf298`, and `da6a4bb22b831e35ef7290f608e6a38c40039c4c` were studied in read-only checkouts (removed after study). Zero Prism credentials, API secrets, or verbatim upstream source files were copied into `hikoLauncher`. Optional in-game local skin rendering integrates with **CustomSkinLoader** (`https://github.com/xfl03/MCCustomSkinLoader`, GPL-3.0-only).
 
 ---
 
-## 7. Next Milestone (Milestone 4.0)
+## 9. Next Milestones (Milestone 4.1+)
 
-- **Milestone 4.0 — Local Dedicated Minecraft Server Management:** Real `QProcess` server lifecycle, server-only CPU/RAM telemetry, console/RCON/log viewing, server profile/mod synchronization, and backup archiving.
-- **Future:** Microsoft OAuth authentication and CurseForge live API verification once official API access is granted.
+- **Milestone 4.1:** Automatic client-only mod filtering, ZeroTier/LAN remote hosting helpers, real-time server CPU/RAM telemetry graphs, player management UI (`ops`/`whitelist`/`bans`), scheduled backups, and optional detached hosting.
+- **Future:** Microsoft OAuth device-code authentication and CurseForge live API verification once official API access is granted.
