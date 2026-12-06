@@ -136,8 +136,13 @@ QVector<CandidateChoice> buildCandidatesForNode(SolverState& st,
     const bool isRequestedTarget = st.targetsByKey.contains(key);
     const RequestedInstallTarget reqTarget = st.targetsByKey.value(key);
     const ContentType ctype = st.contentTypeByKey.value(key, entry ? entry->project.contentType : ContentType::Mod);
-    const bool hasInstalled = st.installed.byProviderProjectKey.contains(key);
-    const InstalledContentItem instItem = st.installed.byProviderProjectKey.value(key);
+    bool hasInstalled = st.installed.byProviderProjectKey.contains(key);
+    InstalledContentItem instItem = st.installed.byProviderProjectKey.value(key);
+    if (!hasInstalled && isRequestedTarget && !reqTarget.existingRelativePath.isEmpty()
+        && st.installed.byRelativePath.contains(reqTarget.existingRelativePath)) {
+        hasInstalled = true;
+        instItem = st.installed.byRelativePath.value(reqTarget.existingRelativePath);
+    }
     const bool hasPin = st.pinsByProjectKey.contains(key) && st.pinsByProjectKey.value(key).isPinned();
     const ContentPinRecord pin = st.pinsByProjectKey.value(key);
     const bool pinEnforced = hasPin && !st.req->allowOverridePinKeys.contains(key);
@@ -780,6 +785,33 @@ DependencyResolutionResult DependencyResolver::solve(const DependencyResolutionR
         st.targetsByKey.insert(key, t);
         st.contentTypeByKey.insert(key, t.contentType);
         st.nodeDepth.insert(key, 0);
+        // Seed any explicit version range constraints & requiring mod names (missing-dependency resolution)
+        const QStringList extraReqBy = request.extraRequiredByKey.value(key);
+        for (const QString& rng : request.extraRequiredRangesByKey.value(key)) {
+            if (!rng.trimmed().isEmpty() && rng.trimmed() != "*") {
+                ActiveConstraint con;
+                con.fromProjectKey = QStringLiteral("installed_profile");
+                con.fromDisplayName = extraReqBy.isEmpty()
+                                          ? QStringLiteral("Installed mod")
+                                          : extraReqBy.join(", ");
+                con.versionRange = rng.trimmed();
+                st.constraints[key].push_back(con);
+            }
+        }
+        for (const QString& reqBy : extraReqBy) {
+            if (!reqBy.trimmed().isEmpty() && !st.requiredBy[key].contains(reqBy.trimmed())) {
+                st.requiredBy[key].push_back(reqBy.trimmed());
+            }
+        }
+        // If updating an unattributed local item by relativePath, honor any pin attached to that relativePath
+        if (!t.existingRelativePath.isEmpty() && !st.pinsByProjectKey.contains(key)) {
+            for (const auto& pin : request.pins) {
+                if (pin.relativePath == t.existingRelativePath && pin.isPinned()) {
+                    st.pinsByProjectKey.insert(key, pin);
+                    break;
+                }
+            }
+        }
         if (!initialQueue.contains(key)) initialQueue.push_back(key);
     }
 
@@ -948,13 +980,26 @@ DependencyResolutionResult DependencyResolver::solve(const DependencyResolutionR
         }
 
         // Needs download / install / update
+        const bool isDepOnlyTarget = request.dependencyOnlyTargetKeys.contains(key);
         if (isMain && mainTarget.isUpdate) {
             act.kind = PlannedActionKind::UpdateExisting;
-            act.reason = QString("Update from %1 to %2.").arg(cand.existingVersion, cand.version.versionNumber);
+            act.reason = isDepOnlyTarget && !act.requiredBy.isEmpty()
+                             ? QString("Upgrade incompatible dependency (%1 -> %2) required by %3.")
+                                   .arg(cand.existingVersion, cand.version.versionNumber, act.requiredBy.join(", "))
+                             : QString("Update from %1 to %2.").arg(cand.existingVersion, cand.version.versionNumber);
         } else if (!cand.existingRelativePath.isEmpty() && !isMain) {
             act.kind = PlannedActionKind::UpdateExisting;
             act.reason = QString("Upgrade existing dependency (%1 -> %2) required by %3.")
                              .arg(cand.existingVersion, cand.version.versionNumber, act.requiredBy.join(", "));
+        } else if (isMain && isDepOnlyTarget) {
+            act.kind = PlannedActionKind::InstallRequiredDependency;
+            const QStringList extraRanges = request.extraRequiredRangesByKey.value(key);
+            const QString rngNote = extraRanges.isEmpty()
+                                        ? QString()
+                                        : QString(" [%1]").arg(extraRanges.join(", "));
+            act.reason = QString("Required by %1%2.")
+                             .arg(act.requiredBy.isEmpty() ? QStringLiteral("installed mod") : act.requiredBy.join(", "),
+                                  rngNote);
         } else if (isMain) {
             act.kind = PlannedActionKind::InstallMain;
             act.reason = "Selected by user.";

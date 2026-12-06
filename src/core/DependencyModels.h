@@ -172,6 +172,11 @@ struct DependencyResolutionRequest {
     QSet<QString> selectedOptionalKeys;     // "provider:projectId" explicitly opted-in by user
     QSet<QString> allowEnableDisabledKeys;  // "provider:projectId" user confirmed enabling
     QSet<QString> allowOverridePinKeys;     // "provider:projectId" user explicitly allowed changing pin
+    // Optional extra version-range constraints & requiring mod display names keyed by "provider:projectId"
+    // (populated when resolving missing dependencies of already-installed mods)
+    QHash<QString, QStringList> extraRequiredRangesByKey;
+    QHash<QString, QStringList> extraRequiredByKey;
+    QSet<QString> dependencyOnlyTargetKeys;
     ReleaseChannelMask defaultAllowedChannels = ReleaseChannelFlag::Release;
     int maxDepth = 6;
     int maxNodes = 80;

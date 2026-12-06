@@ -19,6 +19,7 @@
 #include "core/ContentInstallService.h"
 #include "core/DependencyModels.h"
 #include "core/DependencyResolver.h"
+#include "core/MissingDependencyService.h"
 #include "core/ContentTransactionService.h"
 #include "core/JavaInstallerService.h"
 #include "core/JavaRuntimeService.h"
@@ -5644,6 +5645,329 @@ versionRange="*"
         }
     }
 
-    std::cout << "hiko_models_test PASSED (all 102 Milestone 2.0–3.4A suites verified)\n";
+    // ================= MILESTONE 3.4B: BROWSE MISSING DEPENDENCY INSTALLATION =================
+
+    // 103. Single, Multiple, Shared & Recursive Transitive Missing Dependency Resolution
+    {
+        hiko::GameProfile prof;
+        prof.id = "p-m34b-1";
+        prof.mcVersion = "1.21.1";
+        prof.loader = hiko::LoaderType::Fabric;
+        prof.loaderVersion = "0.18.4";
+
+        hiko::ProfileContentSnapshot snap;
+        snap.profileId = prof.id;
+
+        // ModA requires lib_shared (>=1.0.0) and lib_b (>=2.0.0); ModB also requires lib_shared (>=1.2.0)
+        hiko::InstalledContentItem modA;
+        modA.relativePath = "mods/moda.jar"; modA.fileName = "moda.jar"; modA.displayName = "ModA";
+        modA.modId = "moda"; modA.version = "1.0.0"; modA.enabled = true; modA.hasMetadata = true;
+        modA.metadataSource = "fabric.mod.json";
+        modA.dependencies = {
+            {"lib_shared", ">=1.0.0", true, hiko::ModSide::Both, false},
+            {"lib_b", ">=2.0.0", true, hiko::ModSide::Both, false}
+        };
+        hiko::InstalledContentItem modB;
+        modB.relativePath = "mods/modb.jar"; modB.fileName = "modb.jar"; modB.displayName = "ModB";
+        modB.modId = "modb"; modB.version = "1.0.0"; modB.enabled = true; modB.hasMetadata = true;
+        modB.metadataSource = "fabric.mod.json";
+        modB.dependencies = {
+            {"lib_shared", ">=1.2.0", true, hiko::ModSide::Both, false}
+        };
+        snap.mods = {modA, modB};
+
+        // Single-mod scan (ModB only) -> finds only lib_shared
+        const auto singleAnalysis = hiko::MissingDependencyService::analyzeProfileMissingDependencies(prof, snap, {}, "mods/modb.jar");
+        CHECK(singleAnalysis.requirements.size() == 1 && singleAnalysis.requirements[0].depModId == "lib_shared",
+              "Single-mod missing dependency scan isolates dependencies required by ModB only");
+
+        // Profile-wide scan -> deduplicates shared lib_shared (required by ModA & ModB, both ranges!) + lib_b
+        auto analysis = hiko::MissingDependencyService::analyzeProfileMissingDependencies(prof, snap);
+        CHECK(analysis.requirements.size() == 2, "Profile-wide scan found 2 aggregated missing dependencies");
+        for (auto& r : analysis.requirements) {
+            r.hasResolvedIdentity = true;
+            r.resolvedProviderId = hiko::ProviderId::Modrinth;
+            if (r.depModId == "lib_shared") {
+                CHECK(r.requiredByDisplayNames.size() == 2 && r.requiredRanges.size() == 2,
+                      "Shared dependency lib_shared aggregated both requiring mods and both version ranges");
+                r.resolvedProjectId = "proj_shared";
+            } else if (r.depModId == "lib_b") {
+                r.resolvedProjectId = "proj_b";
+            }
+        }
+
+        // Catalog where proj_b transitively requires proj_c AND has an optional proj_opt (unchecked by default!)
+        hiko::DependencyCandidateCatalog cat;
+        auto makeProj = [](const QString& id, const QString& name) {
+            hiko::RemoteProjectSummary s;
+            s.providerId = hiko::ProviderId::Modrinth; s.projectId = id; s.name = name; s.contentType = hiko::ContentType::Mod;
+            return s;
+        };
+        auto makeVer = [](const QString& pid, const QString& vid, const QString& vnum, const QString& fname) {
+            hiko::RemoteVersionInfo v;
+            v.providerId = hiko::ProviderId::Modrinth; v.projectId = pid; v.versionId = vid; v.versionNumber = vnum;
+            v.mcVersions = {"1.21.1"}; v.loaders = {"fabric"}; v.channel = hiko::RemoteReleaseChannel::Release;
+            v.allowsDirectDownload = true;
+            hiko::RemoteVersionFile f; f.fileName = fname; f.downloadUrl = "https://cdn.modrinth.com/data/" + pid + "/" + fname;
+            f.primary = true; f.sizeBytes = 10240;
+            v.files = {f};
+            return v;
+        };
+
+        auto vSharedOld = makeVer("proj_shared", "v10", "1.0.0", "shared-1.0.0.jar");
+        auto vSharedNew = makeVer("proj_shared", "v15", "1.5.0", "shared-1.5.0.jar");
+        cat.insert(makeProj("proj_shared", "SharedLib"), {vSharedOld, vSharedNew});
+
+        auto vB = makeVer("proj_b", "vb20", "2.1.0", "libb-2.1.0.jar");
+        hiko::RemoteDependency reqC; reqC.type = hiko::RemoteDependencyType::Required; reqC.projectId = "proj_c";
+        hiko::RemoteDependency optD; optD.type = hiko::RemoteDependencyType::Optional; optD.projectId = "proj_opt";
+        vB.dependencies = {reqC, optD};
+        cat.insert(makeProj("proj_b", "LibB"), {vB});
+        cat.insert(makeProj("proj_c", "TransitiveLibC"), {makeVer("proj_c", "vc10", "1.0.0", "libc-1.0.0.jar")});
+        cat.insert(makeProj("proj_opt", "OptionalAddon"), {makeVer("proj_opt", "vopt1", "1.0.0", "opt-1.0.0.jar")});
+
+        QVector<hiko::DisabledLocalEnableAction> enables;
+        QVector<hiko::UnresolvedMissingDependency> unresolved;
+        const auto req = hiko::MissingDependencyService::buildResolutionRequest(
+            prof, snap, {}, analysis, {}, {}, {}, hiko::ReleaseChannelFlag::Release, &enables, &unresolved);
+        const auto res = hiko::DependencyResolver::solve(req, cat);
+
+        CHECK(res.solved && !res.hasBlockingConflicts && res.actions.size() == 3 && unresolved.isEmpty(),
+              "Solved shared + recursive transitive missing dependencies (3 actions: SharedLib 1.5.0, TransitiveLibC, LibB)");
+        bool pickedShared15 = false, includedTransitiveC = false, autoInstalledOpt = false;
+        for (const auto& a : res.actions) {
+            if (a.project.projectId == "proj_shared" && a.selectedVersion.versionNumber == "1.5.0") pickedShared15 = true;
+            if (a.project.projectId == "proj_c") includedTransitiveC = true;
+            if (a.project.projectId == "proj_opt") autoInstalledOpt = true;
+        }
+        CHECK(pickedShared15 && includedTransitiveC && !autoInstalledOpt && res.optionalChoices.size() == 1,
+              "Selected SharedLib 1.5.0 satisfying both ranges, recursively resolved TransitiveLibC, and kept OptionalAddon unchecked");
+    }
+
+    // 104. Already Satisfied, Embedded JARs, Fabric Provides, Built-In Loader Components & Optional Deps Excluded
+    {
+        hiko::GameProfile prof;
+        prof.id = "p-m34b-2";
+        prof.mcVersion = "26.3";
+        prof.loader = hiko::LoaderType::Fabric;
+
+        hiko::ProfileContentSnapshot snap;
+        hiko::InstalledContentItem providerMod;
+        providerMod.relativePath = "mods/sodium.jar"; providerMod.displayName = "Sodium";
+        providerMod.modId = "sodium"; providerMod.version = "0.9.3"; providerMod.enabled = true; providerMod.hasMetadata = true;
+        providerMod.additionalModIds = {"fabric-block-getter-api-v2", "indium"};
+        providerMod.providedModVersions.insert("fabric-block-getter-api-v2", "2.0.0");
+        providerMod.providedModVersions.insert("indium", "0.9.3");
+
+        hiko::InstalledContentItem consumerMod;
+        consumerMod.relativePath = "mods/consumer.jar"; consumerMod.displayName = "Consumer";
+        consumerMod.modId = "consumer"; consumerMod.version = "1.0.0"; consumerMod.enabled = true; consumerMod.hasMetadata = true;
+        consumerMod.metadataSource = "fabric.mod.json";
+        consumerMod.dependencies = {
+            {"minecraft", "~26.3", true, hiko::ModSide::Both, true},
+            {"java", ">=25", true, hiko::ModSide::Both, true},
+            {"fabricloader", ">=0.18.0", true, hiko::ModSide::Both, true},
+            {"mixinextras", ">=0.5.0", true, hiko::ModSide::Both, false},
+            {"fabric-block-getter-api-v2", ">=1.0.0", true, hiko::ModSide::Both, false}, // Embedded JAR
+            {"indium", "*", true, hiko::ModSide::Both, false},                           // Fabric provides
+            {"sodium", ">=0.9.0", true, hiko::ModSide::Both, false},                     // Already satisfied
+            {"optional_mod", "*", false, hiko::ModSide::Both, false}                     // Optional
+        };
+        snap.mods = {providerMod, consumerMod};
+
+        const auto analysis = hiko::MissingDependencyService::analyzeProfileMissingDependencies(prof, snap);
+        CHECK(!analysis.hasAnyIssues() && analysis.alreadySatisfiedDepCount == 3,
+              "Built-in loader components, embedded JARs, provided aliases, already-satisfied & optional deps produce 0 missing requirements");
+        CHECK(hiko::MissingDependencyService::isBuiltInOrPlatformModId("fmlcore", hiko::LoaderType::Forge)
+                  && hiko::MissingDependencyService::isBuiltInOrPlatformModId("mixinextras", hiko::LoaderType::Fabric)
+                  && hiko::MissingDependencyService::isBuiltInOrPlatformModId("neoforge", hiko::LoaderType::NeoForge),
+              "Platform & built-in loader components are never downloadable as ordinary mods");
+    }
+
+    // 105. Disabled Compatible Dependency (Re-Enabled Without Re-Downloading) & Incompatible Version Upgrade
+    {
+        QTemporaryDir dDir;
+        hiko::AppState st(dDir.path(), false);
+        hiko::GameProfile prof; prof.name = "M34BDis"; prof.mcVersion = "1.21.1"; prof.loader = hiko::LoaderType::Fabric;
+        const QString pid = st.addProfile(prof, true);
+        const auto* p = st.findTarget(pid);
+        QDir().mkpath(p->gameDir + "/mods");
+
+        // Disabled compatible dependency lib_dis (.jar.disabled) + enabled mod needing it
+        CHECK(makeZipArchive(p->gameDir + "/mods/lib_dis.jar.disabled",
+                             {{"fabric.mod.json", R"({"schemaVersion":1,"id":"lib_dis","version":"1.2.0","name":"LibDis"})"}}),
+              "Create disabled compatible dependency JAR");
+        CHECK(makeZipArchive(p->gameDir + "/mods/needs_dis.jar",
+                             {{"fabric.mod.json", R"({"schemaVersion":1,"id":"needs_dis","version":"1.0.0","name":"NeedsDis","depends":{"lib_dis":">=1.0.0"}})"}}),
+              "Create mod requiring disabled dependency");
+
+        const auto snap = st.installedContentService().refreshProfileSync(pid, false);
+        const auto analysis = hiko::MissingDependencyService::analyzeProfileMissingDependencies(*p, snap);
+        CHECK(analysis.requirements.size() == 1
+                  && analysis.requirements[0].status == hiko::MissingDepStatus::DisabledInstalled
+                  && analysis.disabledCount() == 1 && analysis.missingCount() == 0,
+              "Detected disabled compatible dependency without flagging a redundant download");
+
+        QVector<hiko::DisabledLocalEnableAction> localEnables;
+        QVector<hiko::UnresolvedMissingDependency> unresolved;
+        hiko::MissingDependencyService::buildResolutionRequest(
+            *p, snap, {}, analysis, {}, {}, {}, hiko::ReleaseChannelFlag::Release, &localEnables, &unresolved);
+        CHECK(localEnables.size() == 1 && localEnables[0].relativePath == "mods/lib_dis.jar.disabled",
+              "Generated local EnableDisabledDependency action (0 downloads)");
+
+        // Execute EnableDisabledDependency via ContentTransactionService -> renames .jar.disabled -> .jar cleanly!
+        hiko::ContentTransactionPlan txPlan;
+        txPlan.profileId = pid;
+        txPlan.summaryLabel = "Enable Disabled Dependency";
+        hiko::PlannedContentAction enAct;
+        enAct.kind = hiko::PlannedActionKind::EnableDisabledDependency;
+        enAct.project.contentType = hiko::ContentType::Mod;
+        enAct.project.name = localEnables[0].displayName;
+        enAct.existingRelativePath = localEnables[0].relativePath;
+        txPlan.actions = {enAct};
+        hiko::ContentTransactionResult txRes;
+        CHECK(st.contentTransactionService().executeLocalStagedTransaction(txPlan, {}, &txRes)
+                  && txRes.ok && txRes.enabledCount == 1,
+              "ContentTransactionService enabled disabled dependency cleanly without downloading a duplicate");
+        const auto snapAfter = st.installedContentService().refreshProfileSync(pid, false);
+        const auto afterAnalysis = hiko::MissingDependencyService::analyzeProfileMissingDependencies(*p, snapAfter);
+        CHECK(!afterAnalysis.hasAnyIssues(), "Missing/Disabled dependency cleared after enabling existing mod");
+    }
+
+    // 106. Conflicting Dependency Ranges, Pinned Dependency Protection & Unresolved Provider Identity
+    {
+        hiko::GameProfile prof;
+        prof.id = "p-m34b-conf"; prof.mcVersion = "1.21.1"; prof.loader = hiko::LoaderType::Fabric;
+
+        // Case A: Incompatible installed dep that is PINNED -> never silently overridden!
+        hiko::ProfileContentSnapshot snap;
+        hiko::InstalledContentItem oldLib;
+        oldLib.relativePath = "mods/libx-1.0.jar"; oldLib.displayName = "LibX";
+        oldLib.modId = "libx"; oldLib.version = "1.0.0"; oldLib.enabled = true; oldLib.hasMetadata = true;
+        oldLib.providerId = "modrinth"; oldLib.projectId = "proj_libx"; oldLib.versionId = "vx10";
+
+        hiko::InstalledContentItem modReq;
+        modReq.relativePath = "mods/req.jar"; modReq.displayName = "ReqMod";
+        modReq.modId = "reqmod"; modReq.version = "1.0.0"; modReq.enabled = true; modReq.hasMetadata = true;
+        modReq.metadataSource = "fabric.mod.json";
+        modReq.dependencies = {
+            {"libx", ">=2.0.0", true, hiko::ModSide::Both, false},
+            {"totally_unknown_custom_dep_xyz", ">=1.0.0", true, hiko::ModSide::Both, false}
+        };
+        snap.mods = {oldLib, modReq};
+
+        hiko::ContentPinRecord pin;
+        pin.profileId = prof.id; pin.relativePath = "mods/libx-1.0.jar";
+        pin.providerId = "modrinth"; pin.projectId = "proj_libx";
+        pin.pinnedVersionId = "vx10"; pin.pinnedVersionNumber = "1.0.0";
+
+        auto analysis = hiko::MissingDependencyService::analyzeProfileMissingDependencies(prof, snap, {pin});
+        CHECK(analysis.requirements.size() == 2, "Found incompatible pinned dep + unknown dep");
+        for (auto& r : analysis.requirements) {
+            if (r.depModId == "libx") {
+                CHECK(r.status == hiko::MissingDepStatus::IncompatibleVersion && r.existingPinned,
+                      "Detected incompatible installed version & active pin on LibX");
+                r.hasResolvedIdentity = true;
+                r.resolvedProviderId = hiko::ProviderId::Modrinth;
+                r.resolvedProjectId = "proj_libx";
+            }
+        }
+
+        hiko::DependencyCandidateCatalog cat;
+        hiko::RemoteProjectSummary ps; ps.providerId = hiko::ProviderId::Modrinth; ps.projectId = "proj_libx"; ps.name = "LibX";
+        hiko::RemoteVersionFile vf1; vf1.fileName = "libx-1.0.jar"; vf1.downloadUrl = "https://cdn.modrinth.com/data/proj_libx/1.jar"; vf1.sizeBytes = 512; vf1.primary = true;
+        hiko::RemoteVersionFile vf2; vf2.fileName = "libx-2.0.jar"; vf2.downloadUrl = "https://cdn.modrinth.com/data/proj_libx/2.jar"; vf2.sizeBytes = 512; vf2.primary = true;
+        hiko::RemoteVersionInfo v1; v1.providerId = hiko::ProviderId::Modrinth; v1.projectId = "proj_libx"; v1.versionId = "vx10"; v1.versionNumber = "1.0.0"; v1.mcVersions = {"1.21.1"}; v1.loaders = {"fabric"}; v1.allowsDirectDownload = true; v1.files = {vf1};
+        hiko::RemoteVersionInfo v2; v2.providerId = hiko::ProviderId::Modrinth; v2.projectId = "proj_libx"; v2.versionId = "vx20"; v2.versionNumber = "2.0.0"; v2.mcVersions = {"1.21.1"}; v2.loaders = {"fabric"}; v2.allowsDirectDownload = true; v2.files = {vf2};
+        cat.insert(ps, {v1, v2});
+
+        QVector<hiko::DisabledLocalEnableAction> enables;
+        QVector<hiko::UnresolvedMissingDependency> unresolved;
+        const auto req = hiko::MissingDependencyService::buildResolutionRequest(
+            prof, snap, {pin}, analysis, {}, {}, {}, hiko::ReleaseChannelFlag::Release, &enables, &unresolved);
+        CHECK(unresolved.size() == 1 && unresolved[0].depModId == "totally_unknown_custom_dep_xyz",
+              "Unidentified mod ID reported honestly as unresolved (never guessed by display name)");
+
+        const auto resPinned = hiko::DependencyResolver::solve(req, cat);
+        CHECK(!resPinned.solved && resPinned.hasBlockingConflicts,
+              "Pinned incompatible dependency refuses silent version override");
+
+        // When NOT pinned, incompatible installed dependency cleanly upgrades 1.0.0 -> 2.0.0!
+        const auto reqUnpinned = hiko::MissingDependencyService::buildResolutionRequest(
+            prof, snap, {}, analysis, {}, {}, {}, hiko::ReleaseChannelFlag::Release);
+        const auto resUpgrade = hiko::DependencyResolver::solve(reqUnpinned, cat);
+        CHECK(resUpgrade.solved && resUpgrade.actions.size() == 1
+                  && resUpgrade.actions[0].kind == hiko::PlannedActionKind::UpdateExisting
+                  && resUpgrade.actions[0].selectedVersion.versionNumber == "2.0.0",
+              "Unpinned incompatible installed dependency resolves cleanly to UpdateExisting 1.0.0 -> 2.0.0");
+
+        // Case B: Conflicting ranges across two installed mods (<1.5 vs >=2.0) -> blocking VersionRangeConflict!
+        hiko::InstalledContentItem modConfA, modConfB;
+        modConfA.relativePath = "mods/ca.jar"; modConfA.displayName = "ConfA"; modConfA.modId = "confa"; modConfA.enabled = true; modConfA.hasMetadata = true; modConfA.metadataSource = "fabric.mod.json";
+        modConfA.dependencies = {{"libx", "<1.5.0", true, hiko::ModSide::Both, false}};
+        modConfB.relativePath = "mods/cb.jar"; modConfB.displayName = "ConfB"; modConfB.modId = "confb"; modConfB.enabled = true; modConfB.hasMetadata = true; modConfB.metadataSource = "fabric.mod.json";
+        modConfB.dependencies = {{"libx", ">=2.0.0", true, hiko::ModSide::Both, false}};
+        hiko::ProfileContentSnapshot confSnap; confSnap.mods = {modConfA, modConfB};
+        auto confAnalysis = hiko::MissingDependencyService::analyzeProfileMissingDependencies(prof, confSnap);
+        confAnalysis.requirements[0].hasResolvedIdentity = true;
+        confAnalysis.requirements[0].resolvedProviderId = hiko::ProviderId::Modrinth;
+        confAnalysis.requirements[0].resolvedProjectId = "proj_libx";
+        const auto confReq = hiko::MissingDependencyService::buildResolutionRequest(
+            prof, confSnap, {}, confAnalysis, {}, {}, {}, hiko::ReleaseChannelFlag::Release);
+        const auto confRes = hiko::DependencyResolver::solve(confReq, cat);
+        CHECK(!confRes.solved && confRes.hasBlockingConflicts,
+              "Conflicting required ranges across installed mods detected cleanly without mutating existing mods");
+    }
+
+    // 107. Missing Dependency Installation Transaction Rollback & Running-Profile Lock Protection
+    {
+        QTemporaryDir rbDir;
+        hiko::AppState st(rbDir.path(), false);
+        hiko::GameProfile prof; prof.name = "M34BRb"; prof.mcVersion = "1.21.1"; prof.loader = hiko::LoaderType::Fabric;
+        const QString pid = st.addProfile(prof, true);
+        const auto* p = st.findTarget(pid);
+        QDir().mkpath(p->gameDir + "/mods");
+        QDir().mkpath(p->gameDir + "/config");
+        const QString cfgPath = p->gameDir + "/config/user.cfg";
+        { QFile f(cfgPath); CHECK(f.open(QIODevice::WriteOnly), "Write user cfg"); f.write("keep=true\n"); }
+
+        const QString depSrc1 = rbDir.path() + "/dep1.jar";
+        const QString depSrc2 = rbDir.path() + "/dep2.jar";
+        CHECK(makeZipArchive(depSrc1, {{"fabric.mod.json", R"({"schemaVersion":1,"id":"dep1","version":"1.0.0","name":"Dep1"})"}}), "Create dep1");
+        CHECK(makeZipArchive(depSrc2, {{"fabric.mod.json", R"({"schemaVersion":1,"id":"dep2","version":"1.0.0","name":"Dep2"})"}}), "Create dep2");
+
+        hiko::ContentTransactionPlan plan;
+        plan.profileId = pid;
+        plan.summaryLabel = "Install Missing Dependencies";
+        auto makeAct = [](const QString& id, const QString& fname) {
+            hiko::PlannedContentAction a;
+            a.kind = hiko::PlannedActionKind::InstallRequiredDependency;
+            a.project.providerId = hiko::ProviderId::Modrinth; a.project.projectId = id; a.project.name = id; a.project.contentType = hiko::ContentType::Mod;
+            a.selectedVersion.versionId = "v1"; a.selectedVersion.versionNumber = "1.0.0";
+            a.selectedFile.fileName = fname; a.selectedFile.downloadUrl = "https://cdn.modrinth.com/data/" + id + "/" + fname;
+            return a;
+        };
+        plan.actions = {makeAct("dep1", "dep1.jar"), makeAct("dep2", "dep2.jar")};
+
+        // Fault-injected mid-commit failure -> full rollback, 0 partial JARs, user config preserved!
+        st.contentTransactionService().setTestFailAfterStep(0);
+        hiko::ContentTransactionResult rbRes;
+        CHECK(!st.contentTransactionService().executeLocalStagedTransaction(plan, {{0, depSrc1}, {1, depSrc2}}, &rbRes)
+                  && rbRes.rolledBack && !QFileInfo::exists(p->gameDir + "/mods/dep1.jar")
+                  && !QFileInfo::exists(p->gameDir + "/mods/dep2.jar")
+                  && QFileInfo::exists(cfgPath),
+              "Failed missing-dependency installation rolled back cleanly with zero partial JARs and user config preserved");
+        st.contentTransactionService().setTestFailAfterStep(-1);
+
+        // Running-profile lock protection
+        st.installedContentService().setTestLockedProfileId(pid);
+        QString lockErr;
+        CHECK(!st.contentTransactionService().startTransaction(plan, false, &lockErr)
+                  && lockErr.contains("running", Qt::CaseInsensitive),
+              "Running-profile lock blocks missing-dependency installation cleanly");
+        st.installedContentService().setTestLockedProfileId(QString());
+    }
+
+    std::cout << "hiko_models_test PASSED (all 107 Milestone 2.0–3.4B suites verified)\n";
     return 0;
 }

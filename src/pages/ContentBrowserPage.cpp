@@ -1,10 +1,12 @@
 #include "ContentBrowserPage.h"
 #include "../core/DirectoryOpener.h"
+#include "../core/MissingDependencyService.h"
 #include "../dialogs/ContentDetailDialog.h"
 #include "../dialogs/ContentUpdateDialog.h"
 #include "../dialogs/CopyContentDialog.h"
 #include "../dialogs/CreateInstanceDialog.h"
 #include "../dialogs/DependencyDialog.h"
+#include "../dialogs/MissingDependenciesDialog.h"
 #include "../dialogs/ModpackInstallDialog.h"
 #include "../dialogs/SecondaryManagerDialogs.h"
 #include "../dialogs/TemplateEditorDialog.h"
@@ -399,6 +401,11 @@ ContentBrowserPage::ContentBrowserPage(AppState* state, QWidget* parent)
     bulkRow->addWidget(bulkMenuBtn);
     instLay->addLayout(bulkRow);
 
+    m_installMissingDepsBtn = new QPushButton("Install Missing Dependencies", instPane);
+    m_installMissingDepsBtn->setEnabled(false);
+    m_installMissingDepsBtn->setToolTip("Automatically resolve and install missing required dependencies for the selected Browse profile");
+    instLay->addWidget(m_installMissingDepsBtn);
+
     m_installedList = new QListWidget(instPane);
     m_installedList->setResizeMode(QListView::Adjust);
     m_installedList->setSelectionMode(QAbstractItemView::ExtendedSelection);
@@ -701,6 +708,9 @@ ContentBrowserPage::ContentBrowserPage(AppState* state, QWidget* parent)
             m_state->contentUpdateService().checkUpdatesForProfile(prof->id, false);
         }
     });
+    connect(m_installMissingDepsBtn, &QPushButton::clicked, this, [this]() {
+        openInstallMissingDependenciesDialog();
+    });
     connect(&m_state->contentUpdateService(), &ContentUpdateService::updateCheckFinished, this,
             [this](const ProfileUpdateReport& report) {
                 m_checkUpdatesBtn->setEnabled(true);
@@ -732,6 +742,19 @@ ContentBrowserPage::ContentBrowserPage(AppState* state, QWidget* parent)
         QMenu menu(this);
         QStringList selRels;
         for (auto* it : m_installedList->selectedItems()) selRels << it->data(Qt::UserRole).toString();
+
+        if (m_installedCategory == ContentType::Mod) {
+            const auto snap = m_state->installedContentService().snapshot(prof->id);
+            const auto miss = MissingDependencyService::analyzeProfileMissingDependencies(*prof, snap);
+            const int missCnt = miss.requirements.size();
+            auto* missAct = menu.addAction(
+                missCnt > 0
+                    ? QString("Install Missing Dependencies (%1)...").arg(missCnt)
+                    : QStringLiteral("Install Missing Dependencies (None Missing)"),
+                [this]() { openInstallMissingDependenciesDialog(); });
+            missAct->setEnabled(missCnt > 0);
+            menu.addSeparator();
+        }
 
         if (m_installedCategory == ContentType::Mod && !selRels.isEmpty()) {
             menu.addAction(QString("Enable Selected (%1)").arg(selRels.size()), [this, prof, selRels]() {
@@ -1419,6 +1442,72 @@ void ContentBrowserPage::openProjectDetails(const RemoteProjectSummary& proj) {
     dlg.exec();
 }
 
+void ContentBrowserPage::openInstallMissingDependenciesDialog(const QString& singleModRelativePath) {
+    const auto* prof = targetProfile();
+    if (!prof) {
+        QMessageBox::information(this, "No Target Profile",
+                                 "Select a Browse destination profile above before installing missing dependencies.");
+        return;
+    }
+    if (prof->loader == LoaderType::Vanilla) {
+        QMessageBox::information(this, "Vanilla Profile",
+                                 "Vanilla profiles do not use mod loaders or mod dependencies.");
+        return;
+    }
+    MissingDependenciesDialog dlg(m_state, prof->id, singleModRelativePath, this);
+    if (dlg.exec() == QDialog::Accepted) {
+        m_state->installedContentService().refreshProfileSync(prof->id, false);
+        rebuildInstalledPanel();
+        renderAvailableCards();
+    }
+}
+
+void ContentBrowserPage::updateMissingDependenciesButtonState(const ProfileContentSnapshot& snap) {
+    if (!m_installMissingDepsBtn) return;
+    const auto* prof = targetProfile();
+    const bool showInMods = (m_installedCategory == ContentType::Mod);
+    m_installMissingDepsBtn->setVisible(showInMods);
+    if (!showInMods) return;
+
+    if (!prof || prof->loader == LoaderType::Vanilla) {
+        m_installMissingDepsBtn->setText("Install Missing Dependencies");
+        m_installMissingDepsBtn->setEnabled(false);
+        m_installMissingDepsBtn->setObjectName("");
+        m_installMissingDepsBtn->setToolTip("Select a Fabric, Forge, or NeoForge profile to manage mod dependencies.");
+        m_installMissingDepsBtn->style()->unpolish(m_installMissingDepsBtn);
+        m_installMissingDepsBtn->style()->polish(m_installMissingDepsBtn);
+        return;
+    }
+
+    const auto analysis = MissingDependencyService::analyzeProfileMissingDependencies(*prof, snap);
+    const int count = analysis.requirements.size();
+    if (count > 0) {
+        QStringList depSummary;
+        for (const auto& r : analysis.requirements) {
+            const QString stateTxt = (r.status == MissingDepStatus::DisabledInstalled)
+                                         ? QStringLiteral("disabled")
+                                         : (r.status == MissingDepStatus::IncompatibleVersion
+                                                ? QStringLiteral("incompatible version")
+                                                : QStringLiteral("missing"));
+            depSummary << QString("• %1 (%2) — required by %3")
+                              .arg(r.originalDepModId, stateTxt, r.requiredByDisplayNames.join(", "));
+        }
+        m_installMissingDepsBtn->setText(QString("Install Missing Dependencies (%1)").arg(count));
+        m_installMissingDepsBtn->setEnabled(true);
+        m_installMissingDepsBtn->setObjectName("PinkBtn");
+        m_installMissingDepsBtn->setToolTip(
+            QString("Target Browse profile '%1' has %2 unsatisfied required dependency item%3:\n%4")
+                .arg(prof->name).arg(count).arg(count == 1 ? "" : "s", depSummary.join("\n")));
+    } else {
+        m_installMissingDepsBtn->setText("Install Missing Dependencies (None Missing)");
+        m_installMissingDepsBtn->setEnabled(false);
+        m_installMissingDepsBtn->setObjectName("");
+        m_installMissingDepsBtn->setToolTip("All declared required dependencies for enabled mods in this Browse profile are satisfied.");
+    }
+    m_installMissingDepsBtn->style()->unpolish(m_installMissingDepsBtn);
+    m_installMissingDepsBtn->style()->polish(m_installMissingDepsBtn);
+}
+
 void ContentBrowserPage::openRepoOrUrlDialog() {
     QDialog dlg(this);
     dlg.setWindowTitle("GitHub / GitLab Releases & Direct HTTPS URL");
@@ -1558,6 +1647,7 @@ void ContentBrowserPage::rebuildInstalledPanel() {
     if (!prof) {
         m_installedTitleLbl->setText(QString("Installed %1 (0)").arg(contentTypeName(m_installedCategory)));
         m_installedLockLbl->setText("Create or select a target profile above to manage its real local content.");
+        updateMissingDependenciesButtonState(ProfileContentSnapshot{});
         return;
     }
 
@@ -1566,6 +1656,7 @@ void ContentBrowserPage::rebuildInstalledPanel() {
         svc.refreshProfileAsync(prof->id);
     }
     const auto snap = svc.snapshot(prof->id);
+    updateMissingDependenciesButtonState(snap);
     const QString filterQ = m_instSearch->text().trimmed();
     int totalCount = 0;
     int enabledCount = 0;
@@ -1579,8 +1670,16 @@ void ContentBrowserPage::rebuildInstalledPanel() {
 
         auto* item = new QListWidgetItem(m_installedList);
         item->setData(Qt::UserRole, itemData.relativePath);
-        item->setToolTip(QString("%1\nFile: %2\n%3")
-                             .arg(itemData.displayName, itemData.fileName, itemData.compatSummary));
+        QString tip = QString("%1\nFile: %2\n%3").arg(itemData.displayName, itemData.fileName, itemData.compatSummary);
+        if (!itemData.compatDetails.isEmpty()) {
+            tip += "\n\nDetails:\n• " + itemData.compatDetails.join("\n• ");
+        }
+        if (itemData.type == LocalContentType::Mod
+            && (itemData.compatStatus == LocalCompatStatus::MissingDependency
+                || itemData.compatStatus == LocalCompatStatus::DisabledDependency)) {
+            tip += "\n\nRight-click or click ⋯ → Install Missing Dependencies.";
+        }
+        item->setToolTip(tip);
 
         auto* row = new QWidget(m_installedList);
         auto* rl = new QHBoxLayout(row);
@@ -2057,6 +2156,14 @@ void ContentBrowserPage::showInstalledItemMenu(const QString& itemId, const QPoi
     InstalledContentItem itemCopy = *found;
 
     QMenu menu(this);
+    if (itemCopy.type == LocalContentType::Mod
+        && (itemCopy.compatStatus == LocalCompatStatus::MissingDependency
+            || itemCopy.compatStatus == LocalCompatStatus::DisabledDependency)) {
+        menu.addAction("Install Missing Dependencies...", [this, itemCopy]() {
+            openInstallMissingDependenciesDialog(itemCopy.relativePath);
+        });
+        menu.addSeparator();
+    }
     const auto pinRec = m_state->contentUpdateService().pinForItem(prof->id, itemCopy.type, itemCopy.relativePath);
     const ContentUpdateEntry* updEntry = nullptr;
     if (m_lastUpdateReport.profileId == prof->id) {

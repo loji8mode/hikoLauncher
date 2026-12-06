@@ -67,6 +67,8 @@ set(HIKO_CORE_SOURCES
     src/core/DependencyModels.h
     src/core/DependencyResolver.h
     src/core/DependencyResolver.cpp
+    src/core/MissingDependencyService.h
+    src/core/MissingDependencyService.cpp
     src/core/ContentTransactionService.h
     src/core/ContentTransactionService.cpp
     src/core/ContentUpdateService.h
@@ -132,6 +134,8 @@ set(HIKO_GUI_SOURCES
     src/dialogs/JavaInstallDialog.cpp
     src/dialogs/DependencyDialog.h
     src/dialogs/DependencyDialog.cpp
+    src/dialogs/MissingDependenciesDialog.h
+    src/dialogs/MissingDependenciesDialog.cpp
     src/dialogs/ContentUpdateDialog.h
     src/dialogs/ContentUpdateDialog.cpp
     src/dialogs/ModpackInstallDialog.h

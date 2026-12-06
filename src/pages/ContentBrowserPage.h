@@ -55,6 +55,8 @@ private:
     void installProject(const RemoteProjectSummary& proj);
     void openProjectDetails(const RemoteProjectSummary& proj);
     void openRepoOrUrlDialog();
+    void openInstallMissingDependenciesDialog(const QString& singleModRelativePath = QString());
+    void updateMissingDependenciesButtonState(const ProfileContentSnapshot& snap);
     void showInstalledItemMenu(const QString& itemId, const QPoint& globalPos);
     void showInstalledItemDetails(const InstalledContentItem& item);
     void showInstalledWorldDetails(const InstalledWorldItem& world);
@@ -117,6 +119,7 @@ private:
     QPushButton* m_instOpenDirBtn = nullptr;
     QPushButton* m_checkUpdatesBtn = nullptr;
     QPushButton* m_updateAllBtn = nullptr;
+    QPushButton* m_installMissingDepsBtn = nullptr;
     QListWidget* m_installedList = nullptr;
     ProfileUpdateReport m_lastUpdateReport;
 };
