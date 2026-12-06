@@ -79,6 +79,8 @@ set(HIKO_CORE_SOURCES
     src/core/PresetModels.h
     src/core/PresetService.h
     src/core/PresetService.cpp
+    src/core/LocalSkinService.h
+    src/core/LocalSkinService.cpp
     src/core/MinecraftLaunchBuilder.h
     src/core/MinecraftLaunchBuilder.cpp
     src/core/MinecraftLauncherService.h
@@ -104,6 +106,8 @@ set(HIKO_GUI_SOURCES
     src/widgets/IconFactory.cpp
     src/widgets/ProfileMediaManager.h
     src/widgets/ProfileMediaManager.cpp
+    src/widgets/SkinPreviewWidget.h
+    src/widgets/SkinPreviewWidget.cpp
     src/widgets/Badge.h
     src/widgets/Badge.cpp
     src/widgets/EmptyErrorLoading.h
@@ -117,6 +121,8 @@ set(HIKO_GUI_SOURCES
     src/widgets/TrayManager.cpp
     src/dialogs/SystemDialogs.h
     src/dialogs/SystemDialogs.cpp
+    src/dialogs/AccountSkinDialog.h
+    src/dialogs/AccountSkinDialog.cpp
     src/dialogs/SecondaryManagerDialogs.h
     src/dialogs/SecondaryManagerDialogs.cpp
     src/dialogs/CreateInstanceDialog.h

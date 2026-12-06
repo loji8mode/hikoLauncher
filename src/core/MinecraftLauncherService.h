@@ -25,6 +25,9 @@
 
 namespace hiko {
 
+class LocalSkinService;
+class InstalledContentService;
+
 enum class LaunchWorkflowPhase {
     Idle = 0,
     Checking,
@@ -89,6 +92,10 @@ public:
 
     void setOfflineMode(bool offline) { m_offlineMode = offline; }
     bool isOfflineMode() const { return m_offlineMode; }
+    void setLocalSkinIntegration(LocalSkinService* skinService, InstalledContentService* contentService) {
+        m_skinService = skinService;
+        m_contentService = contentService;
+    }
 
     bool isBusy() const { return m_phase != LaunchWorkflowPhase::Idle && m_phase != LaunchWorkflowPhase::Error; }
     bool isRunningGame() const { return m_phase == LaunchWorkflowPhase::Launching || m_phase == LaunchWorkflowPhase::Running; }
@@ -146,6 +153,8 @@ private:
     JavaRuntimeService* m_javaService = nullptr;
     const GlobalSettings* m_settings = nullptr;
     const SystemProbeInfo* m_sysInfo = nullptr;
+    LocalSkinService* m_skinService = nullptr;
+    InstalledContentService* m_contentService = nullptr;
 
     QNetworkAccessManager m_nam;
     QPointer<QNetworkReply> m_metaReply;

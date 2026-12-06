@@ -135,6 +135,9 @@ private:
     QCheckBox* m_startMaxChk = nullptr;
     QCheckBox* m_fullscreenChk = nullptr;
     QComboBox* m_accountOverrideCombo = nullptr;
+    QComboBox* m_customSkinModeCombo = nullptr;
+    QLabel* m_customSkinStatusLbl = nullptr;
+    QPushButton* m_installSkinModBtn = nullptr;
     QLabel* m_effSummaryLbl = nullptr;
 
     LogViewerWidget* m_logsWidget = nullptr;

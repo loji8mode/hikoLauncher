@@ -1,4 +1,5 @@
 #include "InstanceVersionEditorDialog.h"
+#include "DependencyDialog.h"
 #include "../core/DependencyResolver.h"
 #include "../core/DirectoryOpener.h"
 #include "ContentUpdateDialog.h"
@@ -1839,6 +1840,46 @@ QWidget* InstanceVersionEditorDialog::buildLaunchSettingsPage() {
     f->addRow("Game Window Size:", resRow);
     f->addRow("Window Mode:", modeRow);
     f->addRow("Account Override:", m_accountOverrideCombo);
+
+    // Per-profile Custom Local Skin integration control (§19)
+    auto* skinWrap = new QWidget(page);
+    auto* skinLay = new QHBoxLayout(skinWrap);
+    skinLay->setContentsMargins(0, 0, 0, 0);
+    skinLay->setSpacing(6);
+    m_customSkinModeCombo = new QComboBox(skinWrap);
+    m_customSkinModeCombo->addItem("Automatic (Use CustomSkinLoader)", static_cast<int>(CustomSkinProfileMode::Auto));
+    m_customSkinModeCombo->addItem("Enabled", static_cast<int>(CustomSkinProfileMode::Enabled));
+    m_customSkinModeCombo->addItem("Disabled for This Profile", static_cast<int>(CustomSkinProfileMode::Disabled));
+    const int smIdx = m_customSkinModeCombo->findData(static_cast<int>(m_working.customSkinMode));
+    if (smIdx >= 0) m_customSkinModeCombo->setCurrentIndex(smIdx);
+    m_installSkinModBtn = new QPushButton("Install CustomSkinLoader...", skinWrap);
+    skinLay->addWidget(m_customSkinModeCombo, 1);
+    skinLay->addWidget(m_installSkinModBtn);
+    f->addRow("Custom Local Skins:", skinWrap);
+
+    m_customSkinStatusLbl = new QLabel(page);
+    m_customSkinStatusLbl->setObjectName("MutedText");
+    m_customSkinStatusLbl->setWordWrap(true);
+    f->addRow("", m_customSkinStatusLbl);
+
+    connect(m_customSkinModeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+        m_working.customSkinMode = static_cast<CustomSkinProfileMode>(m_customSkinModeCombo->currentData().toInt());
+        refreshEffectiveConfigPreview();
+    });
+    connect(m_installSkinModBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_state || m_working.loader == LoaderType::Vanilla) return;
+        RemoteProjectSummary cslProj;
+        cslProj.providerId = ProviderId::Modrinth;
+        cslProj.projectId = LocalSkinService::customSkinLoaderModrinthProjectId();
+        cslProj.slug = "customskinloader";
+        cslProj.name = "CustomSkinLoader";
+        cslProj.contentType = ContentType::Mod;
+        DependencyDialog depDlg(cslProj, m_state, m_working.id, QString(), this);
+        if (depDlg.exec() == QDialog::Accepted) {
+            m_state->installedContentService().refreshProfileSync(m_working.id, false);
+            refreshEffectiveConfigPreview();
+        }
+    });
     outer->addLayout(f);
 
     // Live Effective Launch Configuration Summary (§13)
@@ -1905,6 +1946,21 @@ void InstanceVersionEditorDialog::refreshEffectiveConfigPreview() {
     if (m_startMaxChk) preview.startMaximized = m_startMaxChk->isChecked();
     if (m_fullscreenChk) preview.fullscreen = m_fullscreenChk->isChecked();
     if (m_accountOverrideCombo) preview.accountOverrideId = m_accountOverrideCombo->currentData().toString();
+    if (m_customSkinModeCombo) {
+        preview.customSkinMode = static_cast<CustomSkinProfileMode>(m_customSkinModeCombo->currentData().toInt());
+    }
+    if (m_customSkinStatusLbl && m_installSkinModBtn) {
+        const Account* effAcc = !preview.accountOverrideId.isEmpty()
+                                    ? m_state->accountRepository().findById(preview.accountOverrideId)
+                                    : m_state->activeAccount();
+        if (!effAcc) effAcc = m_state->activeAccount();
+        const auto snap = m_state->installedContentService().snapshot(m_working.id);
+        const auto rep = LocalSkinService::evaluateProfileSkinSupport(
+            preview, effAcc, snap.mods, m_state->settings().enableCustomLocalSkins);
+        m_customSkinStatusLbl->setText(rep.summary + " — " + rep.explanation);
+        m_installSkinModBtn->setVisible(preview.loader != LoaderType::Vanilla && !rep.customSkinLoaderInstalled);
+        m_installSkinModBtn->setEnabled(!m_state->isOfflineMode() && preview.customSkinMode != CustomSkinProfileMode::Disabled);
+    }
 
     const EffectiveLaunchConfig eff = m_state->resolveEffectiveLaunchConfig(preview);
 
@@ -2182,6 +2238,9 @@ bool InstanceVersionEditorDialog::commitTargetChanges() {
     m_working.startMaximized = m_startMaxChk->isChecked();
     m_working.fullscreen = m_fullscreenChk->isChecked();
     m_working.accountOverrideId = m_accountOverrideCombo->currentData().toString();
+    if (m_customSkinModeCombo) {
+        m_working.customSkinMode = static_cast<CustomSkinProfileMode>(m_customSkinModeCombo->currentData().toInt());
+    }
     // Preserve latest live disk content counts managed by InstalledContentService
     if (const auto* live = m_state->findTarget(m_working.id)) {
         m_working.mods = live->mods;

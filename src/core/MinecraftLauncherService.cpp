@@ -1,4 +1,6 @@
 #include "MinecraftLauncherService.h"
+#include "InstalledContentService.h"
+#include "LocalSkinService.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -866,6 +868,26 @@ void MinecraftLauncherService::stepPrepareAndLaunch() {
     if (!built.ok) {
         failWorkflow("Launch Configuration Error", built.errorMessage, ProfileInstallState::Installed);
         return;
+    }
+
+    // Sync local custom skin into CustomSkinLoader LocalSkin (100% offline, never blocks launch fatally) (§18-§20)
+    if (m_skinService && m_accounts && m_settings) {
+        const Account* effAcc = m_accounts->findById(m_activeEffectiveConfig.accountId);
+        if (!effAcc) effAcc = m_accounts->activeAccount();
+        QVector<InstalledContentItem> mods;
+        if (m_contentService) {
+            const auto snap = m_contentService->snapshot(m_activeProfileId);
+            if (snap.loaded) {
+                mods = snap.mods;
+            } else {
+                mods = m_contentService->refreshProfileSync(m_activeProfileId, false).mods;
+            }
+        }
+        QString skinNote;
+        m_skinService->prepareProfileLaunchSkins(m_activeProfileCopy, effAcc, mods, m_settings->enableCustomLocalSkins, &skinNote);
+        if (!skinNote.isEmpty()) {
+            emit logMessage(LogSeverity::Info, "Skins", skinNote);
+        }
     }
 
     launchGameProcess(built);

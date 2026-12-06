@@ -42,6 +42,11 @@ public:
                             const QString& avatarPath,
                             QString* errorOut = nullptr);
     bool renameLocalAccount(const QString& id, const QString& newUsername, QString* errorOut = nullptr);
+    bool updateAccountSkin(const QString& id,
+                           const QString& managedSkinAbsPath,
+                           SkinModel model,
+                           const QString& sha256,
+                           QString* errorOut = nullptr);
     bool setDefaultAccount(const QString& id, QString* errorOut = nullptr);
     bool setActiveAccount(const QString& id);
     bool deleteAccount(const QString& id, QString* errorOut = nullptr);

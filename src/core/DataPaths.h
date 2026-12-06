@@ -50,6 +50,7 @@ public:
     QString contentJournalsDir() const;
     QString modpackStagingDir() const;
     QString presetsStorageDir() const;
+    QString skinsDir() const;
     QString providerSecretsFilePath() const;
     QString manifestCacheFilePath() const;
     QString logsDir() const;

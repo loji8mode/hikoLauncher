@@ -1,6 +1,8 @@
 #include "SettingsPage.h"
 #include "../core/ContentMetadataParser.h"
 #include "../core/DirectoryOpener.h"
+#include "../dialogs/AccountSkinDialog.h"
+#include "../widgets/SkinPreviewWidget.h"
 #include "../dialogs/JavaInstallDialog.h"
 #include "../widgets/Badge.h"
 #include "../widgets/EmptyErrorLoading.h"
@@ -576,57 +578,7 @@ void SettingsPage::rebuildJavaTable() {
 }
 
 void SettingsPage::openAddLocalAccountDialog() {
-    QDialog dlg(this);
-    dlg.setWindowTitle("Add Local Offline Account");
-    dlg.setMinimumWidth(400);
-    auto* lay = new QVBoxLayout(&dlg);
-    lay->setSpacing(10);
-
-    auto* form = new QFormLayout();
-    auto* nameEd = new QLineEdit(&dlg);
-    nameEd->setPlaceholderText("3–16 characters (A-Z, a-z, 0-9, _)");
-    auto* colorCombo = new QComboBox(&dlg);
-    colorCombo->addItem("Mint Green (#72D6A0)", "#72D6A0");
-    colorCombo->addItem("Sakura Pink (#E99ABB)", "#E99ABB");
-    colorCombo->addItem("Sky Blue (#7FB4E8)", "#7FB4E8");
-    colorCombo->addItem("Amber Gold (#E6B86A)", "#E6B86A");
-    colorCombo->addItem("Lavender (#B39DDB)", "#B39DDB");
-    form->addRow("Minecraft Username:", nameEd);
-    form->addRow("Avatar Accent:", colorCombo);
-    lay->addLayout(form);
-
-    auto* errLbl = new QLabel(&dlg);
-    errLbl->setStyleSheet("color: #E57373;");
-    errLbl->setWordWrap(true);
-    errLbl->hide();
-    lay->addWidget(errLbl);
-
-    auto* btns = new QHBoxLayout();
-    btns->addStretch();
-    auto* cancelBtn = new QPushButton("Cancel", &dlg);
-    auto* okBtn = new QPushButton("Create Local Account", &dlg);
-    okBtn->setObjectName("PrimaryBtn");
-    btns->addWidget(cancelBtn);
-    btns->addWidget(okBtn);
-    lay->addLayout(btns);
-
-    connect(cancelBtn, &QPushButton::clicked, &dlg, &QDialog::reject);
-    connect(okBtn, &QPushButton::clicked, &dlg, [&]() {
-        QString err;
-        if (!AccountRepository::validateUsername(nameEd->text(), &err)) {
-            errLbl->setText(err);
-            errLbl->show();
-            return;
-        }
-        const QString createdId = m_state->addLocalAccount(nameEd->text().trimmed(), colorCombo->currentData().toString(), "", &err);
-        if (createdId.isEmpty()) {
-            errLbl->setText(err);
-            errLbl->show();
-            return;
-        }
-        dlg.accept();
-    });
-
+    AccountSkinDialog dlg(m_state, nullptr, this);
     dlg.exec();
 }
 
@@ -638,53 +590,7 @@ void SettingsPage::openEditLocalAccountDialog(const QString& accountId) {
         return;
     }
 
-    QDialog dlg(this);
-    dlg.setWindowTitle("Edit Local Account");
-    dlg.setMinimumWidth(400);
-    auto* lay = new QVBoxLayout(&dlg);
-    lay->setSpacing(10);
-
-    auto* form = new QFormLayout();
-    auto* nameEd = new QLineEdit(acc->username, &dlg);
-    auto* colorCombo = new QComboBox(&dlg);
-    colorCombo->addItem("Mint Green (#72D6A0)", "#72D6A0");
-    colorCombo->addItem("Sakura Pink (#E99ABB)", "#E99ABB");
-    colorCombo->addItem("Sky Blue (#7FB4E8)", "#7FB4E8");
-    colorCombo->addItem("Amber Gold (#E6B86A)", "#E6B86A");
-    colorCombo->addItem("Lavender (#B39DDB)", "#B39DDB");
-    const int cIdx = colorCombo->findData(acc->avatarColor);
-    if (cIdx >= 0) colorCombo->setCurrentIndex(cIdx);
-    form->addRow("Minecraft Username:", nameEd);
-    form->addRow("Avatar Accent:", colorCombo);
-    lay->addLayout(form);
-
-    auto* errLbl = new QLabel(&dlg);
-    errLbl->setStyleSheet("color: #E57373;");
-    errLbl->setWordWrap(true);
-    errLbl->hide();
-    lay->addWidget(errLbl);
-
-    auto* btns = new QHBoxLayout();
-    btns->addStretch();
-    auto* cancelBtn = new QPushButton("Cancel", &dlg);
-    auto* okBtn = new QPushButton("Save Changes", &dlg);
-    okBtn->setObjectName("PrimaryBtn");
-    btns->addWidget(cancelBtn);
-    btns->addWidget(okBtn);
-    lay->addLayout(btns);
-
-    connect(cancelBtn, &QPushButton::clicked, &dlg, &QDialog::reject);
-    connect(okBtn, &QPushButton::clicked, &dlg, [&]() {
-        QString err;
-        if (!m_state->updateLocalAccount(accountId, nameEd->text().trimmed(),
-                                         colorCombo->currentData().toString(), acc->avatarPath, &err)) {
-            errLbl->setText(err);
-            errLbl->show();
-            return;
-        }
-        dlg.accept();
-    });
-
+    AccountSkinDialog dlg(m_state, acc, this);
     dlg.exec();
 }
 
@@ -719,7 +625,7 @@ QWidget* SettingsPage::buildAccountsPage() {
     mgmtRow->setSpacing(6);
     auto* switchBtn = new QPushButton("Set Active", actionWrap);
     auto* defaultBtn = new QPushButton("Set Default", actionWrap);
-    auto* editBtn = new QPushButton("Edit / Rename", actionWrap);
+    auto* editBtn = new QPushButton("Edit / Skin...", actionWrap);
     auto* removeBtn = new QPushButton("Delete", actionWrap);
     removeBtn->setObjectName("DangerBtn");
     mgmtRow->addWidget(switchBtn);
@@ -748,6 +654,16 @@ QWidget* SettingsPage::buildAccountsPage() {
     m_accountsStack->addWidget(emptyAcc);
 
     sec->addFullWidget(m_accountsStack);
+
+    auto* skinEnableChk = new QCheckBox("Enable in-game custom local skins (Fabric / Forge / NeoForge via CustomSkinLoader)", sec);
+    skinEnableChk->setChecked(m_state->settings().enableCustomLocalSkins);
+    connect(skinEnableChk, &QCheckBox::toggled, this, [this](bool v) {
+        m_state->settings().enableCustomLocalSkins = v;
+        m_state->notifySettingsChanged();
+    });
+    sec->addRow("Custom Local Skin Rendering",
+                "Uses open-source CustomSkinLoader (GPL-3.0-only, offline LocalSkin mode) in supported modded profiles. Vanilla is unsupported.",
+                skinEnableChk);
 
     auto* notice = new QLabel(
         "Local accounts are clearly distinguished from authenticated Microsoft accounts and are intended for supported offline contexts "
@@ -839,7 +755,11 @@ void SettingsPage::rebuildAccountsList() {
         hl->setSpacing(10);
 
         auto* av = new QLabel(row);
-        av->setPixmap(IconFactory::avatarPixmap(a.username, a.avatarColor, a.type == AccountType::Microsoft, 32));
+        QPixmap avPm = a.hasCustomSkin() ? SkinPreviewWidget::extractSkinHeadAvatar(a.skinPath, 32) : QPixmap();
+        if (avPm.isNull()) {
+            avPm = IconFactory::avatarPixmap(a.username, a.avatarColor, a.type == AccountType::Microsoft, 32);
+        }
+        av->setPixmap(avPm);
         hl->addWidget(av);
 
         auto* mid = new QVBoxLayout();
@@ -847,8 +767,11 @@ void SettingsPage::rebuildAccountsList() {
         auto* nLbl = new QLabel(a.username, row);
         nLbl->setStyleSheet("font-weight: 700;");
         const QString createdShort = a.createdAt.left(10);
-        auto* sLbl = new QLabel(QString("%1%2")
-                                    .arg(a.statusText,
+        const QString skinTag = a.hasCustomSkin()
+                                    ? QString("Custom Skin (%1)").arg(skinModelName(a.skinModel))
+                                    : QStringLiteral("Default Skin");
+        auto* sLbl = new QLabel(QString("%1 • %2%3")
+                                    .arg(skinTag, a.statusText,
                                          createdShort.isEmpty() ? "" : (" • Created " + createdShort)),
                                 row);
         sLbl->setObjectName("MutedText");

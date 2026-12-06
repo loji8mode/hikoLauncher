@@ -1,6 +1,7 @@
 #include "AccountRepository.h"
 
 #include <QDateTime>
+#include <QFile>
 #include <QRegularExpression>
 #include <QSqlError>
 #include <QSqlQuery>
@@ -53,7 +54,8 @@ bool AccountRepository::loadAll(QString* errorOut) {
 
     QSqlQuery q(m_db->connection());
     const QString sql =
-        "SELECT id, username, account_type, is_default, avatar_color, avatar_path, created_at, updated_at, last_used_at "
+        "SELECT id, username, account_type, is_default, avatar_color, avatar_path, created_at, updated_at, last_used_at, "
+        "skin_path, skin_model, skin_sha256, skin_updated_at "
         "FROM accounts ORDER BY created_at ASC";
     if (!q.exec(sql)) {
         if (errorOut) *errorOut = "Failed to load accounts: " + q.lastError().text();
@@ -73,6 +75,11 @@ bool AccountRepository::loadAll(QString* errorOut) {
         a.createdAt = q.value(6).toString();
         a.updatedAt = q.value(7).toString();
         a.lastUsed = q.value(8).isNull() ? QString() : q.value(8).toString();
+        const QString storedSkin = q.value(9).toString();
+        a.skinPath = storedSkin.isEmpty() ? QString() : (m_paths ? m_paths->resolveManagedPath(storedSkin) : storedSkin);
+        a.skinModel = (q.value(10).toInt() == static_cast<int>(SkinModel::Slim)) ? SkinModel::Slim : SkinModel::Classic;
+        a.skinSha256 = q.value(11).toString();
+        a.skinUpdatedAt = q.value(12).toString();
         a.statusText = (a.type == AccountType::Local)
                            ? "Local offline account (for offline & offline-compatible servers)"
                            : "Microsoft account (authentication pending)";
@@ -278,6 +285,60 @@ bool AccountRepository::renameLocalAccount(const QString& id, const QString& new
     return updateLocalAccount(id, newUsername, acc->avatarColor, acc->avatarPath, errorOut);
 }
 
+bool AccountRepository::updateAccountSkin(const QString& id,
+                                          const QString& managedSkinAbsPath,
+                                          SkinModel model,
+                                          const QString& sha256,
+                                          QString* errorOut) {
+    if (!m_db || !m_db->isOpen()) {
+        if (errorOut) *errorOut = "Database is not available.";
+        return false;
+    }
+    auto* acc = findById(id);
+    if (!acc) {
+        if (errorOut) *errorOut = "Account not found.";
+        return false;
+    }
+    const QString storedSkin = managedSkinAbsPath.trimmed().isEmpty()
+                                   ? QString()
+                                   : (m_paths ? m_paths->toRelativePath(managedSkinAbsPath) : managedSkinAbsPath);
+    const QString ts = nowUtcIso();
+
+    if (!m_db->beginTransaction()) {
+        if (errorOut) *errorOut = "Failed to begin skin update transaction.";
+        return false;
+    }
+    QSqlQuery q(m_db->connection());
+    q.prepare("UPDATE accounts SET skin_path = ?, skin_model = ?, skin_sha256 = ?, skin_updated_at = ?, updated_at = ? WHERE id = ?");
+    q.addBindValue(nonNullStr(storedSkin));
+    q.addBindValue(static_cast<int>(model));
+    q.addBindValue(nonNullStr(sha256));
+    q.addBindValue(nonNullStr(storedSkin.isEmpty() ? QString() : ts));
+    q.addBindValue(nonNullStr(ts));
+    q.addBindValue(nonNullStr(id));
+
+    if (!q.exec() || !m_db->commitTransaction()) {
+        const QString err = q.lastError().isValid() ? q.lastError().text() : "Failed to persist account skin.";
+        m_db->rollbackTransaction();
+        if (errorOut) *errorOut = err;
+        return false;
+    }
+
+    acc->skinPath = managedSkinAbsPath.trimmed();
+    acc->skinModel = model;
+    acc->skinSha256 = sha256;
+    acc->skinUpdatedAt = storedSkin.isEmpty() ? QString() : ts;
+    acc->updatedAt = ts;
+
+    emit logMessage(LogSeverity::Info, "Accounts",
+                    storedSkin.isEmpty()
+                        ? QString("Reset local account '%1' [id=%2] to default skin.").arg(acc->username, id.left(8))
+                        : QString("Updated local account '%1' [id=%2] custom skin (%3).")
+                              .arg(acc->username, id.left(8), skinModelName(model)));
+    emit accountsChanged();
+    return true;
+}
+
 bool AccountRepository::setDefaultAccount(const QString& id, QString* errorOut) {
     if (!m_db || !m_db->isOpen()) {
         if (errorOut) *errorOut = "Database is not available.";
@@ -336,6 +397,7 @@ bool AccountRepository::deleteAccount(const QString& id, QString* errorOut) {
     }
 
     const QString deletedName = m_accounts[idx].username;
+    const QString deletedSkinPath = m_accounts[idx].skinPath;
 
     if (!m_db->beginTransaction()) {
         if (errorOut) *errorOut = "Failed to start delete transaction.";
@@ -350,6 +412,11 @@ bool AccountRepository::deleteAccount(const QString& id, QString* errorOut) {
         m_db->rollbackTransaction();
         if (errorOut) *errorOut = err;
         return false;
+    }
+
+    // Safely remove managed skin file strictly inside skinsDir() after DB commit (§17)
+    if (!deletedSkinPath.isEmpty() && m_paths && DataPaths::isPathStrictlyInside(m_paths->skinsDir(), deletedSkinPath)) {
+        QFile::remove(deletedSkinPath);
     }
 
     m_accounts.removeAt(idx);

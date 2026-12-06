@@ -11,6 +11,7 @@
 #include "JavaRuntimeService.h"
 #include "LaunchConfig.h"
 #include "LoaderMetadataService.h"
+#include "LocalSkinService.h"
 #include "MinecraftLauncherService.h"
 #include "MinecraftVersionService.h"
 #include "Models.h"
@@ -88,6 +89,8 @@ public:
     const ModpackService& modpackService() const { return *m_modpackService; }
     PresetService& presetService() { return *m_presetService; }
     const PresetService& presetService() const { return *m_presetService; }
+    LocalSkinService& localSkinService() { return *m_skinService; }
+    const LocalSkinService& localSkinService() const { return *m_skinService; }
 
     // System & Real Java Runtimes (Milestone 2.1)
     const SystemProbeInfo& systemInfo() const { return m_systemInfo; }
@@ -265,6 +268,7 @@ private:
     std::unique_ptr<ContentUpdateService> m_updateService;
     std::unique_ptr<ModpackService> m_modpackService;
     std::unique_ptr<PresetService> m_presetService;
+    std::unique_ptr<LocalSkinService> m_skinService;
 
     SystemProbeInfo m_systemInfo;
     GlobalSettings m_settings;

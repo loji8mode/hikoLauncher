@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 
+#include "../dialogs/DependencyDialog.h"
 #include "../dialogs/JavaInstallDialog.h"
 #include "../dialogs/SecondaryManagerDialogs.h"
 #include "../dialogs/SystemDialogs.h"
@@ -8,6 +9,7 @@
 #include "../pages/LocalServersPage.h"
 #include "../pages/SettingsPage.h"
 #include "../widgets/IconFactory.h"
+#include "../widgets/SkinPreviewWidget.h"
 
 #include <QApplication>
 #include <QCloseEvent>
@@ -202,6 +204,58 @@ MainWindow::MainWindow(AppState* state, ThemeManager* themeManager, QWidget* par
         const auto* t = m_state->selectedTarget();
         if (!t) return;
 
+        // Opt-in confirmation before adding CustomSkinLoader to an existing user profile (§19)
+        if (!m_suppressModalPopups && !m_state->isOfflineMode()
+            && m_state->settings().enableCustomLocalSkins
+            && t->customSkinMode != CustomSkinProfileMode::Disabled
+            && t->loader != LoaderType::Vanilla) {
+            const Account* effAcc = !t->accountOverrideId.isEmpty()
+                                        ? m_state->accountRepository().findById(t->accountOverrideId)
+                                        : m_state->activeAccount();
+            if (!effAcc) effAcc = m_state->activeAccount();
+            if (effAcc && effAcc->type == AccountType::Local && effAcc->hasCustomSkin()) {
+                const auto snap = m_state->installedContentService().snapshot(t->id).loaded
+                                      ? m_state->installedContentService().snapshot(t->id)
+                                      : m_state->installedContentService().refreshProfileSync(t->id, false);
+                const auto rep = LocalSkinService::evaluateProfileSkinSupport(
+                    *t, effAcc, snap.mods, m_state->settings().enableCustomLocalSkins);
+                if (rep.status == SkinIntegrationStatus::SupportedNeedsMod && !rep.customSkinLoaderDisabled) {
+                    QMessageBox mb(this);
+                    mb.setWindowTitle("Enable In-Game Custom Skin Support?");
+                    mb.setIcon(QMessageBox::Question);
+                    mb.setText(QString("Local account '%1' has a custom skin (%2), and '%3' (%4 %5) does not have CustomSkinLoader installed yet.")
+                                   .arg(effAcc->username, skinModelName(effAcc->skinModel),
+                                        t->name, loaderName(t->loader), t->mcVersion));
+                    mb.setInformativeText(
+                        "To render local skins inside Minecraft offline, hikoLauncher can install the open-source "
+                        "CustomSkinLoader mod from Modrinth (GPL-3.0-only, zero dependencies, LocalSkin offline mode).\n\n"
+                        "Your existing mods and configs are never removed. You can disable this at any time in Profile Editor or Settings → Accounts.");
+                    auto* instBtn = mb.addButton("Install CustomSkinLoader && Play", QMessageBox::AcceptRole);
+                    auto* skipBtn = mb.addButton("Play Without Custom Skin", QMessageBox::RejectRole);
+                    auto* disBtn = mb.addButton("Disable for This Profile && Play", QMessageBox::DestructiveRole);
+                    mb.setDefaultButton(instBtn);
+                    mb.exec();
+                    if (mb.clickedButton() == instBtn) {
+                        RemoteProjectSummary cslProj;
+                        cslProj.providerId = ProviderId::Modrinth;
+                        cslProj.projectId = LocalSkinService::customSkinLoaderModrinthProjectId();
+                        cslProj.slug = "customskinloader";
+                        cslProj.name = "CustomSkinLoader";
+                        cslProj.contentType = ContentType::Mod;
+                        DependencyDialog depDlg(cslProj, m_state, t->id, QString(), this);
+                        if (depDlg.exec() != QDialog::Accepted) return;
+                        m_state->installedContentService().refreshProfileSync(t->id, false);
+                    } else if (mb.clickedButton() == disBtn) {
+                        GameProfile updated = *t;
+                        updated.customSkinMode = CustomSkinProfileMode::Disabled;
+                        m_state->profileRepository().updateProfile(updated);
+                    } else if (mb.clickedButton() != skipBtn) {
+                        return; // Dialog closed with X
+                    }
+                }
+            }
+        }
+
         QString err;
         if (!m_state->startInstallAndPlay(t->id, &err)) {
             QMessageBox::warning(this, "Cannot Launch Profile", err);
@@ -372,9 +426,13 @@ void MainWindow::closeEvent(QCloseEvent* event) {
 }
 
 void MainWindow::refreshChrome() {
-    // 1. Active Account in Bottom Launch Panel (§6 — real persistent account or clean empty state)
+    // 1. Active Account in Bottom Launch Panel (§6, §16 — real persistent account + actual skin head avatar)
     if (const auto* a = m_state->activeAccount()) {
-        m_accountBtn->setIcon(QIcon(IconFactory::avatarPixmap(a->username, a->avatarColor, a->type == AccountType::Microsoft, 28)));
+        QPixmap avPm = a->hasCustomSkin() ? SkinPreviewWidget::extractSkinHeadAvatar(a->skinPath, 28) : QPixmap();
+        if (avPm.isNull()) {
+            avPm = IconFactory::avatarPixmap(a->username, a->avatarColor, a->type == AccountType::Microsoft, 28);
+        }
+        m_accountBtn->setIcon(QIcon(avPm));
         m_accountBtn->setText(QString(" %1\n %2").arg(a->username, accountTypeName(a->type)));
     } else {
         m_accountBtn->setIcon(QIcon(IconFactory::avatarPixmap("+", "#4B525C", false, 28)));

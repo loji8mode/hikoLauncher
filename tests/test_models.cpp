@@ -24,6 +24,7 @@
 #include "core/JavaRuntimeService.h"
 #include "core/LaunchConfig.h"
 #include "core/LoaderMetadataService.h"
+#include "core/LocalSkinService.h"
 #include "core/MinecraftLaunchBuilder.h"
 #include "core/MinecraftLauncherService.h"
 #include "core/MinecraftMetadata.h"
@@ -3940,8 +3941,8 @@ versionRange="[1.21.1,1.21.2)"
         QTemporaryDir v6Dir;
         hiko::Database db;
         QString err;
-        CHECK(db.open(v6Dir.path() + "/v6.sqlite", &err) && db.schemaVersion() == 6,
-              "Database opens cleanly at schema v6");
+        CHECK(db.open(v6Dir.path() + "/v6.sqlite", &err) && db.schemaVersion() >= 6,
+              "Database opens cleanly at schema >= v6");
         QSqlQuery q(db.connection());
         CHECK(q.exec("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('modpack_provenance','presets','preset_entries')"),
               "Query v6 tables");
@@ -5156,6 +5157,237 @@ versionRange="*"
         CHECK(QFileInfo::exists(userWorld), "User profile world untouched by staging cleanup & recovery");
     }
 
-    std::cout << "hiko_models_test PASSED (all 94 Milestone 2.0–3.3B persistence, resolver, transaction, update, modpack, preset, SIGCHLD, Java, nested-JAR deps & staging suites verified)\n";
+    // ================= MILESTONE 3.3C: CUSTOM LOCAL ACCOUNT SKINS & SCHEMA V7 =================
+
+    // 95. Additive SQLite Schema v7 Migration & Preservation of Existing Accounts/Profiles
+    {
+        QTemporaryDir v7Dir;
+        hiko::Database db;
+        QString err;
+        CHECK(db.open(v7Dir.path() + "/v7.sqlite", &err) && db.schemaVersion() == 7,
+              "Database opens cleanly at schema v7");
+        QSqlQuery q(db.connection());
+        CHECK(q.exec("PRAGMA table_info(accounts)"), "Inspect accounts columns");
+        QStringList accCols;
+        while (q.next()) accCols << q.value(1).toString();
+        CHECK(accCols.contains("skin_path") && accCols.contains("skin_model")
+                  && accCols.contains("skin_sha256") && accCols.contains("skin_updated_at"),
+              "Schema v7 added skin_path, skin_model, skin_sha256, skin_updated_at to accounts");
+        CHECK(q.exec("PRAGMA table_info(profiles)"), "Inspect profiles columns");
+        QStringList profCols;
+        while (q.next()) profCols << q.value(1).toString();
+        CHECK(profCols.contains("custom_skin_mode"), "Schema v7 added custom_skin_mode to profiles");
+    }
+
+    // 96. Skin PNG Validation: Modern 64x64, Legacy 64x32 Conversion & Untrusted Input Rejection (§17, §21)
+    {
+        // Build valid 64x64 skin PNG
+        QByteArray rgba64(64 * 64 * 4, '\0');
+        for (int i = 0; i < 64 * 64; ++i) {
+            rgba64[i * 4 + 0] = char(0x44);
+            rgba64[i * 4 + 1] = char(0xCC);
+            rgba64[i * 4 + 2] = char(0x88);
+            rgba64[i * 4 + 3] = char(0xFF);
+        }
+        const QByteArray png64 = hiko::LocalSkinService::encodeRgbaPng(rgba64, 64, 64);
+        const auto v64 = hiko::LocalSkinService::validateAndNormalizeSkinPngBytes(png64);
+        CHECK(v64.ok && v64.originalWidth == 64 && v64.originalHeight == 64 && !v64.wasLegacy64x32
+                  && !v64.normalizedPng64x64.isEmpty() && v64.sha256.size() == 64,
+              "Valid 64x64 PNG skin accepted and SHA-256 computed");
+
+        // Build legacy 64x32 skin PNG with distinct pixel on Right Arm front (44, 20) -> must mirror to Left Arm (39, 52)!
+        QByteArray rgba32(64 * 32 * 4, '\0');
+        for (int i = 0; i < 64 * 32; ++i) {
+            rgba32[i * 4 + 0] = char(0x20);
+            rgba32[i * 4 + 1] = char(0x30);
+            rgba32[i * 4 + 2] = char(0x90);
+            rgba32[i * 4 + 3] = char(0xFF);
+        }
+        const int rArmIdx = (20 * 64 + 44) * 4;
+        rgba32[rArmIdx + 0] = char(0xFF);
+        rgba32[rArmIdx + 1] = char(0x10);
+        rgba32[rArmIdx + 2] = char(0x20);
+        rgba32[rArmIdx + 3] = char(0xFF);
+        const QByteArray png32 = hiko::LocalSkinService::encodeRgbaPng(rgba32, 64, 32);
+        const auto v32 = hiko::LocalSkinService::validateAndNormalizeSkinPngBytes(png32);
+        CHECK(v32.ok && v32.originalWidth == 64 && v32.originalHeight == 32 && v32.wasLegacy64x32,
+              "Legacy 64x32 PNG skin accepted and converted to 64x64");
+        QImage decoded32;
+        CHECK(decoded32.loadFromData(v32.normalizedPng64x64, "PNG")
+                  && decoded32.width() == 64 && decoded32.height() == 64
+                  && decoded32.pixelColor(39, 52).red() == 0xFF
+                  && decoded32.pixelColor(39, 52).green() == 0x10,
+              "Legacy 64x32 -> 64x64 conversion accurately mirrored Right Arm into Left Arm UV");
+
+        // Reject arbitrary 128x128 photograph
+        QByteArray rgba128(128 * 128 * 4, char(0xFF));
+        const QByteArray png128 = hiko::LocalSkinService::encodeRgbaPng(rgba128, 128, 128);
+        CHECK(!hiko::LocalSkinService::validateAndNormalizeSkinPngBytes(png128).ok,
+              "Arbitrary 128x128 PNG photograph rejected");
+
+        // Reject fake non-PNG renamed .png
+        CHECK(!hiko::LocalSkinService::validateAndNormalizeSkinPngBytes("JFIF NOT A PNG FILE").ok,
+              "Non-PNG bytes rejected regardless of file extension");
+
+        // Reject completely transparent 64x64 PNG
+        QByteArray blank64(64 * 64 * 4, '\0');
+        CHECK(!hiko::LocalSkinService::validateAndNormalizeSkinPngBytes(
+                  hiko::LocalSkinService::encodeRgbaPng(blank64, 64, 64)).ok,
+              "Completely transparent 64x64 PNG rejected");
+
+        // Reject corrupted PNG CRC
+        QByteArray badCrc = png64;
+        badCrc[badCrc.size() - 1] = char(badCrc[badCrc.size() - 1] ^ 0xFF);
+        CHECK(!hiko::LocalSkinService::validateAndNormalizeSkinPngBytes(badCrc).ok,
+              "Corrupted PNG chunk CRC rejected");
+    }
+
+    // 97. Multi-Account Skin Storage, Classic/Slim Persistence, Source Deletion Resilience, Rename & Delete Cleanup
+    {
+        QTemporaryDir skDir;
+        QString id1, id2, managedPath1, managedPath2;
+        const QString srcPng1 = skDir.path() + "/external_skin_a.png";
+        const QString srcPng2 = skDir.path() + "/external_skin_b.png";
+
+        QByteArray rgbaA(64 * 64 * 4, char(0xFF));
+        QByteArray rgbaB(64 * 64 * 4, '\0');
+        for (int i = 0; i < 64 * 64; ++i) {
+            rgbaA[i * 4 + 0] = char(0x10); rgbaA[i * 4 + 1] = char(0xEE); rgbaA[i * 4 + 2] = char(0x60); rgbaA[i * 4 + 3] = char(0xFF);
+            rgbaB[i * 4 + 0] = char(0xEE); rgbaB[i * 4 + 1] = char(0x50); rgbaB[i * 4 + 2] = char(0xB0); rgbaB[i * 4 + 3] = char(0xFF);
+        }
+        { QFile f(srcPng1); CHECK(f.open(QIODevice::WriteOnly), "Write srcPng1"); f.write(hiko::LocalSkinService::encodeRgbaPng(rgbaA, 64, 64)); }
+        { QFile f(srcPng2); CHECK(f.open(QIODevice::WriteOnly), "Write srcPng2"); f.write(hiko::LocalSkinService::encodeRgbaPng(rgbaB, 64, 64)); }
+
+        {
+            hiko::AppState st(skDir.path(), false);
+            id1 = st.addLocalAccount("SkinTesterA", "#72D6A0");
+            id2 = st.addLocalAccount("SkinTesterB", "#E99ABB");
+            QString err;
+            CHECK(st.localSkinService().setAccountSkinFromFile(id1, srcPng1, hiko::SkinModel::Classic, &err),
+                  "Imported Classic skin for SkinTesterA");
+            CHECK(st.localSkinService().setAccountSkinFromFile(id2, srcPng2, hiko::SkinModel::Slim, &err),
+                  "Imported Slim skin for SkinTesterB");
+
+            // Delete original external PNG files — managed skins must remain completely intact! (§17)
+            QFile::remove(srcPng1);
+            QFile::remove(srcPng2);
+
+            // Rename SkinTesterA -> RenamedPlayerA — skin must stay attached to stable accountId! (§15)
+            CHECK(st.accountRepository().renameLocalAccount(id1, "RenamedPlayerA", &err), "Renamed SkinTesterA -> RenamedPlayerA");
+            const auto* a1 = st.accountRepository().findById(id1);
+            const auto* a2 = st.accountRepository().findById(id2);
+            CHECK(a1 && a1->hasCustomSkin() && a1->skinModel == hiko::SkinModel::Classic && QFileInfo::exists(a1->skinPath),
+                  "Renamed account kept its managed Classic skin after external source deletion");
+            CHECK(a2 && a2->hasCustomSkin() && a2->skinModel == hiko::SkinModel::Slim && QFileInfo::exists(a2->skinPath),
+                  "Second account has independent managed Slim skin");
+            managedPath1 = a1->skinPath;
+            managedPath2 = a2->skinPath;
+        }
+
+        // Restart AppState -> verify persistence across restarts + atomic replacement rollback + delete cleanup!
+        {
+            hiko::AppState st2(skDir.path(), false);
+            const auto* a1 = st2.accountRepository().findById(id1);
+            const auto* a2 = st2.accountRepository().findById(id2);
+            CHECK(a1 && a1->username == "RenamedPlayerA" && a1->skinModel == hiko::SkinModel::Classic && a1->skinPath == managedPath1,
+                  "Account 1 skin & Classic model persisted across restart");
+            CHECK(a2 && a2->username == "SkinTesterB" && a2->skinModel == hiko::SkinModel::Slim && a2->skinPath == managedPath2,
+                  "Account 2 skin & Slim model persisted across restart");
+
+            // Rollback test on simulated DB failure during replacement (§25)
+            const QString shaBefore = a1->skinSha256;
+            QByteArray bytesBefore;
+            { QFile f(managedPath1); CHECK(f.open(QIODevice::ReadOnly), "Read managed1"); bytesBefore = f.readAll(); }
+            QString rbErr;
+            CHECK(!st2.localSkinService().setAccountSkinFromBytes(id1, hiko::LocalSkinService::encodeRgbaPng(rgbaB, 64, 64), hiko::SkinModel::Slim, &rbErr, true),
+                  "Simulated DB failure aborted skin replacement cleanly");
+            QByteArray bytesAfter;
+            { QFile f(managedPath1); CHECK(f.open(QIODevice::ReadOnly), "Read managed1 after rollback"); bytesAfter = f.readAll(); }
+            CHECK(bytesAfter == bytesBefore && st2.accountRepository().findById(id1)->skinSha256 == shaBefore,
+                  "Failed skin replacement rolled back managed PNG file byte-for-byte");
+
+            // Deleting Account 1 cleans its managed PNG while leaving Account 2's PNG untouched!
+            QString delErr;
+            CHECK(st2.removeAccount(id1, &delErr), "Deleted Account 1");
+            CHECK(!QFileInfo::exists(managedPath1) && QFileInfo::exists(managedPath2),
+                  "Account deletion removed its managed skin PNG while preserving Account 2's skin");
+        }
+    }
+
+    // 98. CustomSkinLoader Offline Launch Sync, Account Switching & Unsupported Environment Reporting (§18-§20)
+    {
+        QTemporaryDir cslDir;
+        hiko::AppState st(cslDir.path(), false);
+        const QString idClassic = st.addLocalAccount("ClassicPlayer", "#72D6A0");
+        const QString idSlim = st.addLocalAccount("SlimPlayer", "#E99ABB");
+
+        QByteArray rgba1(64 * 64 * 4, char(0xFF));
+        QByteArray rgba2(64 * 64 * 4, char(0xAA));
+        for (int i = 3; i < 64 * 64 * 4; i += 4) { rgba1[i] = char(0xFF); rgba2[i] = char(0xFF); }
+        CHECK(st.localSkinService().setAccountSkinFromBytes(idClassic, hiko::LocalSkinService::encodeRgbaPng(rgba1, 64, 64), hiko::SkinModel::Classic),
+              "Set ClassicPlayer skin");
+        CHECK(st.localSkinService().setAccountSkinFromBytes(idSlim, hiko::LocalSkinService::encodeRgbaPng(rgba2, 64, 64), hiko::SkinModel::Slim),
+              "Set SlimPlayer skin");
+
+        // Vanilla profile -> honestly UnsupportedVanilla
+        hiko::GameProfile pVan; pVan.name = "Van"; pVan.mcVersion = "1.21.4"; pVan.loader = hiko::LoaderType::Vanilla;
+        const auto repVan = hiko::LocalSkinService::evaluateProfileSkinSupport(pVan, st.accountRepository().findById(idClassic), {}, true);
+        CHECK(repVan.status == hiko::SkinIntegrationStatus::UnsupportedVanilla,
+              "Vanilla profile honestly classified as UnsupportedVanilla");
+
+        // Fabric profile without CustomSkinLoader -> SupportedNeedsMod
+        hiko::GameProfile pFab; pFab.name = "Fab"; pFab.mcVersion = "26.3"; pFab.loader = hiko::LoaderType::Fabric;
+        const QString fabId = st.addProfile(pFab, true);
+        const auto* fabProf = st.findTarget(fabId);
+        const auto repNeed = hiko::LocalSkinService::evaluateProfileSkinSupport(*fabProf, st.accountRepository().findById(idClassic), {}, true);
+        CHECK(repNeed.status == hiko::SkinIntegrationStatus::SupportedNeedsMod,
+              "Fabric profile without CustomSkinLoader classified as SupportedNeedsMod");
+
+        // Disabled globally / per-profile checks
+        CHECK(hiko::LocalSkinService::evaluateProfileSkinSupport(*fabProf, st.accountRepository().findById(idClassic), {}, false).status
+                  == hiko::SkinIntegrationStatus::DisabledGlobally,
+              "Global toggle disables custom skin integration cleanly");
+        hiko::GameProfile pDis = *fabProf; pDis.customSkinMode = hiko::CustomSkinProfileMode::Disabled;
+        CHECK(hiko::LocalSkinService::evaluateProfileSkinSupport(pDis, st.accountRepository().findById(idClassic), {}, true).status
+                  == hiko::SkinIntegrationStatus::DisabledForProfile,
+              "Per-profile mode disables custom skin integration cleanly");
+
+        // With CustomSkinLoader present -> SupportedReady + offline LocalSkin sync for Classic, then Slim, then Reset!
+        hiko::InstalledContentItem cslMod;
+        cslMod.type = hiko::LocalContentType::Mod;
+        cslMod.modId = "customskinloader";
+        cslMod.fileName = "CustomSkinLoader_Universal-15.1.jar";
+        cslMod.enabled = true;
+        const QVector<hiko::InstalledContentItem> modsWithCsl = {cslMod};
+
+        CHECK(hiko::LocalSkinService::evaluateProfileSkinSupport(*fabProf, st.accountRepository().findById(idClassic), modsWithCsl, true).status
+                  == hiko::SkinIntegrationStatus::SupportedReady,
+              "Fabric profile with CustomSkinLoader classified as SupportedReady");
+
+        QString note;
+        CHECK(st.localSkinService().prepareProfileLaunchSkins(*fabProf, st.accountRepository().findById(idClassic), modsWithCsl, true, &note),
+              "Prepared offline CustomSkinLoader LocalSkin for ClassicPlayer");
+        const QString cslRoot = fabProf->gameDir + "/CustomSkinLoader";
+        CHECK(QFileInfo::exists(cslRoot + "/CustomSkinLoader.json")
+                  && QFileInfo::exists(cslRoot + "/LocalSkin/skins/classic/ClassicPlayer.png")
+                  && !QFileInfo::exists(cslRoot + "/LocalSkin/skins/slim/ClassicPlayer.png"),
+              "ClassicPlayer synced to LocalSkin/skins/classic/ with CustomSkinLoader.json");
+
+        // Switch to SlimPlayer -> cleans ClassicPlayer managed file and syncs SlimPlayer to slim/
+        CHECK(st.localSkinService().prepareProfileLaunchSkins(*fabProf, st.accountRepository().findById(idSlim), modsWithCsl, true, &note),
+              "Prepared offline CustomSkinLoader LocalSkin for SlimPlayer");
+        CHECK(!QFileInfo::exists(cslRoot + "/LocalSkin/skins/classic/ClassicPlayer.png")
+                  && QFileInfo::exists(cslRoot + "/LocalSkin/skins/slim/SlimPlayer.png"),
+              "Account switch replaced managed LocalSkin file and placed SlimPlayer in slim/");
+
+        // Reset SlimPlayer to default -> removes managed skin file cleanly!
+        CHECK(st.localSkinService().resetAccountSkin(idSlim), "Reset SlimPlayer to default skin");
+        CHECK(st.localSkinService().prepareProfileLaunchSkins(*fabProf, st.accountRepository().findById(idSlim), modsWithCsl, true, &note),
+              "Prepared launch after reset to default");
+        CHECK(!QFileInfo::exists(cslRoot + "/LocalSkin/skins/slim/SlimPlayer.png"),
+              "Default skin launch removed previous custom skin override cleanly");
+    }
+
+    std::cout << "hiko_models_test PASSED (all 98 Milestone 2.0–3.3C persistence, resolver, transaction, update, modpack, preset, SIGCHLD, Java, nested-JAR deps, staging & local-skin suites verified)\n";
     return 0;
 }

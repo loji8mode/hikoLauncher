@@ -225,6 +225,11 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
     m_presetService = std::make_unique<PresetService>(&m_database, &m_paths, &m_profileRepo, &m_contentService, m_updateService.get(), m_browserManager.get(), this);
     connect(m_presetService.get(), &PresetService::logMessage, this, &AppState::addLog);
     connect(m_presetService.get(), &PresetService::presetsChanged, this, &AppState::templatesChanged);
+
+    m_skinService = std::make_unique<LocalSkinService>(&m_paths, &m_accountRepo, this);
+    connect(m_skinService.get(), &LocalSkinService::logMessage, this, &AppState::addLog);
+    m_launcherService.setLocalSkinIntegration(m_skinService.get(), &m_contentService);
+    m_skinService->cleanupOrphanedSkins();
     connect(m_modpackService.get(), &ModpackService::modpackInstallProgress, this,
             [this](const QString& statusText, int percent, const DownloadBatchProgress& prog) {
                 TaskItem* existing = nullptr;
@@ -439,6 +444,7 @@ void AppState::loadSettings() {
     m_settings.language = s.value("general/language", m_settings.language).toString();
     m_settings.checkUpdatesOnStartup = s.value("general/checkUpdatesOnStartup", m_settings.checkUpdatesOnStartup).toBool();
     m_settings.rememberSelectedAccount = s.value("general/rememberAccount", m_settings.rememberSelectedAccount).toBool();
+    m_settings.enableCustomLocalSkins = s.value("accounts/enableCustomLocalSkins", m_settings.enableCustomLocalSkins).toBool();
     m_settings.rememberSelectedTarget = s.value("general/rememberTarget", m_settings.rememberSelectedTarget).toBool();
     m_settings.closeBehavior = static_cast<CloseBehavior>(
         s.value("general/closeBehavior", static_cast<int>(m_settings.closeBehavior)).toInt());
@@ -483,6 +489,7 @@ void AppState::saveSettings() {
     s.setValue("general/language", m_settings.language);
     s.setValue("general/checkUpdatesOnStartup", m_settings.checkUpdatesOnStartup);
     s.setValue("general/rememberAccount", m_settings.rememberSelectedAccount);
+    s.setValue("accounts/enableCustomLocalSkins", m_settings.enableCustomLocalSkins);
     s.setValue("general/rememberTarget", m_settings.rememberSelectedTarget);
     s.setValue("general/closeBehavior", static_cast<int>(m_settings.closeBehavior));
     s.setValue("general/backgroundMode", m_settings.backgroundModeEnabled);

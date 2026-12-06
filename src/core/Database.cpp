@@ -307,6 +307,34 @@ bool Database::runMigrations(QString* errorOut) {
         currentVer = 6;
     }
 
+    if (currentVer < 7) {
+        if (!db.transaction()) {
+            m_lastError = "Failed to start schema v7 migration transaction: " + db.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            return false;
+        }
+        if (!applyMigrationV7(db, errorOut)) {
+            db.rollback();
+            return false;
+        }
+        QSqlQuery mark(db);
+        mark.prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)");
+        mark.addBindValue(7);
+        mark.addBindValue(QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+        if (!mark.exec()) {
+            m_lastError = "Failed to record schema v7 migration: " + mark.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            db.rollback();
+            return false;
+        }
+        if (!db.commit()) {
+            m_lastError = "Failed to commit schema v7 migration: " + db.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            return false;
+        }
+        currentVer = 7;
+    }
+
     m_schemaVersion = currentVer;
     return true;
 }
@@ -678,6 +706,37 @@ bool Database::applyMigrationV6(QSqlDatabase& db, QString* errorOut) {
             return false;
         }
     }
+    return true;
+}
+
+bool Database::applyMigrationV7(QSqlDatabase& db, QString* errorOut) {
+    // Additive migration v6 -> v7 (Milestone 3.3C):
+    // Custom local account skin metadata (stored as managed PNG files on disk, never BLOBs in SQLite!)
+    // and per-profile custom skin integration mode. Preserves all existing accounts & profiles intact.
+    auto addColumnIfMissing = [&](const QString& table, const QString& col, const QString& defSql) -> bool {
+        QSqlQuery info(db);
+        if (!info.exec(QString("PRAGMA table_info(%1)").arg(table))) {
+            m_lastError = QString("Schema v7 failed inspecting %1: %2").arg(table, info.lastError().text());
+            if (errorOut) *errorOut = m_lastError;
+            return false;
+        }
+        while (info.next()) {
+            if (info.value(1).toString().compare(col, Qt::CaseInsensitive) == 0) return true;
+        }
+        QSqlQuery alt(db);
+        if (!alt.exec(QString("ALTER TABLE %1 ADD COLUMN %2 %3").arg(table, col, defSql))) {
+            m_lastError = QString("Schema v7 failed adding %1.%2: %3").arg(table, col, alt.lastError().text());
+            if (errorOut) *errorOut = m_lastError;
+            return false;
+        }
+        return true;
+    };
+
+    if (!addColumnIfMissing("accounts", "skin_path", "TEXT NOT NULL DEFAULT ''")) return false;
+    if (!addColumnIfMissing("accounts", "skin_model", "INTEGER NOT NULL DEFAULT 0")) return false;
+    if (!addColumnIfMissing("accounts", "skin_sha256", "TEXT NOT NULL DEFAULT ''")) return false;
+    if (!addColumnIfMissing("accounts", "skin_updated_at", "TEXT NOT NULL DEFAULT ''")) return false;
+    if (!addColumnIfMissing("profiles", "custom_skin_mode", "INTEGER NOT NULL DEFAULT 0")) return false;
     return true;
 }
 

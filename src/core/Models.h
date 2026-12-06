@@ -50,6 +50,25 @@ inline QString accountTypeName(AccountType t) {
     return t == AccountType::Microsoft ? "Microsoft Account" : "Local Account";
 }
 
+enum class SkinModel {
+    Classic = 0, // Steve (4px arms)
+    Slim = 1     // Alex (3px arms)
+};
+
+inline QString skinModelName(SkinModel m) {
+    return m == SkinModel::Slim ? "Slim (Alex)" : "Classic (Steve)";
+}
+
+inline QString skinModelApiKey(SkinModel m) {
+    return m == SkinModel::Slim ? "slim" : "default";
+}
+
+enum class CustomSkinProfileMode {
+    Auto = 0,     // Use custom skin when CustomSkinLoader is present (prompt before adding mod)
+    Enabled = 1,  // Explicitly enabled for this profile
+    Disabled = 2  // Explicitly disabled for this profile
+};
+
 struct Account {
     QString id;               // Stable UUID (never keyed by display name)
     QString username;
@@ -58,9 +77,15 @@ struct Account {
     QString statusText;       // e.g. "Local offline account"
     QString avatarColor;      // Hex color for avatar emblem
     QString avatarPath;       // Optional managed custom avatar image path
+    QString skinPath;         // Absolute resolved path to launcher-managed skin PNG (empty = default)
+    SkinModel skinModel = SkinModel::Classic;
+    QString skinSha256;       // SHA-256 of managed skin PNG
+    QString skinUpdatedAt;    // ISO-8601 UTC
     QString createdAt;        // ISO-8601 UTC
     QString updatedAt;        // ISO-8601 UTC
     QString lastUsed;
+
+    bool hasCustomSkin() const { return !skinPath.trimmed().isEmpty(); }
 };
 
 enum class ModSide {
@@ -248,6 +273,7 @@ struct LaunchTarget {
     bool useGlobalPerf = true;
     bool enableGameMode = false;
     bool enableMangoHud = false;
+    CustomSkinProfileMode customSkinMode = CustomSkinProfileMode::Auto;
     bool useGlobalWindow = true;
     QString windowWidth = "1280";
     QString windowHeight = "720";
@@ -742,6 +768,7 @@ struct GlobalSettings {
     bool checkUpdatesOnStartup = true;
     bool rememberSelectedAccount = true;
     bool rememberSelectedTarget = true;
+    bool enableCustomLocalSkins = true;
     QString defaultLaunchBehavior = "Remember last selected";
     CloseBehavior closeBehavior = CloseBehavior::AskEveryTime;
     bool backgroundModeEnabled = true;
