@@ -94,6 +94,9 @@ private:
     QWidget* m_bannerWrap = nullptr;
     QLabel* m_bannerLbl = nullptr;
     QPushButton* m_bannerEulaBtn = nullptr;
+    QPushButton* m_bannerDiagActionBtn = nullptr;
+    int m_bannerDiagTab = -1;
+    QString m_bannerDiagAction;
 
     QTabWidget* m_tabs = nullptr;
 
@@ -150,6 +153,8 @@ private:
     QPushButton* m_modAddLocalBtn = nullptr;
     QPushButton* m_modInstallOnlineBtn = nullptr;
     QPushButton* m_modInstallDepsBtn = nullptr;
+    QPushButton* m_modAnalyzeBtn = nullptr;
+    QPushButton* m_modClientCompatBtn = nullptr;
     QPushButton* m_modToggleBtn = nullptr;
     QPushButton* m_modRemoveBtn = nullptr;
     QPushButton* m_modOpenDirBtn = nullptr;

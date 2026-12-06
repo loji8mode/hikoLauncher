@@ -4,6 +4,7 @@
 #include "../core/MissingDependencyService.h"
 #include "../core/ServerConfigService.h"
 #include "../dialogs/CreateServerWizard.h"
+#include "../dialogs/ServerCompatibilityDialog.h"
 #include "../widgets/Badge.h"
 
 #include <QApplication>
@@ -209,7 +210,11 @@ LocalServersPage::LocalServersPage(AppState* state, QWidget* parent)
     m_bannerLbl->setWordWrap(true);
     m_bannerEulaBtn = new QPushButton("Accept Minecraft EULA...", m_bannerWrap);
     m_bannerEulaBtn->setObjectName("PrimaryBtn");
+    m_bannerDiagActionBtn = new QPushButton("Inspect", m_bannerWrap);
+    m_bannerDiagActionBtn->setObjectName("AccentPinkBtn");
+    m_bannerDiagActionBtn->setVisible(false);
     bLay->addWidget(m_bannerLbl, 1);
+    bLay->addWidget(m_bannerDiagActionBtn);
     bLay->addWidget(m_bannerEulaBtn);
     m_bannerWrap->setVisible(false);
     hcLay->addWidget(m_bannerWrap);
@@ -414,23 +419,31 @@ LocalServersPage::LocalServersPage(AppState* state, QWidget* parent)
 
     auto* mBar1 = new QHBoxLayout();
     mBar1->setSpacing(6);
-    m_modAddLocalBtn = new QPushButton("+ Add Local JAR...", tabMods);
+    m_modAnalyzeBtn = new QPushButton("Analyze Server Compatibility", tabMods);
+    m_modAnalyzeBtn->setObjectName("PrimaryBtn");
     m_modInstallOnlineBtn = new QPushButton("Install from Modrinth...", tabMods);
-    m_modInstallOnlineBtn->setObjectName("PrimaryBtn");
     m_modInstallDepsBtn = new QPushButton("Install Missing Dependencies", tabMods);
     m_modInstallDepsBtn->setObjectName("AccentPinkBtn");
-    mBar1->addWidget(m_modAddLocalBtn);
+    m_modClientCompatBtn = new QPushButton("Client Compatibility...", tabMods);
+    mBar1->addWidget(m_modAnalyzeBtn);
     mBar1->addWidget(m_modInstallOnlineBtn);
     mBar1->addWidget(m_modInstallDepsBtn);
+    mBar1->addWidget(m_modClientCompatBtn);
     mBar1->addStretch();
     tmLay->addLayout(mBar1);
 
     auto* mBar2 = new QHBoxLayout();
     mBar2->setSpacing(6);
+    m_modAddLocalBtn = new QPushButton("+ Add Local JAR...", tabMods);
     m_modToggleBtn = new QPushButton("Enable / Disable", tabMods);
     m_modRemoveBtn = new QPushButton("Remove", tabMods);
     m_modRemoveBtn->setObjectName("DangerBtn");
     m_modOpenDirBtn = new QPushButton("Open Mods Folder", tabMods);
+    for (QPushButton* b : {m_modAnalyzeBtn, m_modInstallOnlineBtn, m_modInstallDepsBtn, m_modClientCompatBtn,
+                           m_modAddLocalBtn, m_modToggleBtn, m_modRemoveBtn, m_modOpenDirBtn}) {
+        b->setStyleSheet("padding: 5px 9px;");
+    }
+    mBar2->addWidget(m_modAddLocalBtn);
     mBar2->addWidget(m_modToggleBtn);
     mBar2->addWidget(m_modRemoveBtn);
     mBar2->addStretch();
@@ -786,6 +799,32 @@ LocalServersPage::LocalServersPage(AppState* state, QWidget* parent)
         }
         refreshModsTable(*s);
     });
+    connect(m_modAnalyzeBtn, &QPushButton::clicked, this, [this]() {
+        const auto* s = m_state->serverRepository().findById(m_selectedServerId);
+        if (!s) return;
+        ServerCompatibilityDialog dlg(m_state, s->id, this);
+        dlg.exec();
+        if (dlg.changesApplied()) refreshSelectedServerDetail();
+    });
+    connect(m_modClientCompatBtn, &QPushButton::clicked, this, [this]() {
+        const auto* s = m_state->serverRepository().findById(m_selectedServerId);
+        if (!s) return;
+        ClientServerCompatDialog dlg(m_state, s->id, s->sourceProfileId, this);
+        dlg.exec();
+    });
+    connect(m_bannerDiagActionBtn, &QPushButton::clicked, this, [this]() {
+        const auto* s = m_state->serverRepository().findById(m_selectedServerId);
+        if (!s) return;
+        if (m_bannerDiagAction == "Analyze Server Compatibility") {
+            m_tabs->setCurrentIndex(4);
+            m_modAnalyzeBtn->click();
+        } else if (m_bannerDiagAction == "Install Missing Dependencies") {
+            m_tabs->setCurrentIndex(4);
+            installMissingDepsForServer(*s);
+        } else if (m_bannerDiagTab >= 0) {
+            m_tabs->setCurrentIndex(m_bannerDiagTab);
+        }
+    });
     connect(m_modOpenDirBtn, &QPushButton::clicked, this, [this]() {
         if (const auto* s = m_state->serverRepository().findById(m_selectedServerId)) {
             DirectoryOpener::openDirectory(s->runtimeDir + "/mods", true);
@@ -925,12 +964,29 @@ void LocalServersPage::refreshSelectedServerDetail() {
     m_cfgRunningNotice->setVisible(locked);
     m_saveJavaBtn->setEnabled(!locked);
 
-    // EULA or error banner
+    // EULA, startup diagnostics, or error banner (§14, §16)
     const bool eulaOk = s->eulaAccepted && ServerConfigService::isEulaAcceptedOnDisk(s->runtimeDir);
     const QString lastErr = m_state->serverProcessManager().lastErrorForServer(s->id);
-    if (!lastErr.isEmpty()) {
+    m_bannerDiagActionBtn->setVisible(false);
+    m_bannerDiagTab = -1;
+    m_bannerDiagAction.clear();
+
+    if (st == DedicatedServerState::Failed || !lastErr.isEmpty()) {
+        const auto srvMods = ServerConfigService::scanServerMods(*s);
+        const auto diag = ServerCompatibilityService::analyzeStartupFailure(
+            *s, m_state->serverProcessManager().consoleLines(s->id), srvMods);
         m_bannerWrap->setVisible(true);
-        m_bannerLbl->setText("Error: " + lastErr);
+        if (diag.detected) {
+            m_bannerLbl->setText(QString("Startup Diagnosis — %1: %2").arg(diag.title, diag.explanation));
+            if (!diag.suggestedActionLabel.isEmpty()) {
+                m_bannerDiagAction = diag.suggestedActionLabel;
+                m_bannerDiagTab = diag.suggestedTabIndex;
+                m_bannerDiagActionBtn->setText(diag.suggestedActionLabel);
+                m_bannerDiagActionBtn->setVisible(true);
+            }
+        } else {
+            m_bannerLbl->setText("Error: " + lastErr);
+        }
         m_bannerEulaBtn->setVisible(!eulaOk);
     } else if (!eulaOk) {
         m_bannerWrap->setVisible(true);
@@ -1132,6 +1188,8 @@ void LocalServersPage::refreshModsTable(const DedicatedServerRecord& srv) {
             : QString("Independent server mods folder for %1 %2 (%3/mods). Client profile mods are never modified.")
                   .arg(loaderName(srv.loader), srv.mcVersion, srv.runtimeDir));
 
+    m_modAnalyzeBtn->setEnabled(!isVanilla);
+    m_modClientCompatBtn->setEnabled(!m_state->targets().isEmpty());
     m_modAddLocalBtn->setEnabled(!isVanilla && !locked);
     m_modInstallOnlineBtn->setEnabled(!isVanilla && !locked);
     m_modToggleBtn->setEnabled(!isVanilla && !locked);

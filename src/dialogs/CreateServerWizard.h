@@ -1,23 +1,29 @@
 #pragma once
 
 #include "../core/AppState.h"
+#include "../core/ServerCompatibilityService.h"
 
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
+#include <QHash>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QPlainTextEdit>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QStackedWidget>
+#include <QTableWidget>
 
 namespace hiko {
 
-// Real 3-Mode Dedicated Minecraft Server Creation Wizard (Milestone 4.0C, §§11, 14, 18-20).
+// Real 3-Mode Dedicated Minecraft Server Creation Wizard (Milestone 4.0C + 4.1C, §§9-13, §§17-20).
 // Supports:
 //   Mode 0: Create New Server from Scratch (Vanilla, Fabric, Forge, NeoForge)
-//   Mode 1: Create from Existing Client Profile (explicit conservative mod/config checklist)
+//   Mode 1: Create from Existing Client Profile (automatic evidence-based mod classification,
+//           filters, dependency resolution, manual overrides & full plan confirmation)
 //   Mode 2: Create from Existing World (profile world, local directory, or .zip archive)
 class CreateServerWizard : public QDialog {
     Q_OBJECT
@@ -30,9 +36,13 @@ public:
     QString createdServerId() const { return m_createdId; }
     bool autoInstallRequested() const { return m_autoInstall; }
 
-    // Programmatic step jump for visual verification
+    // Programmatic hooks for automated visual & workflow verification
     void setCurrentStep(int step);
     void selectCreationMode(ServerCreationMode mode);
+    void selectProfileById(const QString& profileId);
+    bool isAnalysisReady() const { return m_analysisReady; }
+    const ServerInstallPlan& currentPlan() const { return m_currentPlan; }
+    void triggerResolveMissingDependencies();
 
 private slots:
     void onModeChanged(int comboIndex);
@@ -45,14 +55,21 @@ private slots:
     void updateSummary();
     void createAndFinish();
 
+    // Stage 4.1C automatic mod analysis & filter slots
+    void startProfileModAnalysis(bool bypassCache = false);
+    void rebuildPlanAndTable();
+    void applyModTableFilter();
+    void onModTableItemChanged(QTableWidgetItem* item);
+
 private:
     void populateMinecraftVersions();
     void populateProfiles();
     void populateProfileWorlds();
     void populateJavaRuntimes();
     void refreshLoaderVersions();
-    void refreshProfileCopyLists(const QString& profileId);
+    void populateProfileConfigs(const QString& profileGameDir);
     void inspectSelectedWorld();
+    QStringList checkedConfigRelPaths() const;
 
     AppState* m_state = nullptr;
     QStackedWidget* m_stack = nullptr;
@@ -65,9 +82,22 @@ private:
     QLineEdit* m_nameEdit = nullptr;
     QWidget* m_profilePanel = nullptr;
     QComboBox* m_profileCombo = nullptr;
-    QListWidget* m_profileModsList = nullptr;
-    QListWidget* m_profileConfigsList = nullptr;
     QLabel* m_profileCopyNotice = nullptr;
+
+    // Stage 4.1C Automatic Mod Analysis Workspace (§12)
+    QWidget* m_analysisProgWrap = nullptr;
+    QProgressBar* m_analysisProgBar = nullptr;
+    QLabel* m_analysisProgLbl = nullptr;
+    QPushButton* m_analysisCancelBtn = nullptr;
+    QLabel* m_analysisSummaryLbl = nullptr;
+    QComboBox* m_filterCombo = nullptr;
+    QPushButton* m_btnSelectRec = nullptr;
+    QPushButton* m_btnExcludeClient = nullptr;
+    QPushButton* m_btnReviewUnknown = nullptr;
+    QPushButton* m_btnResolveDeps = nullptr;
+    QPushButton* m_btnReanalyze = nullptr;
+    QTableWidget* m_modsTable = nullptr;
+    QListWidget* m_profileConfigsList = nullptr;
 
     QWidget* m_worldPanel = nullptr;
     QComboBox* m_profileWorldCombo = nullptr;
@@ -106,10 +136,23 @@ private:
     QLabel* m_offlineWarnLbl = nullptr;
     QCheckBox* m_whitelistChk = nullptr;
 
-    // Step 3: Explicit Minecraft EULA & Summary
+    // Step 3: Explicit Minecraft EULA & Full Installation Plan Confirmation (§13)
     QCheckBox* m_eulaAcceptChk = nullptr;
     QCheckBox* m_startInstallNowChk = nullptr;
     QLabel* m_summaryLbl = nullptr;
+    QPlainTextEdit* m_planDetailsView = nullptr;
+    QLabel* m_planBlockLbl = nullptr;
+
+    // State for automatic classification & planning
+    ServerModClassificationCoordinator* m_clsCoord = nullptr;
+    MissingDependencyCoordinator* m_depCoord = nullptr;
+    ProfileClassificationReport m_clsReport;
+    MissingDependencyPlan m_resolvedDepPlan;
+    bool m_hasResolvedDepPlan = false;
+    bool m_analysisReady = false;
+    bool m_updatingTable = false;
+    QHash<QString, bool> m_manualOverrides; // relativePath -> include
+    ServerInstallPlan m_currentPlan;
 
     ServerWorldInspection m_worldInspection;
     QString m_createdId;

@@ -164,6 +164,8 @@ set(HIKO_GUI_SOURCES
     src/dialogs/TemplateEditorDialog.cpp
     src/dialogs/ServerModAnalysisDialog.h
     src/dialogs/ServerModAnalysisDialog.cpp
+    src/dialogs/ServerCompatibilityDialog.h
+    src/dialogs/ServerCompatibilityDialog.cpp
     src/dialogs/CreateServerWizard.h
     src/dialogs/CreateServerWizard.cpp
     src/dialogs/ServerManagerDialog.h

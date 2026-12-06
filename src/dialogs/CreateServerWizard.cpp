@@ -1,5 +1,6 @@
 #include "CreateServerWizard.h"
 
+#include "../core/ContentMetadataParser.h"
 #include "../core/ServerConfigService.h"
 
 #include <QDir>
@@ -8,6 +9,7 @@
 #include <QFormLayout>
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QHeaderView>
 #include <QMessageBox>
 #include <QScrollArea>
 #include <QVBoxLayout>
@@ -20,8 +22,8 @@ CreateServerWizard::CreateServerWizard(AppState* state,
                                        QWidget* parent)
     : QDialog(parent), m_state(state) {
     setWindowTitle("Create Dedicated Local Server");
-    setMinimumSize(780, 620);
-    resize(840, 680);
+    setMinimumSize(820, 600);
+    resize(920, 680);
 
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(16, 14, 16, 14);
@@ -47,7 +49,7 @@ CreateServerWizard::CreateServerWizard(AppState* state,
 
     m_modeCombo = new QComboBox(s1);
     m_modeCombo->addItem("Create New Server from Scratch", static_cast<int>(ServerCreationMode::FromScratch));
-    m_modeCombo->addItem("Create from Existing Client Profile", static_cast<int>(ServerCreationMode::FromProfile));
+    m_modeCombo->addItem("Create from Existing Client Profile (Automatic Mod Analysis)", static_cast<int>(ServerCreationMode::FromProfile));
     m_modeCombo->addItem("Create from Existing World (Folder / ZIP / Profile)", static_cast<int>(ServerCreationMode::FromWorld));
     idForm->addRow("Creation Mode:", m_modeCombo);
 
@@ -79,7 +81,7 @@ CreateServerWizard::CreateServerWizard(AppState* state,
 
     s1Lay->addLayout(idForm);
 
-    // --- Profile Copy Panel (Mode: FromProfile, §11B) ---
+    // --- Profile Automatic Classification & Dependency Panel (Mode: FromProfile, §§9-12) ---
     m_profilePanel = new QFrame(s1);
     m_profilePanel->setObjectName("Card");
     auto* ppLay = new QVBoxLayout(m_profilePanel);
@@ -93,31 +95,98 @@ CreateServerWizard::CreateServerWizard(AppState* state,
     ppLay->addLayout(pRow);
 
     m_profileCopyNotice = new QLabel(
-        "Selected mods and configs are deep-copied into the independent server directory. "
-        "Your source client profile is NEVER modified. Client-only rendering mods, shaders, resource packs, "
-        "credentials, options.txt, and unrelated saves are excluded. Review checked items carefully "
-        "(full automatic server-side mod filtering is planned for Milestone 4.1).", m_profilePanel);
+        "Automatic evidence-based analysis inspects JAR manifests and verified provider metadata to include "
+        "server-compatible mods, exclude confirmed client-only mods, and flag unknown/conflicting items for review. "
+        "Your source client profile is NEVER modified.", m_profilePanel);
     m_profileCopyNotice->setWordWrap(true);
     m_profileCopyNotice->setObjectName("SecondaryText");
     ppLay->addWidget(m_profileCopyNotice);
 
-    auto* listsRow = new QHBoxLayout();
-    listsRow->setSpacing(10);
-    auto* modCol = new QVBoxLayout();
-    modCol->addWidget(new QLabel("Mods to Copy (Client-only unchecked by default):", m_profilePanel));
-    m_profileModsList = new QListWidget(m_profilePanel);
-    m_profileModsList->setMinimumHeight(140);
-    modCol->addWidget(m_profileModsList);
+    // Progress bar + Cancel row
+    m_analysisProgWrap = new QWidget(m_profilePanel);
+    auto* apLay = new QHBoxLayout(m_analysisProgWrap);
+    apLay->setContentsMargins(0, 0, 0, 0);
+    apLay->setSpacing(8);
+    m_analysisProgBar = new QProgressBar(m_analysisProgWrap);
+    m_analysisProgBar->setRange(0, 100);
+    m_analysisProgBar->setFixedHeight(10);
+    m_analysisProgLbl = new QLabel("Ready", m_analysisProgWrap);
+    m_analysisProgLbl->setObjectName("SecondaryText");
+    m_analysisCancelBtn = new QPushButton("Cancel", m_analysisProgWrap);
+    m_analysisCancelBtn->setStyleSheet("padding: 3px 8px;");
+    apLay->addWidget(m_analysisProgBar, 1);
+    apLay->addWidget(m_analysisProgLbl);
+    apLay->addWidget(m_analysisCancelBtn);
+    m_analysisProgWrap->setVisible(false);
+    ppLay->addWidget(m_analysisProgWrap);
 
-    auto* cfgCol = new QVBoxLayout();
-    cfgCol->addWidget(new QLabel("Configs to Copy (Optional):", m_profilePanel));
+    // Summary counts strip (§12)
+    m_analysisSummaryLbl = new QLabel("Select a client profile to analyze installed mods.", m_profilePanel);
+    m_analysisSummaryLbl->setStyleSheet("font-weight: 600;");
+    m_analysisSummaryLbl->setWordWrap(true);
+    ppLay->addWidget(m_analysisSummaryLbl);
+
+    // Filter + Quick Actions bar (§12)
+    auto* actRow1 = new QHBoxLayout();
+    actRow1->setSpacing(6);
+    actRow1->addWidget(new QLabel("Filter:", m_profilePanel));
+    m_filterCombo = new QComboBox(m_profilePanel);
+    m_filterCombo->addItem("All Mods", "all");
+    m_filterCombo->addItem("Included", "included");
+    m_filterCombo->addItem("Excluded", "excluded");
+    m_filterCombo->addItem("Client-Only", "client_only");
+    m_filterCombo->addItem("Unknown", "unknown");
+    m_filterCombo->addItem("Conflicts / Incompatible", "conflicts");
+    m_filterCombo->addItem("Missing Dependencies", "missing_deps");
+    m_btnSelectRec = new QPushButton("Select Recommended", m_profilePanel);
+    m_btnExcludeClient = new QPushButton("Exclude Client-Only", m_profilePanel);
+    m_btnReviewUnknown = new QPushButton("Review Unknown", m_profilePanel);
+    m_btnResolveDeps = new QPushButton("Resolve Missing Deps", m_profilePanel);
+    m_btnResolveDeps->setObjectName("AccentPinkBtn");
+    m_btnReanalyze = new QPushButton("Re-Analyze", m_profilePanel);
+    for (QPushButton* b : {m_btnSelectRec, m_btnExcludeClient, m_btnReviewUnknown, m_btnResolveDeps, m_btnReanalyze}) {
+        b->setStyleSheet("padding: 4px 8px;");
+    }
+    actRow1->addWidget(m_filterCombo);
+    actRow1->addStretch();
+    actRow1->addWidget(m_btnSelectRec);
+    actRow1->addWidget(m_btnExcludeClient);
+    ppLay->addLayout(actRow1);
+
+    auto* actRow2 = new QHBoxLayout();
+    actRow2->setSpacing(6);
+    actRow2->addWidget(m_btnReviewUnknown);
+    actRow2->addWidget(m_btnResolveDeps);
+    actRow2->addStretch();
+    actRow2->addWidget(m_btnReanalyze);
+    ppLay->addLayout(actRow2);
+
+    // 7-column Automatic Analysis Table (§12)
+    m_modsTable = new QTableWidget(0, 7, m_profilePanel);
+    m_modsTable->setHorizontalHeaderLabels({
+        "Mod (Check = Include)", "Version", "Classification", "Proposed Action",
+        "Dependencies", "Confidence", "Reason"
+    });
+    m_modsTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    m_modsTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    m_modsTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    m_modsTable->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    m_modsTable->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
+    m_modsTable->horizontalHeader()->setSectionResizeMode(5, QHeaderView::ResizeToContents);
+    m_modsTable->horizontalHeader()->setSectionResizeMode(6, QHeaderView::Stretch);
+    m_modsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_modsTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_modsTable->setMinimumHeight(210);
+    ppLay->addWidget(m_modsTable, 2);
+
+    // Compact Safe Configs Checklist (§17)
+    auto* cfgLbl = new QLabel("Configuration Files to Copy (Safe server/common configs associated with included mods only):", m_profilePanel);
+    cfgLbl->setObjectName("SecondaryText");
+    ppLay->addWidget(cfgLbl);
     m_profileConfigsList = new QListWidget(m_profilePanel);
-    m_profileConfigsList->setMinimumHeight(140);
-    cfgCol->addWidget(m_profileConfigsList);
+    m_profileConfigsList->setMaximumHeight(95);
+    ppLay->addWidget(m_profileConfigsList);
 
-    listsRow->addLayout(modCol, 3);
-    listsRow->addLayout(cfgCol, 2);
-    ppLay->addLayout(listsRow);
     s1Lay->addWidget(m_profilePanel);
 
     // --- World Copy Panel (Mode: FromWorld, §11C) ---
@@ -228,84 +297,91 @@ CreateServerWizard::CreateServerWizard(AppState* state,
     m_customBindEdit->setVisible(false);
     nf->addRow("Custom Bind IP:", m_customBindEdit);
 
-    auto* portRow = new QWidget(netCard);
-    auto* ph = new QHBoxLayout(portRow);
+    auto* portWrap = new QWidget(netCard);
+    auto* ph = new QHBoxLayout(portWrap);
     ph->setContentsMargins(0, 0, 0, 0);
-    m_portSpin = new QSpinBox(portRow);
+    ph->setSpacing(8);
+    m_portSpin = new QSpinBox(portWrap);
     m_portSpin->setRange(1024, 65535);
     m_portSpin->setValue(25565);
-    m_portStatusLbl = new QLabel(portRow);
+    m_portStatusLbl = new QLabel(portWrap);
     m_portStatusLbl->setObjectName("SecondaryText");
     ph->addWidget(m_portSpin);
     ph->addWidget(m_portStatusLbl, 1);
-    nf->addRow("Server Port:", portRow);
+    nf->addRow("Server Port:", portWrap);
+    s2Lay->addWidget(netCard);
 
-    m_motdEdit = new QLineEdit("A hikoLauncher local Minecraft server", netCard);
-    nf->addRow("Server MOTD:", m_motdEdit);
+    auto* propCard = new QFrame(s2);
+    propCard->setObjectName("Card");
+    auto* pf = new QFormLayout(propCard);
+    pf->setContentsMargins(12, 10, 12, 10);
+    pf->setSpacing(8);
 
-    auto* gpRow = new QWidget(netCard);
-    auto* gph = new QHBoxLayout(gpRow);
-    gph->setContentsMargins(0, 0, 0, 0);
-    gph->setSpacing(8);
-    m_maxPlayersSpin = new QSpinBox(gpRow); m_maxPlayersSpin->setRange(1, 200); m_maxPlayersSpin->setValue(10);
-    m_difficultyCombo = new QComboBox(gpRow); m_difficultyCombo->addItems({"peaceful", "easy", "normal", "hard"}); m_difficultyCombo->setCurrentText("normal");
-    m_gameModeCombo = new QComboBox(gpRow); m_gameModeCombo->addItems({"survival", "creative", "adventure", "spectator"});
-    gph->addWidget(new QLabel("Max Players:", gpRow)); gph->addWidget(m_maxPlayersSpin);
-    gph->addWidget(new QLabel("Difficulty:", gpRow)); gph->addWidget(m_difficultyCombo);
-    gph->addWidget(new QLabel("Mode:", gpRow)); gph->addWidget(m_gameModeCombo);
-    nf->addRow("Gameplay:", gpRow);
+    m_motdEdit = new QLineEdit("A hikoLauncher local Minecraft server", propCard);
+    pf->addRow("Server MOTD:", m_motdEdit);
 
-    auto* distRow = new QWidget(netCard);
+    auto* gmRow = new QWidget(propCard);
+    auto* gmh = new QHBoxLayout(gmRow);
+    gmh->setContentsMargins(0, 0, 0, 0);
+    gmh->setSpacing(8);
+    m_maxPlayersSpin = new QSpinBox(gmRow); m_maxPlayersSpin->setRange(1, 200); m_maxPlayersSpin->setValue(10);
+    m_difficultyCombo = new QComboBox(gmRow); m_difficultyCombo->addItems({"peaceful", "easy", "normal", "hard"}); m_difficultyCombo->setCurrentText("normal");
+    m_gameModeCombo = new QComboBox(gmRow); m_gameModeCombo->addItems({"survival", "creative", "adventure", "spectator"}); m_gameModeCombo->setCurrentText("survival");
+    gmh->addWidget(new QLabel("Max Players:", gmRow)); gmh->addWidget(m_maxPlayersSpin);
+    gmh->addWidget(new QLabel("Difficulty:", gmRow)); gmh->addWidget(m_difficultyCombo);
+    gmh->addWidget(new QLabel("Game Mode:", gmRow)); gmh->addWidget(m_gameModeCombo);
+    gmh->addStretch();
+    pf->addRow("Gameplay:", gmRow);
+
+    auto* distRow = new QWidget(propCard);
     auto* dh = new QHBoxLayout(distRow);
     dh->setContentsMargins(0, 0, 0, 0);
-    dh->setSpacing(8);
+    dh->setSpacing(10);
     m_viewDistSpin = new QSpinBox(distRow); m_viewDistSpin->setRange(3, 32); m_viewDistSpin->setValue(10);
     m_simDistSpin = new QSpinBox(distRow); m_simDistSpin->setRange(3, 32); m_simDistSpin->setValue(8);
-    m_pvpChk = new QCheckBox("PvP", distRow); m_pvpChk->setChecked(true);
     m_hardcoreChk = new QCheckBox("Hardcore", distRow);
+    m_pvpChk = new QCheckBox("PvP", distRow); m_pvpChk->setChecked(true);
     m_whitelistChk = new QCheckBox("Whitelist", distRow);
     dh->addWidget(new QLabel("View Dist:", distRow)); dh->addWidget(m_viewDistSpin);
     dh->addWidget(new QLabel("Sim Dist:", distRow)); dh->addWidget(m_simDistSpin);
-    dh->addWidget(m_pvpChk); dh->addWidget(m_hardcoreChk); dh->addWidget(m_whitelistChk);
+    dh->addWidget(m_hardcoreChk); dh->addWidget(m_pvpChk); dh->addWidget(m_whitelistChk);
     dh->addStretch();
-    nf->addRow("World & Rules:", distRow);
+    pf->addRow("World Rules:", distRow);
 
-    m_onlineModeChk = new QCheckBox("Online Mode (Verify official Minecraft accounts — recommended default)", netCard);
+    m_onlineModeChk = new QCheckBox("Online Mode (Verify official Minecraft accounts — recommended default)", propCard);
     m_onlineModeChk->setChecked(true);
-    nf->addRow("Authentication:", m_onlineModeChk);
+    pf->addRow("Authentication:", m_onlineModeChk);
 
     m_offlineWarnLbl = new QLabel(
-        "WARNING: Disabling online-mode removes Minecraft account authentication. "
-        "Only use for private loopback/LAN sessions with local offline accounts — never expose unauthenticated servers publicly.",
-        netCard);
+        "WARNING: Disabling Online Mode allows unauthenticated usernames. Keep binding restricted to 127.0.0.1 or a private LAN.",
+        propCard);
     m_offlineWarnLbl->setWordWrap(true);
     m_offlineWarnLbl->setStyleSheet("color: #F59E0B; font-size: 11px;");
     m_offlineWarnLbl->setVisible(false);
-    nf->addRow("", m_offlineWarnLbl);
-
-    s2Lay->addWidget(netCard);
+    pf->addRow("", m_offlineWarnLbl);
+    s2Lay->addWidget(propCard);
     s2Lay->addStretch();
+
     s2Scroll->setWidget(s2);
     m_stack->addWidget(s2Scroll);
 
-    // ================= STEP 3: Explicit Minecraft EULA & Summary (§14) =================
+    // ================= STEP 3: Official Minecraft EULA & Full Plan Confirmation (§13) =================
     auto* s3 = new QWidget(this);
     auto* s3Lay = new QVBoxLayout(s3);
     s3Lay->setContentsMargins(2, 2, 2, 2);
-    s3Lay->setSpacing(12);
+    s3Lay->setSpacing(10);
 
     auto* eulaCard = new QFrame(s3);
     eulaCard->setObjectName("Card");
     auto* el = new QVBoxLayout(eulaCard);
     el->setContentsMargins(14, 12, 14, 12);
-    el->setSpacing(8);
+    el->setSpacing(6);
     auto* eTitle = new QLabel("Official Minecraft End User License Agreement (EULA)", eulaCard);
     eTitle->setObjectName("SectionTitle");
     auto* eText = new QLabel(
-        QString("Running a Minecraft dedicated server requires your explicit agreement to Mojang's official Minecraft EULA:<br>"
-                "<a style=\"color:#10B981; text-decoration:underline; font-weight:600;\" href=\"%1\">%1</a><br><br>"
-                "hikoLauncher will <b>never</b> silently write <code>eula=true</code> on your behalf. "
-                "You may create and install the server now without accepting, and accept the EULA later before starting it.")
+        QString("Running a Minecraft dedicated server requires your explicit agreement to Mojang's official Minecraft EULA: "
+                "<a style=\"color:#10B981; text-decoration:underline; font-weight:600;\" href=\"%1\">%1</a><br>"
+                "hikoLauncher will <b>never</b> silently write <code>eula=true</code> on your behalf.")
             .arg(QString::fromLatin1(ServerConfigService::kMinecraftEulaUrl)),
         eulaCard);
     eText->setWordWrap(true);
@@ -322,17 +398,26 @@ CreateServerWizard::CreateServerWizard(AppState* state,
     auto* sl = new QVBoxLayout(sumCard);
     sl->setContentsMargins(14, 12, 14, 12);
     sl->setSpacing(8);
-    auto* sumTitle = new QLabel("Server Installation Summary", sumCard);
+    auto* sumTitle = new QLabel("Server Installation Plan Confirmation", sumCard);
     sumTitle->setObjectName("SectionTitle");
     m_summaryLbl = new QLabel(sumCard);
     m_summaryLbl->setWordWrap(true);
+    m_planBlockLbl = new QLabel(sumCard);
+    m_planBlockLbl->setStyleSheet("color: #EF4444; font-weight: 700;");
+    m_planBlockLbl->setWordWrap(true);
+    m_planBlockLbl->setVisible(false);
+    m_planDetailsView = new QPlainTextEdit(sumCard);
+    m_planDetailsView->setReadOnly(true);
+    m_planDetailsView->setStyleSheet("font-family: monospace; font-size: 12px;");
+    m_planDetailsView->setMinimumHeight(150);
     m_startInstallNowChk = new QCheckBox("Download and install official dedicated server files immediately after creation", sumCard);
     m_startInstallNowChk->setChecked(true);
     sl->addWidget(sumTitle);
     sl->addWidget(m_summaryLbl);
+    sl->addWidget(m_planBlockLbl);
+    sl->addWidget(m_planDetailsView, 1);
     sl->addWidget(m_startInstallNowChk);
-    s3Lay->addWidget(sumCard);
-    s3Lay->addStretch();
+    s3Lay->addWidget(sumCard, 1);
     m_stack->addWidget(s3);
 
     root->addWidget(m_stack, 1);
@@ -348,6 +433,11 @@ CreateServerWizard::CreateServerWizard(AppState* state,
     foot->addWidget(m_backBtn);
     foot->addWidget(m_nextBtn);
     root->addLayout(foot);
+
+    // Coordinators
+    m_clsCoord = new ServerModClassificationCoordinator(&m_state->contentBrowserManager(), this);
+    m_depCoord = new MissingDependencyCoordinator(&m_state->contentBrowserManager(),
+                                                  &m_state->installedContentService(), this);
 
     // Populate initial data
     populateMinecraftVersions();
@@ -368,34 +458,96 @@ CreateServerWizard::CreateServerWizard(AppState* state,
     });
     connect(m_worldPathEdit, &QLineEdit::textChanged, this, &CreateServerWizard::onWorldSourceChanged);
     connect(browseDirBtn, &QPushButton::clicked, this, [this]() {
-        const QString dir = QFileDialog::getExistingDirectory(this, "Select Minecraft World Folder");
-        if (!dir.isEmpty()) m_worldPathEdit->setText(dir);
+        const QString d = QFileDialog::getExistingDirectory(this, "Select Minecraft World Folder (containing level.dat)");
+        if (!d.isEmpty()) m_worldPathEdit->setText(d);
     });
     connect(browseZipBtn, &QPushButton::clicked, this, [this]() {
-        const QString file = QFileDialog::getOpenFileName(this, "Select World Archive (.zip)", {}, "ZIP Archives (*.zip)");
-        if (!file.isEmpty()) m_worldPathEdit->setText(file);
+        const QString z = QFileDialog::getOpenFileName(this, "Select Minecraft World Archive", QString(), "ZIP Archives (*.zip)");
+        if (!z.isEmpty()) m_worldPathEdit->setText(z);
     });
+
+    // Stage 4.1C automatic analysis signals
+    connect(m_clsCoord, &ServerModClassificationCoordinator::progressUpdated, this, [this](int pct, const QString& txt) {
+        m_analysisProgWrap->setVisible(true);
+        m_analysisProgBar->setValue(pct);
+        m_analysisProgLbl->setText(txt);
+    });
+    connect(m_clsCoord, &ServerModClassificationCoordinator::classificationFinished,
+            this, [this](const ProfileClassificationReport& rep) {
+        m_clsReport = rep;
+        m_analysisReady = true;
+        m_analysisProgWrap->setVisible(false);
+        rebuildPlanAndTable();
+        if (const auto* prof = m_state->findTarget(m_profileCombo->currentData().toString())) {
+            populateProfileConfigs(prof->gameDir);
+        }
+        rebuildPlanAndTable();
+    });
+    connect(m_depCoord, &MissingDependencyCoordinator::progressMessage, this, [this](const QString& txt) {
+        m_analysisProgWrap->setVisible(true);
+        m_analysisProgBar->setValue(65);
+        m_analysisProgLbl->setText(txt);
+    });
+    connect(m_depCoord, &MissingDependencyCoordinator::resolutionFinished,
+            this, [this](const MissingDependencyPlan& plan) {
+        m_resolvedDepPlan = plan;
+        m_hasResolvedDepPlan = true;
+        m_analysisProgWrap->setVisible(false);
+        rebuildPlanAndTable();
+        if (m_stack->currentIndex() == 2) updateSummary();
+    });
+    connect(m_analysisCancelBtn, &QPushButton::clicked, this, [this]() {
+        m_clsCoord->cancel();
+        m_depCoord->cancel();
+        m_analysisProgWrap->setVisible(false);
+        m_analysisSummaryLbl->setText("Analysis cancelled. Click 'Re-Analyze' to run again.");
+    });
+
+    connect(m_filterCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &CreateServerWizard::applyModTableFilter);
+    connect(m_modsTable, &QTableWidget::itemChanged, this, &CreateServerWizard::onModTableItemChanged);
+    connect(m_btnSelectRec, &QPushButton::clicked, this, [this]() {
+        m_manualOverrides.clear();
+        rebuildPlanAndTable();
+    });
+    connect(m_btnExcludeClient, &QPushButton::clicked, this, [this]() {
+        for (const auto& r : m_clsReport.results) {
+            if (r.classification == ServerModClassification::ConfirmedClientOnly) {
+                m_manualOverrides.remove(r.item.relativePath);
+            }
+        }
+        rebuildPlanAndTable();
+    });
+    connect(m_btnReviewUnknown, &QPushButton::clicked, this, [this]() {
+        const int idx = m_filterCombo->findData("unknown");
+        if (idx >= 0) m_filterCombo->setCurrentIndex(idx);
+    });
+    connect(m_btnResolveDeps, &QPushButton::clicked, this, &CreateServerWizard::triggerResolveMissingDependencies);
+    connect(m_btnReanalyze, &QPushButton::clicked, this, [this]() { startProfileModAnalysis(true); });
+
     connect(m_javaCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]() {
-        const bool isMan = m_javaCombo->currentData().toString() == "__manual__";
+        const bool isMan = (m_javaCombo->currentData().toString() == "__manual__");
         m_manualJavaEdit->setEnabled(isMan);
         m_browseJavaBtn->setEnabled(isMan);
     });
     connect(m_browseJavaBtn, &QPushButton::clicked, this, [this]() {
-        const QString p = QFileDialog::getOpenFileName(this, "Select Java Executable");
-        if (!p.isEmpty()) m_manualJavaEdit->setText(p);
+        const QString f = QFileDialog::getOpenFileName(this, "Select Java Executable", "/usr/lib/jvm");
+        if (!f.isEmpty()) m_manualJavaEdit->setText(f);
     });
     connect(m_minRamSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int v) {
         if (m_maxRamSpin->value() < v) m_maxRamSpin->setValue(v);
         updateRamAndPortHints();
     });
-    connect(m_maxRamSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int) { updateRamAndPortHints(); });
+    connect(m_maxRamSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int v) {
+        if (m_minRamSpin->value() > v) m_minRamSpin->setValue(v);
+        updateRamAndPortHints();
+    });
     connect(m_bindCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]() {
         m_customBindEdit->setVisible(m_bindCombo->currentData().toString() == "custom");
         updateRamAndPortHints();
     });
     connect(m_customBindEdit, &QLineEdit::textChanged, this, &CreateServerWizard::updateRamAndPortHints);
-    connect(m_portSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int) { updateRamAndPortHints(); });
-    connect(m_onlineModeChk, &QCheckBox::toggled, this, [this](bool on) { m_offlineWarnLbl->setVisible(!on); });
+    connect(m_portSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, &CreateServerWizard::updateRamAndPortHints);
+    connect(m_onlineModeChk, &QCheckBox::toggled, this, [this](bool checked) { m_offlineWarnLbl->setVisible(!checked); });
     connect(m_eulaAcceptChk, &QCheckBox::toggled, this, &CreateServerWizard::updateSummary);
 
     connect(cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
@@ -406,74 +558,74 @@ CreateServerWizard::CreateServerWizard(AppState* state,
         }
     });
     connect(m_nextBtn, &QPushButton::clicked, this, [this]() {
-        if (m_stack->currentIndex() == 0) {
+        const int idx = m_stack->currentIndex();
+        if (idx == 0) {
             if (m_nameEdit->text().trimmed().isEmpty()) {
-                QMessageBox::warning(this, "Missing Server Name", "Please enter a name for the server.");
+                QMessageBox::warning(this, "Server Name Required", "Please enter a display name for this dedicated server.");
                 return;
             }
             const auto mode = static_cast<ServerCreationMode>(m_modeCombo->currentData().toInt());
             if (mode == ServerCreationMode::FromWorld) {
                 if (!m_worldInspection.valid) {
-                    QMessageBox::warning(this, "Invalid World Source",
+                    QMessageBox::warning(this, "Valid World Required",
                                          m_worldInspection.errorMessage.isEmpty()
-                                             ? "Please select a valid Minecraft world folder or .zip archive."
+                                             ? "Please select a valid Minecraft world folder or .zip archive containing level.dat."
                                              : m_worldInspection.errorMessage);
                     return;
                 }
                 if (m_worldInspection.isUnsafeDowngrade && !m_confirmDowngradeChk->isChecked()) {
-                    QMessageBox::warning(this, "Unsafe World Downgrade Blocked",
-                                         "The selected world is from a newer Minecraft version than the target server. "
-                                         "Select a matching/newer Minecraft version or explicitly confirm the risk checkbox.");
+                    QMessageBox::warning(this, "Unsafe World Downgrade",
+                                         "This world was saved on a newer Minecraft version than the selected server version. "
+                                         "Select a matching or newer server version, or explicitly confirm the risk checkbox.");
                     return;
                 }
             }
             m_stack->setCurrentIndex(1);
             updateRamAndPortHints();
             updateStepUi();
-        } else if (m_stack->currentIndex() == 1) {
-            m_stack->setCurrentIndex(2);
+        } else if (idx == 1) {
             updateSummary();
+            m_stack->setCurrentIndex(2);
             updateStepUi();
         } else {
             createAndFinish();
         }
     });
 
-    // Apply initial mode & preset selection cleanly (compatible with HomePlayPage & InstanceVersionEditorDialog)
-    if (initialSourceIndex == 1 || initialSourceIndex == 2) {
-        selectCreationMode(ServerCreationMode::FromProfile);
-        if (!presetInstanceOrWorld.isEmpty()) {
-            for (int i = 0; i < m_profileCombo->count(); ++i) {
-                if (m_profileCombo->itemText(i).contains(presetInstanceOrWorld, Qt::CaseInsensitive)) {
-                    m_profileCombo->setCurrentIndex(i);
-                    break;
-                }
-            }
-        }
-    } else if (initialSourceIndex >= 3) {
-        selectCreationMode(ServerCreationMode::FromWorld);
-        if (!presetInstanceOrWorld.isEmpty()) m_worldPathEdit->setText(presetInstanceOrWorld);
-    } else {
-        selectCreationMode(ServerCreationMode::FromScratch);
+    // Apply initial mode / preset selection
+    if (initialSourceIndex >= 0 && initialSourceIndex <= 2) {
+        m_modeCombo->setCurrentIndex(initialSourceIndex);
     }
-
-    onVersionOrLoaderChanged();
+    onModeChanged(m_modeCombo->currentIndex());
+    if (!presetInstanceOrWorld.isEmpty()) {
+        if (initialSourceIndex == 1) {
+            selectProfileById(presetInstanceOrWorld);
+        } else if (initialSourceIndex == 2) {
+            m_worldPathEdit->setText(presetInstanceOrWorld);
+        }
+    }
+    refreshLoaderVersions();
     updateRamAndPortHints();
     updateStepUi();
 }
 
 void CreateServerWizard::setCurrentStep(int step) {
-    m_stack->setCurrentIndex(qBound(0, step, m_stack->count() - 1));
-    if (m_stack->currentIndex() == 1) updateRamAndPortHints();
-    if (m_stack->currentIndex() == 2) updateSummary();
+    m_stack->setCurrentIndex(qBound(0, step, 2));
+    if (step == 1) updateRamAndPortHints();
+    if (step == 2) updateSummary();
     updateStepUi();
 }
 
 void CreateServerWizard::selectCreationMode(ServerCreationMode mode) {
-    for (int i = 0; i < m_modeCombo->count(); ++i) {
-        if (m_modeCombo->itemData(i).toInt() == static_cast<int>(mode)) {
-            m_modeCombo->setCurrentIndex(i);
-            onModeChanged(i);
+    const int idx = m_modeCombo->findData(static_cast<int>(mode));
+    if (idx >= 0) m_modeCombo->setCurrentIndex(idx);
+}
+
+void CreateServerWizard::selectProfileById(const QString& profileId) {
+    for (int i = 0; i < m_profileCombo->count(); ++i) {
+        if (m_profileCombo->itemData(i).toString() == profileId
+            || m_profileCombo->itemText(i).contains(profileId, Qt::CaseInsensitive)) {
+            m_profileCombo->setCurrentIndex(i);
             return;
         }
     }
@@ -512,10 +664,11 @@ void CreateServerWizard::populateProfileWorlds() {
     for (const auto& p : m_state->targets()) {
         const QDir savesDir(p.gameDir + "/saves");
         if (!savesDir.exists()) continue;
-        for (const QString& w : savesDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
-            const QString wp = savesDir.filePath(w);
-            if (QFileInfo::exists(wp + "/level.dat")) {
-                m_profileWorldCombo->addItem(QString("%1  (from profile '%2' — MC %3)").arg(w, p.name, p.mcVersion), wp);
+        for (const QString& folder : savesDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
+            const QString wPath = savesDir.filePath(folder);
+            if (QFileInfo::exists(wPath + "/level.dat")) {
+                m_profileWorldCombo->addItem(
+                    QString("%1 — %2 (%3 %4)").arg(folder, p.name, loaderName(p.loader), p.mcVersion), wPath);
             }
         }
     }
@@ -526,79 +679,269 @@ void CreateServerWizard::populateJavaRuntimes() {
     m_javaCombo->addItem("Automatic (Select compatible installed Java for Minecraft version)", "__auto__");
     for (const auto& rt : m_state->javaRuntimes()) {
         if (!rt.verified) continue;
-        m_javaCombo->addItem(QString("Java %1 (%2) — %3").arg(rt.majorVersion).arg(rt.version, rt.path), rt.path);
+        m_javaCombo->addItem(QString("Java %1 (%2) — %3").arg(rt.majorVersion).arg(rt.version, rt.path),
+                             rt.path);
     }
-    m_javaCombo->addItem("Manual Java Executable Path...", "__manual__");
+    m_javaCombo->addItem("Manual Java executable path...", "__manual__");
     m_manualJavaEdit->setEnabled(false);
     m_browseJavaBtn->setEnabled(false);
 }
 
-void CreateServerWizard::onModeChanged(int) {
+void CreateServerWizard::onModeChanged(int comboIndex) {
+    Q_UNUSED(comboIndex);
     const auto mode = static_cast<ServerCreationMode>(m_modeCombo->currentData().toInt());
     m_profilePanel->setVisible(mode == ServerCreationMode::FromProfile);
     m_worldPanel->setVisible(mode == ServerCreationMode::FromWorld);
-    if (mode == ServerCreationMode::FromProfile) {
+    if (mode == ServerCreationMode::FromProfile && m_profileCombo->count() > 0) {
         onProfileSelectionChanged(m_profileCombo->currentIndex());
-    } else if (mode == ServerCreationMode::FromWorld) {
+    }
+    if (mode == ServerCreationMode::FromWorld) {
         inspectSelectedWorld();
     }
 }
 
-void CreateServerWizard::onProfileSelectionChanged(int idx) {
-    const QString pid = m_profileCombo->itemData(idx).toString();
+void CreateServerWizard::onProfileSelectionChanged(int comboIndex) {
+    const QString pid = m_profileCombo->itemData(comboIndex).toString();
     const auto* prof = m_state->findTarget(pid);
-    if (!prof) {
-        m_profileModsList->clear();
-        m_profileConfigsList->clear();
-        return;
-    }
-
-    m_nameEdit->setText(prof->name + " Server");
-    const int mvIdx = m_mcVersionCombo->findData(prof->mcVersion);
-    if (mvIdx >= 0) m_mcVersionCombo->setCurrentIndex(mvIdx);
-    const int lIdx = m_loaderCombo->findData(static_cast<int>(prof->loader));
-    if (lIdx >= 0) m_loaderCombo->setCurrentIndex(lIdx);
-    if (!prof->loaderVersion.isEmpty()) {
-        m_loaderVerCombo->setCurrentText(prof->loaderVersion);
-    }
-    refreshProfileCopyLists(pid);
-}
-
-void CreateServerWizard::refreshProfileCopyLists(const QString& profileId) {
-    m_profileModsList->clear();
-    m_profileConfigsList->clear();
-    const auto* prof = m_state->findTarget(profileId);
     if (!prof) return;
 
-    auto snap = m_state->installedContentService().snapshot(profileId);
-    if (!snap.loaded) {
-        snap = m_state->installedContentService().refreshProfileSync(profileId, false);
-    }
-    const auto cands = ServerConfigService::analyzeProfileModsForServerCopy(snap.mods);
-    for (const auto& c : cands) {
-        const QString tag = (c.hint == ProfileModServerSideHint::LikelyClientOnly) ? "[Client-Only Warning]" : "[Review]";
-        auto* it = new QListWidgetItem(QString("%1  %2  (%3)").arg(tag, c.displayName, c.version), m_profileModsList);
-        it->setFlags(it->flags() | Qt::ItemIsUserCheckable);
-        it->setCheckState(c.selectedByDefault ? Qt::Checked : Qt::Unchecked);
-        it->setData(Qt::UserRole, c.relativePath);
-        it->setToolTip(c.reason);
-    }
-    if (cands.isEmpty()) {
-        auto* none = new QListWidgetItem("No mods installed in this client profile", m_profileModsList);
-        none->setFlags(Qt::NoItemFlags);
+    m_nameEdit->setText(prof->name + " Server");
+    const int mcIdx = m_mcVersionCombo->findData(prof->mcVersion);
+    if (mcIdx >= 0) m_mcVersionCombo->setCurrentIndex(mcIdx);
+    const int lIdx = m_loaderCombo->findData(static_cast<int>(prof->loader));
+    if (lIdx >= 0) m_loaderCombo->setCurrentIndex(lIdx);
+    refreshLoaderVersions();
+    if (!prof->loaderVersion.isEmpty()) {
+        const int lvIdx = m_loaderVerCombo->findData(prof->loaderVersion);
+        if (lvIdx >= 0) m_loaderVerCombo->setCurrentIndex(lvIdx);
+        else m_loaderVerCombo->setEditText(prof->loaderVersion);
     }
 
-    const QStringList cfgs = ServerConfigService::listCopyableProfileConfigs(prof->gameDir);
-    for (const QString& rel : cfgs) {
-        auto* it = new QListWidgetItem(rel, m_profileConfigsList);
-        it->setFlags(it->flags() | Qt::ItemIsUserCheckable);
-        it->setCheckState(Qt::Checked);
-        it->setData(Qt::UserRole, rel);
+    m_manualOverrides.clear();
+    m_hasResolvedDepPlan = false;
+    m_resolvedDepPlan = {};
+    startProfileModAnalysis(false);
+}
+
+void CreateServerWizard::startProfileModAnalysis(bool bypassCache) {
+    if (static_cast<ServerCreationMode>(m_modeCombo->currentData().toInt()) != ServerCreationMode::FromProfile) {
+        return;
     }
-    if (cfgs.isEmpty()) {
-        auto* none = new QListWidgetItem("No copyable mod config files found", m_profileConfigsList);
+    const QString pid = m_profileCombo->currentData().toString();
+    const auto* prof = m_state->findTarget(pid);
+    if (!prof) return;
+
+    m_analysisReady = false;
+    m_hasResolvedDepPlan = false;
+    m_resolvedDepPlan = {};
+    m_modsTable->setRowCount(0);
+    m_analysisProgWrap->setVisible(true);
+    m_analysisProgBar->setValue(5);
+    m_analysisProgLbl->setText("Scanning client profile mods...");
+
+    const auto snap = m_state->installedContentService().refreshProfileSync(prof->id, false);
+    const auto loader = static_cast<LoaderType>(m_loaderCombo->currentData().toInt());
+    const QString mcVer = m_mcVersionCombo->currentData().toString();
+    const QString lVer = m_loaderVerCombo->currentData().toString().isEmpty()
+                             ? m_loaderVerCombo->currentText().trimmed()
+                             : m_loaderVerCombo->currentData().toString();
+
+    const ServerTargetSpec spec{mcVer, loader, lVer};
+    m_clsCoord->startClassification(snap.mods, spec, m_state->isOfflineMode(), bypassCache);
+}
+
+void CreateServerWizard::populateProfileConfigs(const QString& profileGameDir) {
+    m_profileConfigsList->clear();
+    const auto allCfgs = ServerConfigService::listCopyableProfileConfigs(profileGameDir);
+    const auto recCfgs = ServerCompatibilityService::recommendConfigFilesForIncludedMods(
+        profileGameDir, m_currentPlan.entries);
+    const QSet<QString> recSet(recCfgs.begin(), recCfgs.end());
+
+    for (const QString& rel : allCfgs) {
+        auto* li = new QListWidgetItem(rel, m_profileConfigsList);
+        li->setFlags(li->flags() | Qt::ItemIsUserCheckable);
+        li->setCheckState(recSet.contains(rel) ? Qt::Checked : Qt::Unchecked);
+        li->setData(Qt::UserRole, rel);
+    }
+    if (allCfgs.isEmpty()) {
+        auto* none = new QListWidgetItem("No safe copyable config files found", m_profileConfigsList);
         none->setFlags(Qt::NoItemFlags);
     }
+}
+
+QStringList CreateServerWizard::checkedConfigRelPaths() const {
+    QStringList out;
+    for (int i = 0; i < m_profileConfigsList->count(); ++i) {
+        auto* it = m_profileConfigsList->item(i);
+        if ((it->flags() & Qt::ItemIsUserCheckable) && it->checkState() == Qt::Checked) {
+            const QString r = it->data(Qt::UserRole).toString();
+            if (!r.isEmpty()) out << r;
+        }
+    }
+    return out;
+}
+
+void CreateServerWizard::rebuildPlanAndTable() {
+    const QString pid = m_profileCombo->currentData().toString();
+    const auto* prof = m_state->findTarget(pid);
+    if (!prof) return;
+
+    const auto pins = m_state->contentUpdateService().pinsForProfile(prof->id);
+    m_currentPlan = ServerCompatibilityService::buildServerInstallPlan(
+        m_clsReport, prof->id, prof->name, prof->gameDir,
+        m_manualOverrides, checkedConfigRelPaths(), pins,
+        m_hasResolvedDepPlan ? &m_resolvedDepPlan : nullptr);
+
+    m_analysisSummaryLbl->setText(
+        QString("Included: %1  •  Excluded: %2  •  Client-Only: %3  •  Unknown: %4  •  Conflicts: %5  •  "
+                "Missing Deps: %6  •  Provider Downloads: %7 (%8 reqs%9)")
+            .arg(m_currentPlan.includedModCount())
+            .arg(m_currentPlan.excludedModCount())
+            .arg(m_currentPlan.clientOnlyCount())
+            .arg(m_currentPlan.unknownCount())
+            .arg(m_currentPlan.blockingConflicts.size())
+            .arg(m_currentPlan.missingDepEntryCount())
+            .arg(m_currentPlan.modsToDownload.size())
+            .arg(m_clsReport.networkRequestsMade)
+            .arg(m_clsReport.usedProviderCache ? ", cached" : ""));
+
+    m_updatingTable = true;
+    m_modsTable->setRowCount(m_currentPlan.entries.size());
+    for (int i = 0; i < m_currentPlan.entries.size(); ++i) {
+        const auto& e = m_currentPlan.entries[i];
+        const auto& r = e.classified;
+
+        QStringList evLines;
+        for (const auto& ev : r.evidence) {
+            evLines << QString("[%1] %2").arg(ev.source, ev.detail);
+        }
+        if (!e.overrideWarning.isEmpty()) evLines << ("Override: " + e.overrideWarning);
+        if (!e.depDetail.isEmpty()) evLines << ("Dependencies: " + e.depDetail);
+        const QString fullTip = evLines.join("\n");
+
+        auto* modItem = new QTableWidgetItem(r.item.displayName.isEmpty() ? r.item.fileName : r.item.displayName);
+        modItem->setFlags(modItem->flags() | Qt::ItemIsUserCheckable);
+        modItem->setCheckState(e.included ? Qt::Checked : Qt::Unchecked);
+        modItem->setData(Qt::UserRole, r.item.relativePath);
+        modItem->setToolTip(fullTip);
+
+        auto* verItem = new QTableWidgetItem(r.item.version);
+        auto* clsItem = new QTableWidgetItem(serverModClassificationName(r.classification));
+        auto* actItem = new QTableWidgetItem(serverModPlannedActionName(e.action));
+        auto* depItem = new QTableWidgetItem(serverModDepStatusName(e.depStatus));
+        depItem->setToolTip(e.depDetail);
+        auto* confItem = new QTableWidgetItem(classificationConfidenceName(r.confidence));
+        auto* rsnItem = new QTableWidgetItem(e.overrideWarning.isEmpty() ? r.summaryReason : e.overrideWarning);
+        rsnItem->setToolTip(fullTip);
+
+        m_modsTable->setItem(i, 0, modItem);
+        m_modsTable->setItem(i, 1, verItem);
+        m_modsTable->setItem(i, 2, clsItem);
+        m_modsTable->setItem(i, 3, actItem);
+        m_modsTable->setItem(i, 4, depItem);
+        m_modsTable->setItem(i, 5, confItem);
+        m_modsTable->setItem(i, 6, rsnItem);
+    }
+    m_updatingTable = false;
+    applyModTableFilter();
+}
+
+void CreateServerWizard::applyModTableFilter() {
+    const QString flt = m_filterCombo->currentData().toString();
+    for (int i = 0; i < m_currentPlan.entries.size() && i < m_modsTable->rowCount(); ++i) {
+        const auto& e = m_currentPlan.entries[i];
+        bool show = true;
+        if (flt == "included") show = e.included;
+        else if (flt == "excluded") show = !e.included;
+        else if (flt == "client_only") show = (e.classified.classification == ServerModClassification::ConfirmedClientOnly);
+        else if (flt == "unknown") show = (e.classified.classification == ServerModClassification::UnknownEnvironment);
+        else if (flt == "conflicts") {
+            show = (e.classified.classification == ServerModClassification::Conflicting
+                    || e.classified.classification == ServerModClassification::Incompatible
+                    || e.depStatus == ServerModDepStatus::ConflictBlocked
+                    || e.depStatus == ServerModDepStatus::BlockedByClientOnlyDep);
+        } else if (flt == "missing_deps") {
+            show = (e.depStatus == ServerModDepStatus::MissingRequiredDeps
+                    || e.depStatus == ServerModDepStatus::DisabledDepAvailable
+                    || e.depStatus == ServerModDepStatus::BlockedByClientOnlyDep);
+        }
+        m_modsTable->setRowHidden(i, !show);
+    }
+}
+
+void CreateServerWizard::onModTableItemChanged(QTableWidgetItem* item) {
+    if (m_updatingTable || !item || item->column() != 0) return;
+    const int row = item->row();
+    if (row < 0 || row >= m_currentPlan.entries.size()) return;
+    const auto& entry = m_currentPlan.entries[row];
+    const bool wantInclude = (item->checkState() == Qt::Checked);
+
+    if (wantInclude && (entry.classified.classification == ServerModClassification::ConfirmedClientOnly
+                        || entry.classified.classification == ServerModClassification::Incompatible)) {
+        const auto reply = QMessageBox::warning(
+            this, "Manual Override Warning",
+            QString("'%1' is classified as %2:\n\n%3\n\nCopying this mod to a dedicated server may cause startup crashes. "
+                    "Are you sure you want to manually include it?")
+                .arg(entry.classified.item.displayName,
+                     serverModClassificationName(entry.classified.classification),
+                     entry.classified.summaryReason),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (reply != QMessageBox::Yes) {
+            m_updatingTable = true;
+            item->setCheckState(Qt::Unchecked);
+            m_updatingTable = false;
+            return;
+        }
+    }
+
+    m_manualOverrides.insert(entry.classified.item.relativePath, wantInclude);
+    m_hasResolvedDepPlan = false;
+    rebuildPlanAndTable();
+}
+
+void CreateServerWizard::triggerResolveMissingDependencies() {
+    if (static_cast<ServerCreationMode>(m_modeCombo->currentData().toInt()) != ServerCreationMode::FromProfile) {
+        return;
+    }
+    const QString pid = m_profileCombo->currentData().toString();
+    const auto* prof = m_state->findTarget(pid);
+    if (!prof) return;
+
+    // Build snapshot containing ONLY planned included mods (plus disabled compatible source mods)
+    ProfileContentSnapshot snap;
+    snap.loaded = true;
+    for (const auto& e : m_currentPlan.entries) {
+        if (e.included) {
+            InstalledContentItem m = e.classified.item;
+            m.enabled = true;
+            QVector<DeclaredDependency> srvDeps;
+            for (const auto& d : m.dependencies) {
+                if (d.required && d.side != ModSide::Client) srvDeps.push_back(d);
+            }
+            m.dependencies = srvDeps;
+            snap.mods.push_back(std::move(m));
+        } else if (!e.classified.item.enabled && isServerCompatibleClassification(e.classified.classification)) {
+            snap.mods.push_back(e.classified.item);
+        }
+    }
+
+    GameProfile synth;
+    synth.id = "planned-server";
+    synth.name = m_nameEdit->text().trimmed();
+    synth.mcVersion = m_mcVersionCombo->currentData().toString();
+    synth.loader = static_cast<LoaderType>(m_loaderCombo->currentData().toInt());
+    synth.loaderVersion = m_loaderVerCombo->currentData().toString().isEmpty()
+                              ? m_loaderVerCombo->currentText().trimmed()
+                              : m_loaderVerCombo->currentData().toString();
+    synth.gameDir = prof->gameDir;
+
+    const auto pins = m_state->contentUpdateService().pinsForProfile(prof->id);
+    m_analysisProgWrap->setVisible(true);
+    m_analysisProgBar->setValue(35);
+    m_analysisProgLbl->setText("Resolving missing server dependencies via provider graph...");
+    m_depCoord->startResolution(synth, snap, pins, QString(), {}, {}, {},
+                                ReleaseChannelFlag::Release | ReleaseChannelFlag::Beta,
+                                m_state->isOfflineMode());
 }
 
 void CreateServerWizard::onWorldSourceChanged() {
@@ -643,8 +986,11 @@ void CreateServerWizard::inspectSelectedWorld() {
 
 void CreateServerWizard::onVersionOrLoaderChanged() {
     refreshLoaderVersions();
-    if (static_cast<ServerCreationMode>(m_modeCombo->currentData().toInt()) == ServerCreationMode::FromWorld) {
+    const auto mode = static_cast<ServerCreationMode>(m_modeCombo->currentData().toInt());
+    if (mode == ServerCreationMode::FromWorld) {
         inspectSelectedWorld();
+    } else if (mode == ServerCreationMode::FromProfile && m_analysisReady) {
+        startProfileModAnalysis(false);
     }
 }
 
@@ -723,13 +1069,19 @@ void CreateServerWizard::updateRamAndPortHints() {
 void CreateServerWizard::updateStepUi() {
     const int idx = m_stack->currentIndex();
     static const QStringList titles = {
-        "Step 1 of 3 — Server Source, Minecraft Version & Loader",
+        "Step 1 of 3 — Server Source, Mod Analysis, Minecraft Version & Loader",
         "Step 2 of 3 — Java, Memory, Network Binding & Initial Settings",
-        "Step 3 of 3 — Official Minecraft EULA & Installation Summary"
+        "Step 3 of 3 — Official Minecraft EULA & Installation Plan Confirmation"
     };
     m_stepTitle->setText(titles.value(idx));
     m_backBtn->setEnabled(idx > 0);
-    m_nextBtn->setText(idx == 2 ? "Create Dedicated Server" : "Next →");
+    m_nextBtn->setText(idx == 2 ? "Confirm & Create Server" : "Next →");
+    if (idx == 2) {
+        const auto mode = static_cast<ServerCreationMode>(m_modeCombo->currentData().toInt());
+        m_nextBtn->setEnabled(!(mode == ServerCreationMode::FromProfile && m_currentPlan.hasBlockingIssues()));
+    } else {
+        m_nextBtn->setEnabled(true);
+    }
 }
 
 void CreateServerWizard::updateSummary() {
@@ -744,35 +1096,104 @@ void CreateServerWizard::updateSummary() {
     const QString bindChoice = m_bindCombo->currentData().toString();
     const QString ip = (bindChoice == "custom") ? m_customBindEdit->text().trimmed() : bindChoice;
 
-    QString srcLine = "Fresh dedicated server";
     if (mode == ServerCreationMode::FromProfile) {
-        int modCnt = 0, cfgCnt = 0;
-        for (int i = 0; i < m_profileModsList->count(); ++i)
-            if (m_profileModsList->item(i)->checkState() == Qt::Checked) ++modCnt;
-        for (int i = 0; i < m_profileConfigsList->count(); ++i)
-            if (m_profileConfigsList->item(i)->checkState() == Qt::Checked) ++cfgCnt;
-        srcLine = QString("Independent copy from profile '%1' (%2 mod(s), %3 config(s) selected)")
-                      .arg(m_profileCombo->currentText()).arg(modCnt).arg(cfgCnt);
+        rebuildPlanAndTable();
+    }
+
+    QString srcLine = "Fresh dedicated server";
+    QStringList planLines;
+    if (mode == ServerCreationMode::FromProfile) {
+        int cfgCount = 0, modCount = 0;
+        for (const auto& fc : m_currentPlan.filesToCopy) {
+            if (fc.isConfig) ++cfgCount;
+            else ++modCount;
+        }
+        srcLine = QString("Independent copy from profile '%1' (%2 mod(s), %3 config(s), %4 provider download(s))")
+                      .arg(m_currentPlan.sourceProfileName).arg(modCount).arg(cfgCount)
+                      .arg(m_currentPlan.modsToDownload.size());
+
+        planLines << QString("Estimated Download Size: %1  |  Estimated Mod/Config Storage: %2")
+                         .arg(ContentMetadataParser::formatByteSize(m_currentPlan.estimatedDownloadBytes),
+                              ContentMetadataParser::formatByteSize(m_currentPlan.estimatedTotalStorageBytes));
+        planLines << "";
+        planLines << QString("Mods Copied from Client (%1):").arg(modCount);
+        for (const auto& fc : m_currentPlan.filesToCopy) {
+            if (!fc.isConfig) planLines << QString("  + %1 (%2)").arg(fc.displayName, ContentMetadataParser::formatByteSize(fc.sizeBytes));
+        }
+        if (!m_currentPlan.modsToDownload.isEmpty()) {
+            planLines << "";
+            planLines << QString("Additional Required Server Dependencies to Download (%1):").arg(m_currentPlan.modsToDownload.size());
+            for (const auto& dl : m_currentPlan.modsToDownload) {
+                planLines << QString("  ↓ %1 (%2, %3)")
+                                 .arg(dl.project.name, dl.selectedVersion.versionNumber,
+                                      ContentMetadataParser::formatByteSize(dl.selectedFile.sizeBytes));
+            }
+        }
+        if (!m_currentPlan.excludedClientOnlyNames.isEmpty()) {
+            planLines << "";
+            planLines << QString("Confirmed Client-Only Mods Excluded (%1): %2")
+                             .arg(m_currentPlan.excludedClientOnlyNames.size())
+                             .arg(m_currentPlan.excludedClientOnlyNames.join(", "));
+        }
+        if (cfgCount > 0) {
+            planLines << "";
+            planLines << QString("Configuration Files to Copy (%1):").arg(cfgCount);
+            for (const auto& fc : m_currentPlan.filesToCopy) {
+                if (fc.isConfig) planLines << "  • " + fc.relativePath;
+            }
+        }
+        if (!m_currentPlan.manualOverrideWarnings.isEmpty()) {
+            planLines << "";
+            planLines << "Manual Overrides (Review Carefully):";
+            for (const QString& w : m_currentPlan.manualOverrideWarnings) planLines << "  ! " + w;
+        }
+        if (!m_currentPlan.unresolvedDependencies.isEmpty()) {
+            planLines << "";
+            planLines << QString("Unresolved Dependencies (%1):").arg(m_currentPlan.unresolvedDependencies.size());
+            for (const auto& u : m_currentPlan.unresolvedDependencies) {
+                planLines << QString("  ? %1 (required by %2) — %3").arg(u.depModId, u.requiredByMods.join(", "), u.reason);
+            }
+        }
+        if (m_currentPlan.hasBlockingIssues()) {
+            m_planBlockLbl->setText("BLOCKED — Resolve mandatory conflicts before creating server:\n• "
+                                    + m_currentPlan.blockingConflicts.join("\n• "));
+            m_planBlockLbl->setVisible(true);
+        } else {
+            m_planBlockLbl->setVisible(false);
+        }
     } else if (mode == ServerCreationMode::FromWorld) {
         srcLine = QString("Independent copy of world '%1' (%2)").arg(m_worldInspection.levelName, m_worldInspection.sourcePath);
+        planLines << QString("World to Copy: %1 (%2 MB)").arg(m_worldInspection.levelName,
+                                                              QString::number(m_worldInspection.totalSizeBytes / (1024.0 * 1024.0), 'f', 2));
+        planLines << "Source world will NEVER be modified (deep copy, zero symlinks).";
+        m_planBlockLbl->setVisible(false);
+    } else {
+        planLines << QString("Fresh %1 %2 dedicated server installation.").arg(loaderName(loader), mcVer);
+        m_planBlockLbl->setVisible(false);
     }
 
     m_summaryLbl->setText(
-        QString("• Name: %1\n"
-                "• Source: %2\n"
-                "• Version & Loader: Minecraft %3 • %4 (%5)\n"
-                "• RAM: %6 – %7 MiB  |  Java: %8\n"
-                "• Address: %9:%10  |  Online Authentication: %11\n"
-                "• Minecraft EULA: %12")
-            .arg(m_nameEdit->text().trimmed(), srcLine, mcVer, loaderName(loader), lVer)
+        QString("• Name: %1  |  Version & Loader: Minecraft %2 • %3 (%4)\n"
+                "• Source: %5\n"
+                "• RAM: %6 – %7 MiB  |  Java: %8  |  Address: %9:%10  |  Auth: %11  |  EULA: %12")
+            .arg(m_nameEdit->text().trimmed(), mcVer, loaderName(loader), lVer, srcLine)
             .arg(m_minRamSpin->value()).arg(m_maxRamSpin->value())
             .arg(m_javaCombo->currentText(), ip).arg(m_portSpin->value())
-            .arg(m_onlineModeChk->isChecked() ? "Enabled (Authenticated)" : "Disabled (Private Local/Offline Only)")
-            .arg(m_eulaAcceptChk->isChecked() ? "Explicitly accepted" : "Not yet accepted (prompt required before first launch)"));
+            .arg(m_onlineModeChk->isChecked() ? "Online" : "Offline (Loopback/LAN)")
+            .arg(m_eulaAcceptChk->isChecked() ? "Accepted" : "Prompt before start"));
+    m_planDetailsView->setPlainText(planLines.join("\n"));
+    updateStepUi();
 }
 
 void CreateServerWizard::createAndFinish() {
     const auto mode = static_cast<ServerCreationMode>(m_modeCombo->currentData().toInt());
+    if (mode == ServerCreationMode::FromProfile && m_currentPlan.hasBlockingIssues()) {
+        QMessageBox::warning(this, "Blocking Conflicts",
+                             "Resolve blocking dependency/mod conflicts before creating this server:\n\n• "
+                                 + m_currentPlan.blockingConflicts.join("\n• "));
+        return;
+    }
+
     const auto loader = static_cast<LoaderType>(m_loaderCombo->currentData().toInt());
     const QString mcVer = m_mcVersionCombo->currentData().toString();
     const QString lVer = (loader == LoaderType::Vanilla)
@@ -836,7 +1257,6 @@ void CreateServerWizard::createAndFinish() {
         return;
     }
 
-    // Write initial server.properties cleanly
     ServerPropertiesConfig props;
     props.motd = m_motdEdit->text().trimmed();
     props.serverPort = rec.port;
@@ -853,32 +1273,17 @@ void CreateServerWizard::createAndFinish() {
     props.levelName = rec.worldName;
     ServerConfigService::ensureInitialProperties(created->runtimeDir, props, true);
 
-    // Only write eula=true when explicitly accepted by the user (§14)
     if (rec.eulaAccepted) {
         ServerConfigService::writeEulaFile(created->runtimeDir, true);
     }
 
-    // Copy selected profile mods/configs OR copy selected world (strictly isolated, zero symlinks!)
+    // Execute transactional profile mod/config copy + dependency downloads (§18)
     if (mode == ServerCreationMode::FromProfile && !rec.sourceProfileId.isEmpty()) {
-        if (const auto* prof = m_state->findTarget(rec.sourceProfileId)) {
-            QStringList selMods, selCfgs;
-            for (int i = 0; i < m_profileModsList->count(); ++i) {
-                if (m_profileModsList->item(i)->checkState() == Qt::Checked) {
-                    const QString r = m_profileModsList->item(i)->data(Qt::UserRole).toString();
-                    if (!r.isEmpty()) selMods << r;
-                }
-            }
-            for (int i = 0; i < m_profileConfigsList->count(); ++i) {
-                if (m_profileConfigsList->item(i)->checkState() == Qt::Checked) {
-                    const QString r = m_profileConfigsList->item(i)->data(Qt::UserRole).toString();
-                    if (!r.isEmpty()) selCfgs << r;
-                }
-            }
-            QString cpErr;
-            if (!ServerConfigService::copySelectedProfileContentToServer(
-                    prof->gameDir, created->runtimeDir, selMods, selCfgs, nullptr, &cpErr)) {
-                QMessageBox::warning(this, "Partial Copy Warning", cpErr);
-            }
+        const auto txnRes = m_state->serverCompatibilityService().executeServerInstallPlanSync(
+            *created, m_currentPlan, m_state->isOfflineMode());
+        if (!txnRes.ok) {
+            QMessageBox::warning(this, "Server Content Transaction Failed",
+                                 txnRes.errorMessage + (txnRes.rolledBack ? "\n\nPartial changes were rolled back cleanly." : ""));
         }
     } else if (mode == ServerCreationMode::FromWorld && m_worldInspection.valid) {
         QString cpErr;
