@@ -309,6 +309,13 @@ QJsonObject ServerSupervisorDaemon::buildServerSummaryJson(const QString& server
     o["pid"] = m_procMgr ? m_procMgr->serverPid(serverId) : 0;
     o["startTimeTicks"] = QString::number(m_procMgr ? m_procMgr->serverStartTimeTicks(serverId) : 0ULL);
     o["lastError"] = m_procMgr ? m_procMgr->lastErrorForServer(serverId) : QString();
+    if (m_procMgr) {
+        const auto sss = m_procMgr->skinSyncStatus(serverId);
+        o["skinSyncRunning"] = sss.running;
+        o["skinSyncPort"] = sss.port;
+        o["skinSyncUrl"] = sss.rootUrl;
+        o["skinSyncCount"] = sss.skinCount;
+    }
     if (m_metricsService) {
         auto snap = m_metricsService->snapshotForServer(serverId);
         snap.hostedInBackground = true;

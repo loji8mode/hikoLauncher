@@ -57,7 +57,9 @@ ServerProcessManager::ServerProcessManager(const DataPaths* paths,
       m_versions(versionService),
       m_javaService(javaService),
       m_settings(settings),
-      m_sysInfo(sysInfo) {
+      m_sysInfo(sysInfo),
+      m_skinSync(this) {
+    connect(&m_skinSync, &ServerSkinSyncService::logMessage, this, &ServerProcessManager::logMessage);
     if (m_installer) {
         connect(m_installer, &ServerInstallerService::installProgress, this, [this](const ServerInstallProgress& p) {
             emit serverStateChanged(p.serverId, DedicatedServerState::Installing, p.phaseText);
@@ -77,6 +79,7 @@ ServerProcessManager::ServerProcessManager(const DataPaths* paths,
 }
 
 ServerProcessManager::~ServerProcessManager() {
+    m_skinSync.stopAll();
     // Only stop locally-owned in-process servers on destruction.
     // Supervisor-owned background servers intentionally outlive GUI exit (§10-§12)!
     QStringList localIds;
@@ -367,6 +370,19 @@ quint64 ServerProcessManager::serverStartTimeTicks(const QString& serverId) cons
     return (it != m_handles.constEnd() && it.value()) ? it.value()->startTimeTicks : 0;
 }
 
+ServerSkinSyncStatus ServerProcessManager::skinSyncStatus(const QString& serverId) const {
+    if (isServerHostedInBackground(serverId)) {
+        const auto info = m_supervisor->remoteServerInfo(serverId);
+        ServerSkinSyncStatus st;
+        st.running = info.skinSyncRunning;
+        st.port = info.skinSyncPort;
+        st.rootUrl = info.skinSyncUrl;
+        st.skinCount = info.skinSyncCount;
+        return st;
+    }
+    return m_skinSync.statusForServer(serverId);
+}
+
 const QVector<ServerConsoleLine>& ServerProcessManager::consoleLines(const QString& serverId) const {
     const auto it = m_consoleBuffers.constFind(serverId);
     return (it != m_consoleBuffers.constEnd()) ? it.value() : m_emptyConsole;
@@ -515,6 +531,23 @@ bool ServerProcessManager::startServer(const QString& serverId, QString* errorOu
         appendConsoleLine(serverId, "[hikoLauncher WARNING] " + w, true, &sev);
     }
 
+    // 5b. Start optional per-server CustomSkinAPI multiplayer skin sync endpoint on the exact bound IP (§8, §10, §12)
+    if (rec->skinSyncEnabled) {
+        const QString skinBind = effectiveIp.trimmed().isEmpty() ? QStringLiteral("127.0.0.1") : effectiveIp.trimmed();
+        const int skinPort = rec->effectiveSkinSyncPort();
+        QString skinErr;
+        if (m_skinSync.startForServer(serverId, rec->rootDir, rec->name, skinBind, skinPort, rec->skinSyncToken, &skinErr)) {
+            const auto st = m_skinSync.statusForServer(serverId);
+            appendConsoleLine(serverId,
+                              QString("[hikoLauncher] Multiplayer skin sync active at %1 (%2 stored skin%3)")
+                                  .arg(st.rootUrl).arg(st.skinCount).arg(st.skinCount == 1 ? "" : "s"),
+                              false);
+        } else {
+            LogSeverity sev = LogSeverity::Warning;
+            appendConsoleLine(serverId, "[hikoLauncher WARNING] Skin sync did not start: " + skinErr, true, &sev);
+        }
+    }
+
     connect(rawH->process, &QProcess::started, this, [this, serverId]() {
         const auto it = m_handles.find(serverId);
         if (it == m_handles.end() || !it.value() || !it.value()->process) return;
@@ -557,6 +590,7 @@ bool ServerProcessManager::startServer(const QString& serverId, QString* errorOu
         appendConsoleLine(serverId, "[hikoLauncher ERROR] " + msg, true, &sev);
         if (h.logFile.isOpen()) h.logFile.close();
         if (h.process) { h.process->deleteLater(); h.process = nullptr; }
+        m_skinSync.stopForServer(serverId);
         m_lastErrors[serverId] = msg;
         setRuntimeState(serverId, DedicatedServerState::Failed, msg);
         emit serverError(serverId, "Server Failed to Start", msg);
@@ -579,6 +613,7 @@ bool ServerProcessManager::startServer(const QString& serverId, QString* errorOu
         }
         h.pid = 0;
         h.startTimeTicks = 0;
+        m_skinSync.stopForServer(serverId);
 
         const bool crashed = !h.stopRequested && !h.forceKillRequested && ((status == QProcess::CrashExit) || (exitCode != 0));
         const bool shouldRestart = h.restartPending && !crashed;

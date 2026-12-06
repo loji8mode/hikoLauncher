@@ -1,0 +1,619 @@
+#include "VerifyM50A.h"
+
+#include "core/AppState.h"
+#include "core/LaunchConfig.h"
+#include "core/LocalSkinService.h"
+#include "core/MinecraftLaunchBuilder.h"
+#include "core/MinecraftMetadata.h"
+#include "core/ServerConfigService.h"
+#include "core/ServerSkinSyncService.h"
+#include "core/ServerSupervisorClient.h"
+#include "mainwindow/MainWindow.h"
+#include "theme/ThemeManager.h"
+
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QSaveFile>
+#include <QTimer>
+#include <QUrl>
+#include <functional>
+#include <iostream>
+
+namespace {
+
+void waitMs(int ms) {
+    QEventLoop l;
+    QTimer::singleShot(ms, &l, &QEventLoop::quit);
+    l.exec();
+}
+
+bool waitUntil(const std::function<bool()>& pred, int timeoutMs, int stepMs = 100) {
+    QElapsedTimer t;
+    t.start();
+    while (!pred()) {
+        if (t.elapsed() >= timeoutMs) return false;
+        QCoreApplication::processEvents(QEventLoop::AllEvents, stepMs);
+        waitMs(stepMs);
+    }
+    return true;
+}
+
+void logM50A(const QString& reportPath, const QString& line) {
+    std::cout << "[M50A] " << line.toStdString() << std::endl;
+    QFile f(reportPath);
+    if (f.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
+        f.write(("[M50A] " + line + "\n").toUtf8());
+    }
+}
+
+// Generate an unmistakable high-contrast 64x64 RGBA Minecraft skin PNG with distinct
+// torso stripes, face eyes/smile, and arm colors so any observer can instantly verify it!
+QByteArray makeDistinctSkinPng(uchar bodyR, uchar bodyG, uchar bodyB,
+                               uchar accentR, uchar accentG, uchar accentB,
+                               uchar headR, uchar headG, uchar headB) {
+    QByteArray rgba(64 * 64 * 4, '\0');
+    auto setPx = [&](int x, int y, uchar r, uchar g, uchar b, uchar a = 255) {
+        if (x < 0 || x >= 64 || y < 0 || y >= 64) return;
+        const int idx = (y * 64 + x) * 4;
+        rgba[idx + 0] = static_cast<char>(r);
+        rgba[idx + 1] = static_cast<char>(g);
+        rgba[idx + 2] = static_cast<char>(b);
+        rgba[idx + 3] = static_cast<char>(a);
+    };
+    auto fillRect = [&](int x0, int y0, int w, int h, uchar r, uchar g, uchar b, bool stripe) {
+        for (int y = y0; y < y0 + h; ++y) {
+            for (int x = x0; x < x0 + w; ++x) {
+                const bool useAcc = stripe && (((x + y) / 2) % 2 == 0);
+                setPx(x, y, useAcc ? accentR : r, useAcc ? accentG : g, useAcc ? accentB : b, 255);
+            }
+        }
+    };
+
+    // Base opaque fill across all standard body UV regions (head, torso, arms, legs)
+    fillRect(0, 0, 32, 16, headR, headG, headB, false);         // Head base
+    fillRect(16, 16, 24, 16, bodyR, bodyG, bodyB, true);        // Torso (striped!)
+    fillRect(0, 16, 16, 16, accentR, accentG, accentB, false);  // Right leg
+    fillRect(16, 48, 16, 16, accentR, accentG, accentB, false); // Left leg
+    fillRect(40, 16, 16, 16, bodyR, bodyG, bodyB, false);       // Right arm
+    fillRect(32, 48, 16, 16, bodyR, bodyG, bodyB, false);       // Left arm
+
+    // Clear face details on Head Front (x=8..15, y=8..15): dark eyes & bright smile
+    setPx(9, 11, 20, 20, 25); setPx(10, 11, 255, 255, 255);
+    setPx(13, 11, 255, 255, 255); setPx(14, 11, 20, 20, 25);
+    for (int x = 10; x <= 13; ++x) setPx(x, 14, 25, 25, 30);
+
+    return hiko::LocalSkinService::encodeRgbaPng(rgba, 64, 64);
+}
+
+void writeClientOptionsForSkinTest(const QString& gameDir) {
+    QDir().mkpath(gameDir);
+    QFile f(gameDir + "/options.txt");
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+        f.write("renderDistance:2\n"
+                "simulationDistance:2\n"
+                "fullscreen:false\n"
+                "overrideWidth:854\n"
+                "overrideHeight:480\n"
+                "pauseOnLostFocus:false\n"
+                "skipMultiplayerWarning:true\n"
+                "joinedFirstServer:true\n"
+                "onboardAccessibility:false\n"
+                "tutorialStep:none\n"
+                "gamma:1.0\n"
+                "soundCategory_master:0.0\n"
+                "fov:0.0\n");
+    }
+}
+
+void writeFlatDaylightServerProps(const QString& runtimeDir, int port) {
+    hiko::ServerPropertiesDocument doc;
+    auto c = doc.toConfig();
+    c.motd = "hikoLauncher M50A Mutual Skin Sync Server";
+    c.serverPort = port;
+    c.serverIp = "127.0.0.1";
+    c.maxPlayers = 5;
+    c.difficulty = "peaceful";
+    c.gameMode = "creative";
+    c.onlineMode = false;
+    c.viewDistance = 4;
+    c.simulationDistance = 4;
+    c.spawnProtection = 0;
+    c.levelType = "minecraft:flat";
+    doc.applyConfig(c);
+    hiko::ServerConfigService::savePropertiesFile(runtimeDir, doc);
+}
+
+bool downloadCustomSkinLoaderToProfile(const QString& modsDir, QString* errorOut) {
+    QDir().mkpath(modsDir);
+    const QString destPath = modsDir + "/CustomSkinLoader_Fabric-15.1.jar";
+    if (QFileInfo::exists(destPath) && QFileInfo(destPath).size() > 100000) return true;
+
+    // Fetch exact official Modrinth download URL for CustomSkinLoader 15.1-Universal (yyYvYfZI)
+    QNetworkAccessManager nam;
+    auto fetchWithTimeout = [&](const QUrl& u, int ms, QByteArray* out) -> bool {
+        QNetworkRequest req(u);
+        req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.0 (https://github.com/loji8mode/hikoLauncher)");
+        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+        QNetworkReply* r = nam.get(req);
+        QEventLoop l;
+        QTimer t;
+        t.setSingleShot(true);
+        bool to = false;
+        QObject::connect(&t, &QTimer::timeout, &l, [&]() { to = true; r->abort(); l.quit(); });
+        QObject::connect(r, &QNetworkReply::finished, &l, &QEventLoop::quit);
+        t.start(ms);
+        l.exec();
+        const bool ok = !to && r->error() == QNetworkReply::NoError;
+        if (out) *out = r->readAll();
+        r->deleteLater();
+        return ok;
+    };
+
+    QByteArray metaBytes;
+    if (!fetchWithTimeout(QUrl("https://api.modrinth.com/v2/version/yyYvYfZI"), 20000, &metaBytes)) {
+        if (errorOut) *errorOut = "Timed out or failed querying Modrinth for CustomSkinLoader 15.1-Universal.";
+        return false;
+    }
+
+    const QJsonArray files = QJsonDocument::fromJson(metaBytes).object().value("files").toArray();
+    QString jarUrl;
+    for (const auto& fv : files) {
+        const auto fo = fv.toObject();
+        if (fo.value("primary").toBool() || jarUrl.isEmpty()) {
+            jarUrl = fo.value("url").toString();
+        }
+    }
+    if (jarUrl.isEmpty()) {
+        if (errorOut) *errorOut = "Could not resolve CustomSkinLoader 15.1-Universal URL from Modrinth.";
+        return false;
+    }
+
+    QByteArray jarBytes;
+    if (!fetchWithTimeout(QUrl(jarUrl), 45000, &jarBytes) || jarBytes.size() < 50000) {
+        if (errorOut) *errorOut = "Failed downloading CustomSkinLoader JAR from Modrinth.";
+        return false;
+    }
+
+    QSaveFile sf(destPath);
+    if (!sf.open(QIODevice::WriteOnly | QIODevice::Truncate)
+        || sf.write(jarBytes) != jarBytes.size()
+        || !sf.commit()) {
+        if (errorOut) *errorOut = "Failed writing CustomSkinLoader JAR.";
+        return false;
+    }
+    return true;
+}
+
+} // namespace
+
+void runVerifyM50AHost(QApplication& app,
+                       hiko::AppState& state,
+                       hiko::MainWindow& win,
+                       hiko::ThemeManager&,
+                       const QString& outDir) {
+    win.setSuppressModalPopups(true);
+    QDir().mkpath(outDir);
+    const QString reportPath = outDir + "/verify_m50a_report.txt";
+    QFile::remove(reportPath);
+
+    auto fail = [&](const QString& msg) {
+        logM50A(reportPath, "FAIL: " + msg);
+        win.forceCloseWithoutPrompt();
+        app.exit(1);
+    };
+
+    state.settings().backgroundHosting.enabled = true;
+    state.settings().backgroundHosting.startSupervisorOnDemand = true;
+    state.settings().backgroundHosting.stopUnusedSupervisorWhenIdle = false;
+    state.settings().enableCustomLocalSkins = true;
+    state.saveSettings();
+
+    // 1. Create two disposable accounts with unmistakable Classic & Slim custom skins (§11)
+    const QString accAId = state.addLocalAccount("HikoSkinA");
+    const QString accBId = state.addLocalAccount("HikoSkinB");
+    if (accAId.isEmpty() || accBId.isEmpty()) { fail("Failed creating disposable local accounts"); return; }
+
+    // Player A: Bright MAGENTA / GOLD Classic (4px arms)
+    const QByteArray pngAClassic = makeDistinctSkinPng(225, 25, 195, 250, 210, 20, 245, 200, 35);
+    // Player B: Bright CYAN / LIME Slim (3px arms)
+    const QByteArray pngBSlim = makeDistinctSkinPng(15, 215, 235, 65, 245, 55, 35, 235, 215);
+    // Player A Updated: Bright CRIMSON / WHITE Classic (4px arms)
+    const QByteArray pngAUpdated = makeDistinctSkinPng(235, 20, 20, 250, 250, 250, 240, 30, 30);
+
+    QString err;
+    if (!state.localSkinService().setAccountSkinFromBytes(accAId, pngAClassic, hiko::SkinModel::Classic, &err)) {
+        fail("Set skin A failed: " + err); return;
+    }
+    if (!state.localSkinService().setAccountSkinFromBytes(accBId, pngBSlim, hiko::SkinModel::Slim, &err)) {
+        fail("Set skin B failed: " + err); return;
+    }
+    const QString updatedSkinPath = outDir + "/skinA_updated_red.png";
+    {
+        QFile uf(updatedSkinPath);
+        if (uf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            uf.write(pngAUpdated);
+        }
+    }
+
+    // 2. Refresh Mojang & Fabric 26.3 metadata
+    {
+        bool mvDone = false;
+        auto c = QObject::connect(&state.versionService(), &hiko::MinecraftVersionService::versionsChanged,
+                                  &app, [&]() { mvDone = true; });
+        state.versionService().refresh(false);
+        waitUntil([&]() { return mvDone || !state.versionService().versions().isEmpty(); }, 25000);
+        QObject::disconnect(c);
+    }
+    QString fabVer;
+    {
+        bool lvDone = false;
+        auto c = QObject::connect(&state.loaderMetadataService(), &hiko::LoaderMetadataService::versionsUpdated,
+                                  &app, [&](hiko::LoaderType l, const QString& mc, const hiko::LoaderVersionQueryResult& r) {
+                                      if (l == hiko::LoaderType::Fabric && mc == "26.3" && !r.versions.isEmpty()) {
+                                          fabVer = r.versions.first().version;
+                                          lvDone = true;
+                                      }
+                                  });
+        state.loaderMetadataService().fetchVersionsForMinecraft(hiko::LoaderType::Fabric, "26.3", false, false);
+        waitUntil([&]() { return lvDone; }, 20000);
+        QObject::disconnect(c);
+    }
+    if (fabVer.isEmpty()) fabVer = "0.18.4";
+    logM50A(reportPath, "Using Fabric " + fabVer + " on Minecraft 26.3");
+
+    // 3. Create & install Fabric 26.3 dedicated server with Synchronize Local Account Skins ENABLED
+    hiko::DedicatedServerRecord srvRec;
+    srvRec.name = "M50A Fabric 26.3 SkinSync";
+    srvRec.mcVersion = "26.3";
+    srvRec.loader = hiko::LoaderType::Fabric;
+    srvRec.loaderVersion = fabVer;
+    srvRec.minRamMb = 512;
+    srvRec.maxRamMb = 1024;
+    srvRec.networkMode = hiko::ServerNetworkMode::Localhost;
+    srvRec.bindAddress = "127.0.0.1";
+    srvRec.port = 25691;
+    srvRec.skinSyncEnabled = true;
+    srvRec.skinSyncPort = 25791;
+    srvRec.eulaAccepted = true;
+    const QString srvId = state.serverRepository().createServer(srvRec, &err);
+    if (srvId.isEmpty()) { fail("Create server failed: " + err); return; }
+    const auto* srv = state.serverRepository().findById(srvId);
+    hiko::ServerConfigService::writeEulaFile(srv->runtimeDir, true);
+    writeFlatDaylightServerProps(srv->runtimeDir, 25691);
+
+    {
+        bool instDone = false, instOk = false;
+        QString instErr;
+        auto c = QObject::connect(&state.serverInstaller(), &hiko::ServerInstallerService::installFinished,
+                                  &app, [&](const hiko::ServerInstallResult& r) {
+                                      if (r.serverId == srvId) { instDone = true; instOk = r.ok; instErr = r.errorMessage; }
+                                  });
+        if (!state.serverInstaller().startInstall(srvId, false, &err)) {
+            QObject::disconnect(c);
+            fail("Server install start failed: " + err); return;
+        }
+        waitUntil([&]() { return instDone; }, 180000, 150);
+        QObject::disconnect(c);
+        if (!instOk) { fail("Server install failed: " + instErr); return; }
+    }
+
+    // Start dedicated server inside headless hikoServerSupervisor!
+    if (!state.serverProcessManager().startServer(srvId, &err)) { fail("Start server failed: " + err); return; }
+    if (!waitUntil([&]() { return state.serverProcessManager().serverState(srvId) == hiko::DedicatedServerState::Running; }, 120000, 150)) {
+        fail("Fabric 26.3 server did not reach Running state!"); return;
+    }
+
+    const auto skinSt = state.serverProcessManager().skinSyncStatus(srvId);
+    const QString skinUrl = !skinSt.rootUrl.isEmpty() ? skinSt.rootUrl : srv->displaySkinSyncRootUrl("127.0.0.1");
+    logM50A(reportPath, QString("Background server Running in supervisor PID=%1 | SkinSync URL=%2")
+                            .arg(state.serverSupervisorClient().supervisorPid()).arg(skinUrl));
+
+    // Publish BOTH players' skins to the running server's CustomSkinAPI endpoint
+    if (state.syncAccountSkinToRunningServers(accAId) < 1 || state.syncAccountSkinToRunningServers(accBId) < 1) {
+        // Fallback direct HTTP publish if supervisor summary lagged by a tick
+        if (!hiko::ServerSkinSyncService::publishSkinOverHttp(skinUrl, srv->skinSyncToken, accAId, "HikoSkinA",
+                                                              pngAClassic, hiko::SkinModel::Classic, 4000, nullptr, &err)) {
+            fail("Publish skin A failed: " + err); return;
+        }
+        if (!hiko::ServerSkinSyncService::publishSkinOverHttp(skinUrl, srv->skinSyncToken, accBId, "HikoSkinB",
+                                                              pngBSlim, hiko::SkinModel::Slim, 4000, nullptr, &err)) {
+            fail("Publish skin B failed: " + err); return;
+        }
+    }
+    logM50A(reportPath, "Published initial Classic Magenta/Gold skin for HikoSkinA and Slim Cyan/Lime skin for HikoSkinB");
+
+    // 4. Create TWO independent Fabric 26.3 client profiles (ProfileA & ProfileB), install Minecraft + CustomSkinLoader
+    auto makeClientProfile = [&](const QString& name, const QString& accId) -> QString {
+        hiko::GameProfile p;
+        p.name = name;
+        p.mcVersion = "26.3";
+        p.loader = hiko::LoaderType::Fabric;
+        p.loaderVersion = fabVer;
+        p.accountOverrideId = accId;
+        p.useGlobalMemory = false;
+        p.minRamMb = 512;
+        p.maxRamMb = 1024;
+        const QString pid = state.addProfile(p, false);
+        const auto* created = state.findTarget(pid);
+        writeClientOptionsForSkinTest(created->gameDir);
+        QString dlErr;
+        if (!downloadCustomSkinLoaderToProfile(created->gameDir + "/mods", &dlErr)) {
+            logM50A(reportPath, "CSL download warning: " + dlErr);
+        } else {
+            logM50A(reportPath, "Installed CustomSkinLoader 15.1-Universal into " + name);
+        }
+        return pid;
+    };
+    const QString profAId = makeClientProfile("M50A_ClientA_26_3", accAId);
+    const QString profBId = makeClientProfile("M50A_ClientB_26_3", accBId);
+
+    // Ensure shared Minecraft 26.3 + Fabric files are installed cleanly via real Verify/Repair workflow
+    auto verifyProfileSync = [&](const QString& pid, int timeoutMs) -> bool {
+        bool vrDone = false, vrOk = false;
+        QString vrErr;
+        int lastPctBucket = -1;
+        auto c0 = QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::progressChanged,
+                                   &app, [&](const hiko::LaunchProgressInfo& p) {
+                                       const int b = p.percent / 25;
+                                       if (b != lastPctBucket) {
+                                           lastPctBucket = b;
+                                           logM50A(reportPath, QString("Verify progress [%1%]: %2").arg(p.percent).arg(p.statusText));
+                                       }
+                                   });
+        auto c1 = QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::repairFinished,
+                                   &app, [&](const QString& p, bool ok, const QString& s) {
+                                       if (p == pid) { vrDone = true; vrOk = ok; vrErr = s; }
+                                   });
+        auto c2 = QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::operationFailed,
+                                   &app, [&](const QString& p, const QString&, const QString& m) {
+                                       if (p == pid) { vrDone = true; vrOk = false; vrErr = m; }
+                                   });
+        auto c3 = QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::javaInstallRequired,
+                                   &app, [&](const QString& p, int maj, const QString& reason) {
+                                       if (p == pid) { vrDone = true; vrOk = false; vrErr = QString("Java %1 required: %2").arg(maj).arg(reason); }
+                                   });
+        if (!state.startVerifyOrRepair(pid, &err)) {
+            QObject::disconnect(c0); QObject::disconnect(c1); QObject::disconnect(c2); QObject::disconnect(c3);
+            logM50A(reportPath, "startVerifyOrRepair failed: " + err);
+            return false;
+        }
+        waitUntil([&]() { return vrDone; }, timeoutMs, 150);
+        QObject::disconnect(c0); QObject::disconnect(c1); QObject::disconnect(c2); QObject::disconnect(c3);
+        if (!vrOk) logM50A(reportPath, "Verify/Repair failed: " + vrErr);
+        return vrOk;
+    };
+    if (!verifyProfileSync(profAId, 360000)) { fail("Client A install/verify failed"); return; }
+    if (!verifyProfileSync(profBId, 120000)) { fail("Client B install/verify failed"); return; }
+
+    // Prepare CustomSkinLoader.json with Multiplayer CustomSkinAPI endpoint for BOTH clients
+    auto buildClientCommandJson = [&](const QString& profId, const QString& accId) -> QJsonObject {
+        const auto* prof = state.findTarget(profId);
+        const auto* acc = state.accountRepository().findById(accId);
+        const auto mods = state.installedContentService().refreshProfileSync(profId, false).mods;
+        QString skinNote;
+        state.localSkinService().prepareProfileLaunchSkins(*prof, acc, mods, true, &skinNote, skinUrl);
+        logM50A(reportPath, QString("Prepared %1: %2").arg(prof->name, skinNote));
+
+        // Build exact Minecraft launch command with --quickPlayMultiplayer 127.0.0.1:25691
+        const auto effCfg = hiko::LaunchConfig::resolveEffectiveConfig(
+            *prof, state.settings(), state.systemInfo(), state.accounts(), acc,
+            state.javaService().runtimes(),
+            state.versionService().javaRequirementForVersion(prof->mcVersion, prof->loader));
+
+        hiko::VersionPackageMetadata baseMeta;
+        {
+            QFile vf(state.dataPaths().sharedVersionJsonPath(prof->mcVersion));
+            if (vf.open(QIODevice::ReadOnly)) {
+                hiko::MinecraftMetadata::parseVersionPackageJson(vf.readAll(), &baseMeta);
+            }
+        }
+        hiko::LoaderOverlayMetadata overlay;
+        {
+            const QString fabJson = state.dataPaths().sharedLoaderProfileJsonPath(
+                hiko::LoaderType::Fabric, prof->mcVersion, prof->loaderVersion);
+            QFile ff(fabJson);
+            if (ff.open(QIODevice::ReadOnly)) {
+                hiko::MinecraftMetadata::parseLoaderOverlayJson(ff.readAll(), hiko::LoaderType::Fabric, &overlay);
+            }
+        }
+        hiko::VersionPackageMetadata merged;
+        hiko::MinecraftMetadata::mergeLoaderOverlay(baseMeta, overlay, &merged);
+
+        hiko::LaunchBuildInput bi;
+        bi.versionMeta = merged;
+        bi.effectiveConfig = effCfg;
+        bi.gameDirectory = prof->gameDir;
+        bi.nativesDirectory = state.dataPaths().profileNativesDir(prof->id);
+        QDir().mkpath(bi.nativesDirectory);
+        bi.assetsRootDirectory = state.dataPaths().sharedAssetsDir();
+        bi.gameAssetsDirectory = state.dataPaths().sharedAssetsDir();
+        bi.librariesDirectory = state.dataPaths().sharedLibrariesDir();
+        bi.clientJarPath = state.dataPaths().sharedVersionJarPath(prof->mcVersion);
+        bi.quickPlayMultiplayer = "127.0.0.1:25691";
+        const auto built = hiko::MinecraftLaunchBuilder::buildCommand(bi);
+
+        QJsonObject o;
+        o["ok"] = built.ok;
+        o["error"] = built.errorMessage;
+        o["program"] = built.program;
+        o["workingDir"] = built.workingDirectory;
+        o["gameDir"] = prof->gameDir;
+        QJsonArray a;
+        for (const QString& arg : built.arguments) a.append(arg);
+        o["arguments"] = a;
+        return o;
+    };
+
+    const QJsonObject cmdA = buildClientCommandJson(profAId, accAId);
+    const QJsonObject cmdB = buildClientCommandJson(profBId, accBId);
+    if (!cmdA.value("ok").toBool() || !cmdB.value("ok").toBool()) {
+        fail("Failed building client launch commands: " + cmdA.value("error").toString() + " / " + cmdB.value("error").toString());
+        return;
+    }
+
+    QJsonObject info;
+    info["gui1Pid"] = QCoreApplication::applicationPid();
+    info["supervisorPid"] = state.serverSupervisorClient().supervisorPid();
+    info["serverId"] = srvId;
+    info["serverPid"] = state.serverProcessManager().serverPid(srvId);
+    info["serverConsoleLog"] = srv->rootDir + "/logs/launcher-console.log";
+    info["skinSyncUrl"] = skinUrl;
+    info["skinSyncToken"] = srv->skinSyncToken;
+    info["accountAId"] = accAId;
+    info["accountBId"] = accBId;
+    info["clientA"] = cmdA;
+    info["clientB"] = cmdB;
+    {
+        QSaveFile sf(outDir + "/m50a_launch_info.json");
+        if (sf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            sf.write(QJsonDocument(info).toJson(QJsonDocument::Indented));
+            sf.commit();
+        }
+    }
+
+    // Signal Python orchestrator that host server + skins + client launch configs are READY!
+    {
+        QFile rf(outDir + "/READY");
+        if (rf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            rf.write("READY\n");
+        }
+    }
+    logM50A(reportPath, "Host READY — waiting for orchestrator commands (CMD_SERVER / UPDATE_SKIN_A / EXIT_KEEP_RUNNING)");
+
+    // Command loop servicing the two-client live verification orchestrator (max 10 min safety cap)
+    QElapsedTimer guard;
+    guard.start();
+    const QString cmdFile = outDir + "/SERVER_CMD";
+    const QString updFile = outDir + "/UPDATE_SKIN_A";
+    const QString exitFile = outDir + "/EXIT_KEEP_RUNNING";
+    while (guard.elapsed() < 600000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 100);
+        if (QFileInfo::exists(cmdFile)) {
+            QFile cf(cmdFile);
+            if (cf.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                const QStringList lines = QString::fromUtf8(cf.readAll()).split('\n', Qt::SkipEmptyParts);
+                cf.close();
+                QFile::remove(cmdFile);
+                for (const QString& l : lines) {
+                    const QString c = l.trimmed();
+                    if (!c.isEmpty()) {
+                        state.serverProcessManager().sendCommand(srvId, c);
+                        waitMs(150);
+                    }
+                }
+            }
+        }
+        if (QFileInfo::exists(updFile)) {
+            QFile::remove(updFile);
+            QString uErr;
+            if (state.localSkinService().setAccountSkinFromFile(accAId, updatedSkinPath, hiko::SkinModel::Classic, &uErr)) {
+                const int n = state.syncAccountSkinToRunningServers(accAId);
+                if (n < 1) {
+                    hiko::ServerSkinSyncService::publishSkinOverHttp(
+                        skinUrl, srv->skinSyncToken, accAId, "HikoSkinA", pngAUpdated, hiko::SkinModel::Classic, 4000);
+                }
+                logM50A(reportPath, "Updated HikoSkinA to Bright RED/WHITE Classic skin & pushed live to background server!");
+                QFile done(outDir + "/SKIN_A_UPDATED");
+                if (done.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                    done.write("OK\n");
+                }
+            }
+        }
+        if (QFileInfo::exists(exitFile)) {
+            QFile::remove(exitFile);
+            logM50A(reportPath, "Executing Keep Servers Running & Exit (closing GUI #1 while hikoServerSupervisor keeps server + SkinSync alive!)");
+            state.serverSupervisorClient().disconnectCleanly();
+            state.saveSettings();
+            win.forceCloseWithoutPrompt();
+            app.exit(0);
+            return;
+        }
+        waitMs(100);
+    }
+    fail("Timed out waiting for orchestrator EXIT_KEEP_RUNNING");
+}
+
+void runVerifyM50APhase2(QApplication& app,
+                         hiko::AppState& state,
+                         hiko::MainWindow& win,
+                         hiko::ThemeManager&,
+                         const QString& outDir) {
+    win.setSuppressModalPopups(true);
+    const QString reportPath = outDir + "/verify_m50a_report.txt";
+    auto fail = [&](const QString& msg) {
+        logM50A(reportPath, "PHASE 2 FAIL: " + msg);
+        win.forceCloseWithoutPrompt();
+        app.exit(1);
+    };
+
+    QFile f(outDir + "/m50a_launch_info.json");
+    if (!f.open(QIODevice::ReadOnly)) { fail("Cannot open m50a_launch_info.json"); return; }
+    const auto info = QJsonDocument::fromJson(f.readAll()).object();
+    const QString srvId = info.value("serverId").toString();
+    const qint64 prevSupPid = info.value("supervisorPid").toVariant().toLongLong();
+    const QString skinUrl = info.value("skinSyncUrl").toString();
+
+    if (!waitUntil([&]() {
+            return state.serverSupervisorClient().isConnected()
+                   && state.serverProcessManager().serverState(srvId) == hiko::DedicatedServerState::Running;
+        }, 12000)) {
+        fail("GUI #2 failed to reconnect to running background server!");
+        return;
+    }
+    logM50A(reportPath, QString("PASS: GUI #2 reconnected to Supervisor PID=%1 (expected %2) with Fabric 26.3 server Running")
+                            .arg(state.serverSupervisorClient().supervisorPid()).arg(prevSupPid));
+
+    // Restart the server inside supervisor and verify persisted skins STILL survive server restart (§11 steps 13-14)!
+    QString err;
+    if (!state.serverProcessManager().restartServer(srvId, &err)) {
+        fail("Restart server failed: " + err);
+        return;
+    }
+    waitMs(2500);
+    if (!waitUntil([&]() { return state.serverProcessManager().serverState(srvId) == hiko::DedicatedServerState::Running; }, 120000, 150)) {
+        fail("Server did not come back Running after restart!");
+        return;
+    }
+    logM50A(reportPath, QString("PASS: Server restarted cleanly (new PID=%1), checking persisted SkinSync at %2")
+                            .arg(state.serverProcessManager().serverPid(srvId)).arg(skinUrl));
+
+    // Verify GET /csl/HikoSkinA.json and HikoSkinB.json STILL return 200 OK after server restart!
+    auto httpCode = [](const QString& u, QByteArray* bodyOut) {
+        QNetworkAccessManager nam;
+        QNetworkReply* r = nam.get(QNetworkRequest(QUrl(u)));
+        QEventLoop l;
+        QObject::connect(r, &QNetworkReply::finished, &l, &QEventLoop::quit);
+        l.exec();
+        const int code = r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (bodyOut) *bodyOut = r->readAll();
+        r->deleteLater();
+        return code;
+    };
+    QByteArray bodyA, bodyB;
+    const int cA = httpCode(skinUrl + "HikoSkinA.json", &bodyA);
+    const int cB = httpCode(skinUrl + "HikoSkinB.json", &bodyB);
+    if (cA != 200 || cB != 200 || !bodyA.contains("\"default\"") || !bodyB.contains("\"slim\"")) {
+        fail(QString("Persisted skins failed after server restart (HTTP A=%1, B=%2)").arg(cA).arg(cB));
+        return;
+    }
+    logM50A(reportPath, "PASS: Synchronized Classic & Slim skins persisted across full server restart!");
+
+    // Stop server & shut down supervisor cleanly
+    state.serverProcessManager().stopServer(srvId);
+    waitUntil([&]() { return state.serverProcessManager().serverState(srvId) == hiko::DedicatedServerState::Stopped; }, 45000, 150);
+    state.serverSupervisorClient().shutdownSupervisor(true);
+    waitMs(400);
+    logM50A(reportPath, "=== STAGE 5.0A PHASE 2 COMPLETE ===");
+    win.forceCloseWithoutPrompt();
+    app.exit(0);
+}

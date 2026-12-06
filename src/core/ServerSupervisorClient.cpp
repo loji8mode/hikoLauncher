@@ -236,6 +236,10 @@ void ServerSupervisorClient::parseAndStoreServerSummary(const QJsonObject& o) {
     info.pid = o.value("pid").toVariant().toLongLong();
     info.startTimeTicks = o.value("startTimeTicks").toString().toULongLong();
     info.lastError = o.value("lastError").toString();
+    info.skinSyncRunning = o.value("skinSyncRunning").toBool(false);
+    info.skinSyncPort = o.value("skinSyncPort").toInt(0);
+    info.skinSyncUrl = o.value("skinSyncUrl").toString();
+    info.skinSyncCount = o.value("skinSyncCount").toInt(0);
     if (o.contains("metrics")) {
         info.metrics = ServerMetricsSnapshot::fromJson(o.value("metrics").toObject());
         info.metrics.hostedInBackground = true;

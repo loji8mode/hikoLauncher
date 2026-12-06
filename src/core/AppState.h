@@ -163,6 +163,8 @@ public:
     bool renameAccount(const QString& id, const QString& newName, QString* errorOut = nullptr);
     bool removeAccount(const QString& id, QString* errorOut = nullptr);
     bool setDefaultAccount(const QString& id, QString* errorOut = nullptr);
+    // Push an account's current skin (or reset/rename) to every running local server with skin sync enabled (Milestone 5.0A).
+    int syncAccountSkinToRunningServers(const QString& accountId, const QString& previousUsername = QString());
 
     // Real Unified Profiles (backed by ProfileRepository / SQLite — §5, §11, §12, §13)
     QVector<LaunchTarget>& targets() { return m_profileRepo.profiles(); }

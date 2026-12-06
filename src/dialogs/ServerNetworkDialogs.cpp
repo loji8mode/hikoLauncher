@@ -1,8 +1,11 @@
 #include "ServerNetworkDialogs.h"
 
+#include "../core/LocalSkinService.h"
 #include "../core/ServerConfigService.h"
+#include "../core/ServerSkinSyncService.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QClipboard>
 #include <QFrame>
 #include <QHBoxLayout>
@@ -95,15 +98,44 @@ ServerInvitationDialog::ServerInvitationDialog(AppState* state, const QString& s
 
     m_textEdit = new QPlainTextEdit(this);
     m_textEdit->setReadOnly(true);
-    m_textEdit->setPlainText(m_inv.invitationText);
     m_textEdit->setStyleSheet("font-family: monospace; font-size: 12px;");
+    const QString skinRootUrl = srv->skinSyncEnabled
+                                    ? srv->displaySkinSyncRootUrl(inp.effectiveConnectHost)
+                                    : QString();
+    auto rebuildInvText = [this, srv, skinRootUrl](bool includeUploadToken) {
+        QString txt = m_inv.invitationText;
+        if (srv->skinSyncEnabled && !skinRootUrl.isEmpty()) {
+            txt += QString("\nMultiplayer Skin Sync (CustomSkinAPI): %1\n"
+                           "  (Modded clients with CustomSkinLoader GPL-3.0-only automatically display synchronized skins;\n"
+                           "   unmodified Vanilla clients cannot render unsigned offline custom skins.)\n")
+                       .arg(skinRootUrl);
+            if (includeUploadToken && !srv->skinSyncToken.isEmpty()) {
+                txt += QString("  Skin Upload Token (trusted players only): %1\n").arg(srv->skinSyncToken);
+            }
+        }
+        m_textEdit->setPlainText(txt);
+    };
+    rebuildInvText(false);
     root->addWidget(m_textEdit, 1);
+
+    QCheckBox* incTokenCheck = nullptr;
+    if (srv->skinSyncEnabled && !srv->skinSyncToken.isEmpty()) {
+        incTokenCheck = new QCheckBox("Include private skin-upload token (trusted friends only; omitted by default)", this);
+        incTokenCheck->setChecked(false);
+        root->addWidget(incTokenCheck);
+        connect(incTokenCheck, &QCheckBox::toggled, this, [rebuildInvText](bool on) { rebuildInvText(on); });
+    }
 
     auto* foot = new QHBoxLayout();
     foot->setSpacing(8);
     auto* copyInvBtn = new QPushButton("Copy Invitation", this);
     copyInvBtn->setObjectName("PrimaryBtn");
     auto* copyAddrBtn = new QPushButton("Copy Connection Address", this);
+    QPushButton* copyExtraListBtn = nullptr;
+    if (srv->skinSyncEnabled && !skinRootUrl.isEmpty()) {
+        copyExtraListBtn = new QPushButton("Copy ExtraList JSON", this);
+        copyExtraListBtn->setToolTip("Copy a secret-free CustomSkinLoader ExtraList JSON for players using other launchers (Prism/MultiMC/etc.).");
+    }
     QPushButton* copyNwidBtn = nullptr;
     if (srv->networkMode == ServerNetworkMode::ZeroTier && ZeroTierService::isValidNetworkId(srv->zeroTierNetworkId)) {
         copyNwidBtn = new QPushButton("Copy ZeroTier Network ID", this);
@@ -112,15 +144,24 @@ ServerInvitationDialog::ServerInvitationDialog(AppState* state, const QString& s
 
     foot->addWidget(copyInvBtn);
     foot->addWidget(copyAddrBtn);
+    if (copyExtraListBtn) foot->addWidget(copyExtraListBtn);
     if (copyNwidBtn) foot->addWidget(copyNwidBtn);
     foot->addStretch();
     foot->addWidget(closeBtn);
     root->addLayout(foot);
 
     connect(copyInvBtn, &QPushButton::clicked, this, [this]() {
-        QApplication::clipboard()->setText(m_inv.invitationText);
+        QApplication::clipboard()->setText(invitationText());
         if (m_state) emit m_state->toastRequested("Invitation Copied", "Server connection invitation copied to clipboard.");
     });
+    if (copyExtraListBtn) {
+        const QString sName = srv->name;
+        connect(copyExtraListBtn, &QPushButton::clicked, this, [this, sName, skinRootUrl]() {
+            const QString json = QString::fromUtf8(ServerSkinSyncService::buildExtraListJson(sName, skinRootUrl));
+            QApplication::clipboard()->setText(json);
+            if (m_state) emit m_state->toastRequested("ExtraList Copied", "Drop into CustomSkinLoader/ExtraList/ on compatible launchers.");
+        });
+    }
     connect(copyAddrBtn, &QPushButton::clicked, this, [this]() {
         QApplication::clipboard()->setText(m_inv.connectAddress);
         if (m_state) emit m_state->toastRequested("Address Copied", m_inv.connectAddress);
@@ -262,9 +303,17 @@ ConnectToServerDialog::ConnectToServerDialog(AppState* state, const QString& ser
                                              "Join via Multiplayer → Direct Connection once the game opens.")
                                          .arg(prof->mcVersion, m_connectAddr));
         }
+        if (srvNow->skinSyncEnabled) {
+            const auto st = m_state->serverProcessManager().skinSyncStatus(srvNow->id);
+            const QString rootUrl = !st.rootUrl.isEmpty() ? st.rootUrl : srvNow->displaySkinSyncRootUrl();
+            m_state->launcherService().setPendingMultiplayerSkinSync(rootUrl, srvNow->skinSyncToken);
+        } else {
+            m_state->launcherService().setPendingMultiplayerSkinSync({});
+        }
         QString err;
         if (!m_state->startInstallAndPlay(pid, &err)) {
             m_state->launcherService().setPendingQuickPlayMultiplayer({});
+            m_state->launcherService().setPendingMultiplayerSkinSync({});
             QMessageBox::warning(this, "Launch Failed", err);
             return;
         }
@@ -320,6 +369,19 @@ void ConnectToServerDialog::evaluateSelectedProfile() {
                  .arg(supportsQuickPlayMultiplayer(prof->mcVersion)
                           ? "Supported (--quickPlayMultiplayer)"
                           : "Unsupported (Manual Direct Connect fallback)");
+    if (srv->skinSyncEnabled) {
+        const auto skinRep = LocalSkinService::evaluateProfileSkinSupport(
+            *prof, m_state->activeAccount(), cliMods, m_state->settings().enableCustomLocalSkins);
+        const auto st = m_state->serverProcessManager().skinSyncStatus(srv->id);
+        const QString url = !st.rootUrl.isEmpty() ? st.rootUrl : srv->displaySkinSyncRootUrl();
+        if (prof->loader == LoaderType::Vanilla) {
+            lines << QString("Multiplayer Skin Sync: Enabled on server (%1), but Vanilla profiles cannot render unsigned offline custom skins.").arg(url);
+        } else if (skinRep.customSkinLoaderInstalled) {
+            lines << QString("Multiplayer Skin Sync: Ready (%1 + CustomSkinLoader → %2)").arg(loaderName(prof->loader), url);
+        } else {
+            lines << QString("Multiplayer Skin Sync: Server active (%1), but CustomSkinLoader is not installed in this client profile.").arg(url);
+        }
+    }
     lines << "";
     lines << "Advisory Mod Comparison (metadata-based; does not guarantee runtime protocol compatibility):";
     lines << "  " + cmp.overallSummary;

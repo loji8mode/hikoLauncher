@@ -6,6 +6,7 @@
 #include "ServerInstallerService.h"
 #include "ServerModels.h"
 #include "ServerRepository.h"
+#include "ServerSkinSyncService.h"
 
 #include <QFile>
 #include <QHash>
@@ -61,6 +62,8 @@ public:
     QString lastErrorForServer(const QString& serverId) const;
     qint64 serverPid(const QString& serverId) const;
     quint64 serverStartTimeTicks(const QString& serverId) const;
+    ServerSkinSyncStatus skinSyncStatus(const QString& serverId) const;
+    ServerSkinSyncService& localSkinSyncService() { return m_skinSync; }
 
     const QVector<ServerConsoleLine>& consoleLines(const QString& serverId) const;
     QString consoleLogFilePath(const QString& serverId) const;
@@ -117,6 +120,7 @@ private:
     QHash<QString, QVector<ServerConsoleLine>> m_consoleBuffers;
     QHash<QString, QString> m_lastErrors;
     QVector<ServerConsoleLine> m_emptyConsole;
+    ServerSkinSyncService m_skinSync;
 };
 
 } // namespace hiko

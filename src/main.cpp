@@ -24,6 +24,7 @@
 #include "VerifyM40D.h"
 #include "VerifyM41.h"
 #include "VerifyM42.h"
+#include "VerifyM50A.h"
 #include "widgets/ProfileMediaManager.h"
 
 #include <QApplication>
@@ -126,6 +127,12 @@ int main(int argc, char* argv[]) {
     QCommandLineOption verifyM42P2Opt("verify-m42-phase2",
                                       "Run Stage 4.2D live Phase 2 (fresh GUI reconnection, console commands, player leave & graceful shutdown).",
                                       "dir");
+    QCommandLineOption verifyM50AHostOpt("verify-m50a-host",
+                                         "Run Stage 5.0A live two-client mutual multiplayer skin sync host phase.",
+                                         "dir");
+    QCommandLineOption verifyM50AP2Opt("verify-m50a-phase2",
+                                       "Run Stage 5.0A live Phase 2 (GUI #2 reconnect, server restart skin persistence & clean shutdown).",
+                                       "dir");
     QCommandLineOption verifySigchldOpt("verify-sigchld",
                                         "Verify inherited SIGCHLD normalization, Java 21/25/27 detection, and optional isolated managed Java 25 installation.");
     QCommandLineOption testManagedJava25Opt("test-managed-java25",
@@ -140,6 +147,8 @@ int main(int argc, char* argv[]) {
     parser.addOption(verifyM41GuiOpt);
     parser.addOption(verifyM42P1Opt);
     parser.addOption(verifyM42P2Opt);
+    parser.addOption(verifyM50AHostOpt);
+    parser.addOption(verifyM50AP2Opt);
     parser.addOption(verifySigchldOpt);
     parser.addOption(testManagedJava25Opt);
     parser.addOption(dataDirOpt);
@@ -4154,6 +4163,18 @@ int main(int argc, char* argv[]) {
         const QString outDir42 = parser.value(verifyM42P2Opt);
         QDir().mkpath(outDir42);
         QTimer::singleShot(450, [&, outDir42]() { runVerifyM42Phase2(app, state, win, themeManager, outDir42); });
+    }
+
+    if (parser.isSet(verifyM50AHostOpt)) {
+        const QString outDir50 = parser.value(verifyM50AHostOpt);
+        QDir().mkpath(outDir50);
+        QTimer::singleShot(450, [&, outDir50]() { runVerifyM50AHost(app, state, win, themeManager, outDir50); });
+    }
+
+    if (parser.isSet(verifyM50AP2Opt)) {
+        const QString outDir50 = parser.value(verifyM50AP2Opt);
+        QDir().mkpath(outDir50);
+        QTimer::singleShot(450, [&, outDir50]() { runVerifyM50APhase2(app, state, win, themeManager, outDir50); });
     }
 
     return app.exec();

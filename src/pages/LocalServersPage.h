@@ -136,6 +136,9 @@ private:
     QCheckBox* m_whitelistChk = nullptr;
     QCheckBox* m_onlineModeChk = nullptr;
     QLabel* m_offlineWarnLbl = nullptr;
+    QCheckBox* m_skinSyncChk = nullptr;
+    QLabel* m_skinSyncInfoLbl = nullptr;
+    QPushButton* m_copySkinExtraListBtn = nullptr;
     QLineEdit* m_levelNameEdit = nullptr;
     QLineEdit* m_levelSeedEdit = nullptr;
     QLineEdit* m_levelTypeEdit = nullptr;

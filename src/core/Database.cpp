@@ -419,6 +419,34 @@ bool Database::runMigrations(QString* errorOut) {
         currentVer = 10;
     }
 
+    if (currentVer < 11) {
+        if (!db.transaction()) {
+            m_lastError = "Failed to start schema v11 migration transaction: " + db.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            return false;
+        }
+        if (!applyMigrationV11(db, errorOut)) {
+            db.rollback();
+            return false;
+        }
+        QSqlQuery mark(db);
+        mark.prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)");
+        mark.addBindValue(11);
+        mark.addBindValue(QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+        if (!mark.exec()) {
+            m_lastError = "Failed to record schema v11 migration: " + mark.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            db.rollback();
+            return false;
+        }
+        if (!db.commit()) {
+            m_lastError = "Failed to commit schema v11 migration: " + db.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            return false;
+        }
+        currentVer = 11;
+    }
+
     m_schemaVersion = currentVer;
     return true;
 }
@@ -926,6 +954,34 @@ bool Database::applyMigrationV10(QSqlDatabase& db, QString* errorOut) {
         if (existingCols.contains(c.first)) continue;
         if (!q.exec(c.second)) {
             m_lastError = "Schema migration v10 failed: " + q.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            return false;
+        }
+    }
+    return true;
+}
+
+bool Database::applyMigrationV11(QSqlDatabase& db, QString* errorOut) {
+    // Additive migration v10 -> v11 (Milestone 5.0A):
+    // Optional per-server multiplayer local-account skin synchronization (CustomSkinAPI).
+    // Preserves disabled default (0) for existing dedicated servers.
+    QSet<QString> existingCols;
+    {
+        QSqlQuery info(db);
+        if (info.exec("PRAGMA table_info(dedicated_servers)")) {
+            while (info.next()) existingCols.insert(info.value(1).toString());
+        }
+    }
+    const QVector<QPair<QString, QString>> cols = {
+        {"skin_sync_enabled", "ALTER TABLE dedicated_servers ADD COLUMN skin_sync_enabled INTEGER NOT NULL DEFAULT 0"},
+        {"skin_sync_port", "ALTER TABLE dedicated_servers ADD COLUMN skin_sync_port INTEGER NOT NULL DEFAULT 0"},
+        {"skin_sync_token", "ALTER TABLE dedicated_servers ADD COLUMN skin_sync_token TEXT NOT NULL DEFAULT ''"}
+    };
+    QSqlQuery q(db);
+    for (const auto& c : cols) {
+        if (existingCols.contains(c.first)) continue;
+        if (!q.exec(c.second)) {
+            m_lastError = "Schema migration v11 failed: " + q.lastError().text();
             if (errorOut) *errorOut = m_lastError;
             return false;
         }

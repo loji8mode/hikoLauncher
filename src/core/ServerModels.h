@@ -98,6 +98,12 @@ struct DedicatedServerRecord {
     QString bindAddress = "127.0.0.1";  // Loopback-only default (§19, §20)
     int port = 25565;
 
+    // Optional multiplayer local-account skin synchronization (Milestone 5.0A, Schema v11).
+    // Serves CustomSkinLoader CustomSkinAPI strictly on the server's bound network address.
+    bool skinSyncEnabled = false;
+    int skinSyncPort = 0;               // 0 = auto (port + 100 clamped into 1024..65535)
+    QString skinSyncToken;              // Local capability token authenticating skin updates (never public)
+
     bool eulaAccepted = false;
     QString eulaAcceptedAt;
     ServerInstallState installState = ServerInstallState::NotInstalled;
@@ -122,6 +128,30 @@ struct DedicatedServerRecord {
             return QString("[%1]:%2").arg(host).arg(port);
         }
         return QString("%1:%2").arg(host).arg(port);
+    }
+
+    int effectiveSkinSyncPort() const {
+        if (skinSyncPort >= 1024 && skinSyncPort <= 65535 && skinSyncPort != port) {
+            return skinSyncPort;
+        }
+        int candidate = port + 100;
+        if (candidate > 65535) candidate = port - 100;
+        if (candidate < 1024) candidate = 25665;
+        if (candidate == port) candidate = (port < 65535) ? (port + 1) : (port - 1);
+        return candidate;
+    }
+
+    QString displaySkinSyncRootUrl(const QString& resolvedBindHost = QString()) const {
+        QString host = resolvedBindHost.trimmed();
+        if (host.isEmpty()) {
+            host = (networkMode == ServerNetworkMode::Localhost || bindAddress.isEmpty() || bindAddress == "0.0.0.0")
+                       ? QStringLiteral("127.0.0.1")
+                       : bindAddress.trimmed();
+        }
+        if (host.contains(':') && !host.startsWith('[')) {
+            host = QString("[%1]").arg(host);
+        }
+        return QString("http://%1:%2/csl/").arg(host).arg(effectiveSkinSyncPort());
     }
 };
 

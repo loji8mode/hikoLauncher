@@ -38,6 +38,7 @@
 #include "core/ServerInstallerService.h"
 #include "core/ServerMetricsService.h"
 #include "core/ServerModClassifier.h"
+#include "core/ServerSkinSyncService.h"
 #include "core/ServerProcessManager.h"
 #include "core/ServerRepository.h"
 #include "core/ServerSupervisorClient.h"
@@ -7922,7 +7923,7 @@ versionRange="*"
         QString sid;
         {
             hiko::AppState s1(d.path(), false);
-            CHECK(s1.database().schemaVersion() == 10, "SQLite schema migrated cleanly to v10");
+            CHECK(s1.database().schemaVersion() >= 10, "SQLite schema migrated cleanly to v10+");
             hiko::DedicatedServerRecord rec;
             rec.name = "SchemaV10Zt";
             rec.mcVersion = "1.21.4";
@@ -7983,6 +7984,227 @@ versionRange="*"
               "Client-to-server compatibility check detects missing required Waystones mod on client before launch");
     }
 
-    std::cout << "hiko_models_test PASSED (all 150 Milestone 2.0–4.2C suites verified)\n";
+    // 151. Additive SQLite Schema v10 -> v11 Migration & Per-Server Skin Sync Persistence (§8, §31)
+    {
+        QTemporaryDir d;
+        QString sid;
+        QString token;
+        {
+            hiko::AppState s1(d.path(), false);
+            CHECK(s1.database().schemaVersion() >= 11, "SQLite schema migrated cleanly to v11");
+            hiko::DedicatedServerRecord rec;
+            rec.name = "SkinSyncV11";
+            rec.mcVersion = "26.3";
+            rec.loader = hiko::LoaderType::Fabric;
+            rec.port = 25680;
+            rec.skinSyncEnabled = true;
+            sid = s1.serverRepository().createServer(rec);
+            CHECK(!sid.isEmpty(), "Created Schema v11 server with skin sync enabled");
+            const auto* created = s1.serverRepository().findById(sid);
+            CHECK(created && created->skinSyncEnabled && created->skinSyncToken.size() >= 32,
+                  "Auto-generated high-entropy skin sync upload token on enable");
+            CHECK(created->effectiveSkinSyncPort() == 25780, "Auto skin sync port computes serverPort + 100");
+            token = created->skinSyncToken;
+        }
+        {
+            hiko::AppState s2(d.path(), false);
+            const auto* loaded = s2.serverRepository().findById(sid);
+            CHECK(loaded && loaded->skinSyncEnabled && loaded->skinSyncToken == token,
+                  "skinSyncEnabled & skinSyncToken persisted across SQLite reload");
+        }
+    }
+
+    // 152. ServerSkinSyncService CustomSkinAPI Protocol: Mutual Classic & Slim Skins + SHA-256 Cache Invalidation (§9, §31)
+    {
+        QTemporaryDir d;
+        auto makeSolidPng = [](uchar r, uchar g, uchar b) {
+            QByteArray rgba(64 * 64 * 4, '\0');
+            for (int i = 0; i < 64 * 64; ++i) {
+                rgba[i * 4 + 0] = static_cast<char>(r);
+                rgba[i * 4 + 1] = static_cast<char>(g);
+                rgba[i * 4 + 2] = static_cast<char>(b);
+                rgba[i * 4 + 3] = static_cast<char>(255);
+            }
+            return hiko::LocalSkinService::encodeRgbaPng(rgba, 64, 64);
+        };
+        const QByteArray pngA1 = makeSolidPng(220, 40, 180);
+        const QByteArray pngA2 = makeSolidPng(230, 30, 30);
+        const QByteArray pngB = makeSolidPng(30, 210, 220);
+
+        hiko::ServerSkinSyncService svc;
+        QString err;
+        const QString token = QStringLiteral("0123456789abcdef0123456789abcdef0123456789abcdef");
+        CHECK(svc.startForServer("srv1", d.path(), "TestSkinSrv", "127.0.0.1", 28761, token, &err),
+              "Started ServerSkinSyncService bound strictly to 127.0.0.1");
+        const auto st = svc.statusForServer("srv1");
+        CHECK(st.running && st.rootUrl == "http://127.0.0.1:28761/csl/", "CustomSkinAPI root URL exact");
+
+        QString shaA1, shaB;
+        CHECK(hiko::ServerSkinSyncService::publishSkinOverHttp(
+                  st.rootUrl, token, "acc-a", "PlayerA", pngA1, hiko::SkinModel::Classic, 4000, &shaA1, &err),
+              "Published Classic skin for PlayerA over HTTP");
+        CHECK(hiko::ServerSkinSyncService::publishSkinOverHttp(
+                  st.rootUrl, token, "acc-b", "PlayerB", pngB, hiko::SkinModel::Slim, 4000, &shaB, &err),
+              "Published Slim skin for PlayerB over HTTP");
+        CHECK(!shaA1.isEmpty() && !shaB.isEmpty() && shaA1 != shaB, "Distinct SHA-256 content hashes for A & B");
+
+        auto httpGet = [](const QString& urlStr, int* codeOut) -> QByteArray {
+            QNetworkAccessManager nam;
+            QNetworkReply* r = nam.get(QNetworkRequest(QUrl(urlStr)));
+            QEventLoop l;
+            QObject::connect(r, &QNetworkReply::finished, &l, &QEventLoop::quit);
+            l.exec();
+            if (codeOut) *codeOut = r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            const QByteArray b = r->readAll();
+            r->deleteLater();
+            return b;
+        };
+
+        int c1 = 0, c2 = 0, c3 = 0, c4 = 0;
+        const auto profA = QJsonDocument::fromJson(httpGet(st.rootUrl + "PlayerA.json", &c1)).object();
+        const auto profB = QJsonDocument::fromJson(httpGet(st.rootUrl + "PlayerB.json", &c2)).object();
+        CHECK(c1 == 200 && profA.value("skins").toObject().value("default").toString() == shaA1,
+              "CustomSkinAPI serves PlayerA Classic model under skins.default with SHA-256");
+        CHECK(c2 == 200 && profB.value("skins").toObject().value("slim").toString() == shaB,
+              "CustomSkinAPI serves PlayerB Slim model under skins.slim with SHA-256");
+
+        const QByteArray gotPngB = httpGet(st.rootUrl + "textures/" + shaB, &c3);
+        CHECK(c3 == 200 && hiko::LocalSkinService::validateAndNormalizeSkinPngBytes(gotPngB).sha256 == shaB,
+              "CustomSkinAPI serves exact validated 64x64 PNG bytes at /csl/textures/{sha256}");
+
+        // Update PlayerA skin -> verify new SHA-256 (automatic cache invalidation!) & PlayerB untouched
+        QString shaA2;
+        CHECK(hiko::ServerSkinSyncService::publishSkinOverHttp(
+                  st.rootUrl, token, "acc-a", "PlayerA", pngA2, hiko::SkinModel::Classic, 4000, &shaA2, &err),
+              "Updated PlayerA skin cleanly");
+        CHECK(shaA2 != shaA1, "Updated skin produces distinct SHA-256 for automatic cache invalidation");
+        const auto profA2 = QJsonDocument::fromJson(httpGet(st.rootUrl + "PlayerA.json", &c4)).object();
+        const auto profB2 = QJsonDocument::fromJson(httpGet(st.rootUrl + "PlayerB.json", &c2)).object();
+        CHECK(c4 == 200 && profA2.value("skins").toObject().value("default").toString() == shaA2,
+              "GET PlayerA.json reflects updated SHA-256 immediately");
+        CHECK(profB2.value("skins").toObject().value("slim").toString() == shaB,
+              "Updating PlayerA never affects PlayerB");
+
+        // Orphan old texture was garbage-collected!
+        int cOld = 0;
+        httpGet(st.rootUrl + "textures/" + shaA1, &cOld);
+        CHECK(cOld == 404, "Superseded PlayerA texture garbage-collected automatically");
+
+        // Stop & restart service -> persisted skins survive server restart!
+        svc.stopForServer("srv1");
+        CHECK(svc.startForServer("srv1", d.path(), "TestSkinSrv", "127.0.0.1", 28761, token, &err),
+              "Restarted ServerSkinSyncService");
+        const auto profARestart = QJsonDocument::fromJson(httpGet(st.rootUrl + "PlayerA.json", &c1)).object();
+        CHECK(c1 == 200 && profARestart.value("skins").toObject().value("default").toString() == shaA2,
+              "Synchronized skins survive server restart from <serverRoot>/skin_sync/");
+        svc.stopAll();
+    }
+
+    // 153. Skin Sync Security: Token Auth, Anti-Hijack Owner Lock, Invalid PNG & Path Traversal Rejection (§10, §31)
+    {
+        QTemporaryDir d;
+        QByteArray rgba(64 * 64 * 4, static_cast<char>(200));
+        const QByteArray validPng = hiko::LocalSkinService::encodeRgbaPng(rgba, 64, 64);
+        const QString token = QStringLiteral("abcdef0123456789abcdef0123456789abcdef0123456789");
+
+        hiko::ServerSkinSyncService svc;
+        QString err;
+        CHECK(!svc.startForServer("bad", d.path(), "Bad", "", 28762, token, &err),
+              "Refuses empty bind address (no silent 0.0.0.0 fallback)");
+        CHECK(svc.startForServer("sec", d.path(), "SecSrv", "127.0.0.1", 28762, token, &err),
+              "Started security test skin endpoint");
+        const QString url = svc.statusForServer("sec").rootUrl;
+
+        CHECK(!hiko::ServerSkinSyncService::publishSkinOverHttp(
+                  url, "wrong-token", "acc-a", "OwnerUser", validPng, hiko::SkinModel::Classic, 3000, nullptr, &err),
+              "Rejected skin upload with invalid X-Hiko-Skin-Token (401)");
+        CHECK(!hiko::ServerSkinSyncService::publishSkinOverHttp(
+                  url, token, "acc-a", "OwnerUser", QByteArray("not-a-png"), hiko::SkinModel::Classic, 3000, nullptr, &err),
+              "Rejected corrupt non-PNG skin upload (400)");
+        CHECK(!hiko::ServerSkinSyncService::publishSkinOverHttp(
+                  url, token, "acc-a", "../evil", validPng, hiko::SkinModel::Classic, 3000, nullptr, &err),
+              "Rejected path-traversal username");
+
+        CHECK(hiko::ServerSkinSyncService::publishSkinOverHttp(
+                  url, token, "acc-owner-1", "OwnerUser", validPng, hiko::SkinModel::Classic, 3000, nullptr, &err),
+              "Owner account published initial skin");
+        CHECK(!hiko::ServerSkinSyncService::publishSkinOverHttp(
+                  url, token, "acc-attacker-2", "OwnerUser", validPng, hiko::SkinModel::Slim, 3000, nullptr, &err),
+              "Blocked unauthorized overwrite of OwnerUser by different accountId (403 anti-hijack)");
+        CHECK(!hiko::ServerSkinSyncService::removeSkinOverHttp(
+                  url, token, "acc-attacker-2", "OwnerUser", 3000, &err),
+              "Blocked unauthorized deletion of OwnerUser by different accountId (403)");
+        CHECK(hiko::ServerSkinSyncService::removeSkinOverHttp(
+                  url, token, "acc-owner-1", "OwnerUser", 3000, &err),
+              "Allowed legitimate owner to remove/reset their own skin");
+
+        // Secret-free ExtraList check
+        const QString extraJson = QString::fromUtf8(hiko::ServerSkinSyncService::buildExtraListJson("SecSrv", url));
+        CHECK(extraJson.contains("\"CustomSkinAPI\"") && extraJson.contains(url) && !extraJson.contains(token),
+              "ExtraList JSON contains CustomSkinAPI root and NEVER leaks upload token");
+        svc.stopAll();
+    }
+
+    // 154. LocalSkinService Multiplayer CustomSkinLoader.json Injection & Singleplayer Cleanup (§5, §7, §31)
+    {
+        QTemporaryDir d;
+        hiko::AppState st(d.path(), false);
+        const QString accId = st.addLocalAccount("MultiSkinUser");
+        QByteArray rgba(64 * 64 * 4, static_cast<char>(180));
+        CHECK(st.localSkinService().setAccountSkinFromBytes(
+                  accId, hiko::LocalSkinService::encodeRgbaPng(rgba, 64, 64), hiko::SkinModel::Slim),
+              "Saved local Slim skin");
+        const hiko::Account* acc = st.accountRepository().findById(accId);
+
+        hiko::GameProfile prof;
+        prof.id = "p-csl-mp"; prof.name = "MP"; prof.mcVersion = "26.3"; prof.loader = hiko::LoaderType::Fabric;
+        prof.gameDir = d.path() + "/game";
+        QDir().mkpath(prof.gameDir);
+        hiko::InstalledContentItem cslMod;
+        cslMod.type = hiko::LocalContentType::Mod; cslMod.modId = "customskinloader"; cslMod.enabled = true;
+
+        QString note;
+        CHECK(st.localSkinService().prepareProfileLaunchSkins(
+                  prof, acc, {cslMod}, true, &note, "http://127.0.0.1:25665/csl/"),
+              "Prepared CustomSkinLoader.json with multiplayer CustomSkinAPI sync URL");
+        QFile cf(prof.gameDir + "/CustomSkinLoader/CustomSkinLoader.json");
+        CHECK(cf.open(QIODevice::ReadOnly), "CustomSkinLoader.json created");
+        const auto ll = QJsonDocument::fromJson(cf.readAll()).object().value("loadlist").toArray();
+        cf.close();
+        CHECK(ll.size() >= 3 && ll[0].toObject().value("name").toString() == "hikoLauncher-MultiplayerSync"
+                  && ll[0].toObject().value("type").toString() == "CustomSkinAPI"
+                  && ll[0].toObject().value("root").toString() == "http://127.0.0.1:25665/csl/",
+              "Multiplayer CustomSkinAPI endpoint placed at top priority ahead of offline LocalSkin fallback");
+
+        // Next singleplayer launch (empty sync URL) removes stale MultiplayerSync entry cleanly!
+        CHECK(st.localSkinService().prepareProfileLaunchSkins(prof, acc, {cslMod}, true, &note, QString()),
+              "Prepared singleplayer launch cleanly");
+        CHECK(cf.open(QIODevice::ReadOnly), "Reopened CustomSkinLoader.json");
+        const auto ll2 = QJsonDocument::fromJson(cf.readAll()).object().value("loadlist").toArray();
+        cf.close();
+        CHECK(ll2.size() >= 2 && ll2[0].toObject().value("name").toString() == "hikoLauncher-LocalSkin-Classic",
+              "Singleplayer launch strips stale MultiplayerSync entry while keeping LocalSkin intact");
+    }
+
+    // 155. Account Rename Migration & Owner-Bound Skin Update Propagation (§9, §31)
+    {
+        QTemporaryDir d;
+        hiko::ServerSkinSyncService svc;
+        const QString token = QStringLiteral("112233445566778811223344556677881122334455667788");
+        CHECK(svc.startForServer("ren", d.path(), "RenSrv", "127.0.0.1", 28763, token), "Started rename test service");
+        QByteArray rgba(64 * 64 * 4, static_cast<char>(120));
+        QString sha;
+        CHECK(svc.upsertSkinDirect("ren", "OldName", "acc-rename-1",
+                                   hiko::LocalSkinService::encodeRgbaPng(rgba, 64, 64), hiko::SkinModel::Classic, false, &sha),
+              "Stored skin under OldName");
+        CHECK(svc.renameOwnerSkinDirect("ren", "acc-rename-1", "OldName", "NewName"),
+              "Migrated skin cleanly from OldName to NewName for same ownerAccountId");
+        const auto list = svc.listSkins("ren");
+        CHECK(list.size() == 1 && list.first().username == "NewName" && list.first().sha256 == sha,
+              "OldName cleared and NewName retains exact SHA-256 texture & ownerAccountId");
+        svc.stopAll();
+    }
+
+    std::cout << "hiko_models_test PASSED (all 155 Milestone 2.0–5.0A suites verified)\n";
     return 0;
 }

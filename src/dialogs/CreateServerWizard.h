@@ -134,6 +134,7 @@ private:
     QSpinBox* m_simDistSpin = nullptr;
     QCheckBox* m_onlineModeChk = nullptr;
     QLabel* m_offlineWarnLbl = nullptr;
+    QCheckBox* m_skinSyncChk = nullptr;
     QCheckBox* m_whitelistChk = nullptr;
 
     // Step 3: Explicit Minecraft EULA & Full Installation Plan Confirmation (§13)

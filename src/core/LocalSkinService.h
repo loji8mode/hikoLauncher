@@ -155,13 +155,14 @@ public:
                                                                const QVector<InstalledContentItem>& installedMods,
                                                                bool globalEnabled);
 
-    // Synchronize CustomSkinLoader local skin files & config right before Minecraft launch (100% offline!).
-    // Returns true if synced (or nothing needed), false on filesystem error (never blocks launch fatally).
+    // Synchronize CustomSkinLoader local skin files & optional multiplayer CustomSkinAPI sync URL
+    // right before Minecraft launch (never blocks launch fatally).
     bool prepareProfileLaunchSkins(const GameProfile& profile,
                                    const Account* account,
                                    const QVector<InstalledContentItem>& installedMods,
                                    bool globalEnabled,
-                                   QString* noteOut = nullptr) const;
+                                   QString* noteOut = nullptr,
+                                   const QString& multiplayerSkinSyncRootUrl = QString()) const;
 
 signals:
     void urlSkinReady(const SkinValidationResult& result);

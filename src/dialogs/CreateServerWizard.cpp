@@ -360,6 +360,12 @@ CreateServerWizard::CreateServerWizard(AppState* state,
     m_offlineWarnLbl->setStyleSheet("color: #F59E0B; font-size: 11px;");
     m_offlineWarnLbl->setVisible(false);
     pf->addRow("", m_offlineWarnLbl);
+
+    m_skinSyncChk = new QCheckBox("Synchronize Local Account Skins (CustomSkinAPI — works over LAN & ZeroTier)", propCard);
+    m_skinSyncChk->setChecked(false);
+    m_skinSyncChk->setToolTip("Runs a private local/LAN/ZeroTier CustomSkinAPI HTTP endpoint alongside this server (including when GUI exits). "
+                              "Modded clients with CustomSkinLoader mutually see each other's skins; unmodified Vanilla clients cannot render unsigned offline skins.");
+    pf->addRow("Multiplayer Skins:", m_skinSyncChk);
     s2Lay->addWidget(propCard);
     s2Lay->addStretch();
 
@@ -1233,6 +1239,7 @@ void CreateServerWizard::createAndFinish() {
     rec.bindAddress = (bindChoice == "custom") ? m_customBindEdit->text().trimmed() : bindChoice;
     if (rec.bindAddress.isEmpty()) rec.bindAddress = "127.0.0.1";
     rec.port = m_portSpin->value();
+    rec.skinSyncEnabled = m_skinSyncChk && m_skinSyncChk->isChecked();
     rec.eulaAccepted = m_eulaAcceptChk->isChecked();
     rec.worldName = "world";
 

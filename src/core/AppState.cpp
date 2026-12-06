@@ -784,11 +784,57 @@ bool AppState::updateLocalAccount(const QString& id,
                                   const QString& avatarColor,
                                   const QString& avatarPath,
                                   QString* errorOut) {
-    return m_accountRepo.updateLocalAccount(id, newUsername, avatarColor, avatarPath, errorOut);
+    const auto* existing = m_accountRepo.findById(id);
+    const QString oldName = existing ? existing->username : QString();
+    const bool ok = m_accountRepo.updateLocalAccount(id, newUsername, avatarColor, avatarPath, errorOut);
+    if (ok) syncAccountSkinToRunningServers(id, oldName);
+    return ok;
 }
 
 bool AppState::renameAccount(const QString& id, const QString& newName, QString* errorOut) {
-    return m_accountRepo.renameLocalAccount(id, newName, errorOut);
+    const auto* existing = m_accountRepo.findById(id);
+    const QString oldName = existing ? existing->username : QString();
+    const bool ok = m_accountRepo.renameLocalAccount(id, newName, errorOut);
+    if (ok) syncAccountSkinToRunningServers(id, oldName);
+    return ok;
+}
+
+int AppState::syncAccountSkinToRunningServers(const QString& accountId, const QString& previousUsername) {
+    const Account* acc = m_accountRepo.findById(accountId);
+    if (!acc || acc->type != AccountType::Local) return 0;
+
+    if (!m_serverProcessManager || !m_serverRepo) return 0;
+    int syncedCount = 0;
+    const QStringList activeIds = m_serverProcessManager->activeServerIds();
+    for (const QString& sid : activeIds) {
+        const auto* rec = m_serverRepo->findById(sid);
+        if (!rec || !rec->skinSyncEnabled || rec->skinSyncToken.isEmpty()) continue;
+        const auto st = m_serverProcessManager->skinSyncStatus(sid);
+        if (!st.running || st.rootUrl.isEmpty()) continue;
+
+        if (!previousUsername.isEmpty() && previousUsername.compare(acc->username, Qt::CaseInsensitive) != 0) {
+            ServerSkinSyncService::removeSkinOverHttp(st.rootUrl, rec->skinSyncToken, acc->id, previousUsername, 2000);
+        }
+        if (acc->hasExplicitSkinSelection()) {
+            const auto eff = localSkinService().resolveEffectiveSkin(*acc, rec->mcVersion);
+            QFile pf(eff.pngFilePath);
+            if (eff.hasTextureFile && pf.open(QIODevice::ReadOnly)) {
+                QString err;
+                if (ServerSkinSyncService::publishSkinOverHttp(st.rootUrl, rec->skinSyncToken, acc->id, acc->username,
+                                                               pf.readAll(), eff.model, 2500, nullptr, &err)) {
+                    ++syncedCount;
+                } else {
+                    addLog(LogSeverity::Warning, "SkinSync",
+                           QString("Failed syncing skin for '%1' to server '%2': %3").arg(acc->username, rec->name, err));
+                }
+            }
+        } else {
+            if (ServerSkinSyncService::removeSkinOverHttp(st.rootUrl, rec->skinSyncToken, acc->id, acc->username, 2000)) {
+                ++syncedCount;
+            }
+        }
+    }
+    return syncedCount;
 }
 
 bool AppState::removeAccount(const QString& id, QString* errorOut) {

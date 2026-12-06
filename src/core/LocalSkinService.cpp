@@ -1201,7 +1201,8 @@ bool LocalSkinService::prepareProfileLaunchSkins(const GameProfile& profile,
                                                  const Account* account,
                                                  const QVector<InstalledContentItem>& installedMods,
                                                  bool globalEnabled,
-                                                 QString* noteOut) const {
+                                                 QString* noteOut,
+                                                 const QString& multiplayerSkinSyncRootUrl) const {
     const auto rep = evaluateProfileSkinSupport(profile, account, installedMods, globalEnabled);
     if (!rep.customSkinLoaderInstalled) {
         if (noteOut) *noteOut = rep.explanation;
@@ -1212,6 +1213,11 @@ bool LocalSkinService::prepareProfileLaunchSkins(const GameProfile& profile,
         || rep.status == SkinIntegrationStatus::UnsupportedVanilla) {
         if (noteOut) *noteOut = rep.explanation;
         return true;
+    }
+
+    QString cleanSyncRoot = multiplayerSkinSyncRootUrl.trimmed();
+    if (!cleanSyncRoot.isEmpty() && !cleanSyncRoot.endsWith('/')) {
+        cleanSyncRoot += '/';
     }
 
     const QString gameDir = profile.gameDir;
@@ -1275,13 +1281,22 @@ bool LocalSkinService::prepareProfileLaunchSkins(const GameProfile& profile,
     slimEntry["model"] = "slim";
 
     QJsonArray newLoadList;
+    if (!cleanSyncRoot.isEmpty()) {
+        QJsonObject mpEntry;
+        mpEntry["name"] = "hikoLauncher-MultiplayerSync";
+        mpEntry["type"] = "CustomSkinAPI";
+        mpEntry["root"] = cleanSyncRoot;
+        newLoadList.append(mpEntry);
+    }
     newLoadList.append(classicEntry);
     newLoadList.append(slimEntry);
 
     if (cfgObj.contains("loadlist") && cfgObj.value("loadlist").isArray()) {
         for (const auto& ev : cfgObj.value("loadlist").toArray()) {
             const QString ename = ev.toObject().value("name").toString();
-            if (ename == "hikoLauncher-LocalSkin-Classic" || ename == "hikoLauncher-LocalSkin-Slim") continue;
+            if (ename == "hikoLauncher-MultiplayerSync"
+                || ename == "hikoLauncher-LocalSkin-Classic"
+                || ename == "hikoLauncher-LocalSkin-Slim") continue;
             newLoadList.append(ev);
         }
     }
@@ -1349,8 +1364,13 @@ bool LocalSkinService::prepareProfileLaunchSkins(const GameProfile& profile,
         }
 
         if (noteOut) {
-            *noteOut = QString("Synced %1 for '%2' (%3) into CustomSkinLoader LocalSkin (offline-ready).")
-                           .arg(eff.displayLabel, account->username, skinModelName(eff.model));
+            if (!cleanSyncRoot.isEmpty()) {
+                *noteOut = QString("Synced %1 for '%2' (%3) into CustomSkinLoader (Multiplayer CustomSkinAPI %4 + offline LocalSkin fallback).")
+                               .arg(eff.displayLabel, account->username, skinModelName(eff.model), cleanSyncRoot);
+            } else {
+                *noteOut = QString("Synced %1 for '%2' (%3) into CustomSkinLoader LocalSkin (offline-ready).")
+                               .arg(eff.displayLabel, account->username, skinModelName(eff.model));
+            }
         }
         return true;
     }

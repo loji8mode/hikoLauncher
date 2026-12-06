@@ -530,6 +530,9 @@ void AccountSkinDialog::onSaveClicked() {
         }
     }
 
+    // Push updated skin/model/reset immediately to any running local servers with skin sync enabled (Milestone 5.0A)
+    m_state->syncAccountSkinToRunningServers(targetId);
+
     m_savedAccountId = targetId;
     accept();
 }

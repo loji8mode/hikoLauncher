@@ -109,6 +109,8 @@ set(HIKO_CORE_SOURCES
     src/core/ServerInstallerService.cpp
     src/core/ServerMetricsService.h
     src/core/ServerMetricsService.cpp
+    src/core/ServerSkinSyncService.h
+    src/core/ServerSkinSyncService.cpp
     src/core/ServerSupervisorProtocol.h
     src/core/ServerSupervisorProtocol.cpp
     src/core/ServerSupervisorClient.h
@@ -209,6 +211,7 @@ add_executable(hikoLauncher
     src/VerifyM40D.cpp
     src/VerifyM41.cpp
     src/VerifyM42.cpp
+    src/VerifyM50A.cpp
     ${HIKO_GUI_SOURCES}
 )
 target_link_libraries(hikoLauncher PRIVATE hiko_core Qt6::Widgets Qt6::Gui Qt6::Svg)

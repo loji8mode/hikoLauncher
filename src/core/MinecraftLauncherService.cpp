@@ -1,4 +1,5 @@
 #include "MinecraftLauncherService.h"
+#include "ServerSkinSyncService.h"
 #include "InstalledContentService.h"
 #include "LocalSkinService.h"
 
@@ -898,8 +899,35 @@ void MinecraftLauncherService::stepPrepareAndLaunch() {
                 mods = m_contentService->refreshProfileSync(m_activeProfileId, false).mods;
             }
         }
+        const QString syncUrl = m_pendingSkinSyncUrl;
+        const QString syncToken = m_pendingSkinSyncToken;
+        m_pendingSkinSyncUrl.clear();
+        m_pendingSkinSyncToken.clear();
+
+        if (!syncUrl.isEmpty() && !syncToken.isEmpty() && effAcc && effAcc->type == AccountType::Local) {
+            if (effAcc->hasExplicitSkinSelection()) {
+                const auto eff = m_skinService->resolveEffectiveSkin(*effAcc, m_activeProfileCopy.mcVersion);
+                QFile pf(eff.pngFilePath);
+                if (eff.hasTextureFile && pf.open(QIODevice::ReadOnly)) {
+                    QString pubErr;
+                    if (ServerSkinSyncService::publishSkinOverHttp(syncUrl, syncToken, effAcc->id, effAcc->username,
+                                                                   pf.readAll(), eff.model, 3000, nullptr, &pubErr)) {
+                        emit logMessage(LogSeverity::Info, "SkinSync",
+                                        QString("Published '%1' (%2) to multiplayer skin sync endpoint %3.")
+                                            .arg(effAcc->username, skinModelName(eff.model), syncUrl));
+                    } else {
+                        emit logMessage(LogSeverity::Warning, "SkinSync",
+                                        QString("Could not publish '%1' skin to %2: %3").arg(effAcc->username, syncUrl, pubErr));
+                    }
+                }
+            } else {
+                ServerSkinSyncService::removeSkinOverHttp(syncUrl, syncToken, effAcc->id, effAcc->username, 2000);
+            }
+        }
+
         QString skinNote;
-        m_skinService->prepareProfileLaunchSkins(m_activeProfileCopy, effAcc, mods, m_settings->enableCustomLocalSkins, &skinNote);
+        m_skinService->prepareProfileLaunchSkins(m_activeProfileCopy, effAcc, mods,
+                                                 m_settings->enableCustomLocalSkins, &skinNote, syncUrl);
         if (!skinNote.isEmpty()) {
             emit logMessage(LogSeverity::Info, "Skins", skinNote);
         }

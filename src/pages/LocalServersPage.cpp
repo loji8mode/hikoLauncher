@@ -354,6 +354,39 @@ LocalServersPage::LocalServersPage(AppState* state, QWidget* parent)
     m_offlineWarnLbl->setVisible(false);
     cf->addRow("", m_offlineWarnLbl);
 
+    auto* skinSyncBox = new QWidget(tabCfg);
+    auto* ssv = new QVBoxLayout(skinSyncBox);
+    ssv->setContentsMargins(0, 0, 0, 0);
+    ssv->setSpacing(4);
+    auto* ssh = new QHBoxLayout();
+    ssh->setContentsMargins(0, 0, 0, 0);
+    ssh->setSpacing(8);
+    m_skinSyncChk = new QCheckBox("Synchronize Local Account Skins (CustomSkinAPI)", skinSyncBox);
+    m_copySkinExtraListBtn = new QPushButton("Copy ExtraList JSON", skinSyncBox);
+    m_copySkinExtraListBtn->setToolTip("Copy a secret-free CustomSkinLoader ExtraList JSON for players using other launchers.");
+    ssh->addWidget(m_skinSyncChk);
+    ssh->addWidget(m_copySkinExtraListBtn);
+    ssh->addStretch();
+    ssv->addLayout(ssh);
+    m_skinSyncInfoLbl = new QLabel(
+        "Serves validated 64×64 local skins strictly on this server's bound IP (works over Localhost, LAN & ZeroTier, "
+        "even after the GUI exits). Requires CustomSkinLoader on modded clients; unmodified Vanilla clients cannot display unsigned offline skins.",
+        skinSyncBox);
+    m_skinSyncInfoLbl->setObjectName("MutedText");
+    m_skinSyncInfoLbl->setWordWrap(true);
+    ssv->addWidget(m_skinSyncInfoLbl);
+    cf->addRow("Multiplayer Skins:", skinSyncBox);
+
+    connect(m_copySkinExtraListBtn, &QPushButton::clicked, this, [this]() {
+        const auto* srv = m_state ? m_state->serverRepository().findById(m_selectedServerId) : nullptr;
+        if (!srv) return;
+        const auto st = m_state->serverProcessManager().skinSyncStatus(srv->id);
+        const QString url = !st.rootUrl.isEmpty() ? st.rootUrl : srv->displaySkinSyncRootUrl();
+        const QString json = QString::fromUtf8(ServerSkinSyncService::buildExtraListJson(srv->name, url));
+        QApplication::clipboard()->setText(json);
+        emit m_state->toastRequested("ExtraList Copied", "Drop into CustomSkinLoader/ExtraList/ on compatible launchers.");
+    });
+
     m_levelNameEdit = new QLineEdit(tabCfg); cf->addRow("Level Name:", m_levelNameEdit);
     m_levelSeedEdit = new QLineEdit(tabCfg); cf->addRow("World Seed:", m_levelSeedEdit);
     m_levelTypeEdit = new QLineEdit(tabCfg); cf->addRow("World Type:", m_levelTypeEdit);
@@ -1316,6 +1349,25 @@ void LocalServersPage::loadPropertiesIntoForm(const DedicatedServerRecord& srv) 
     m_whitelistChk->setChecked(c.whiteList);
     m_onlineModeChk->setChecked(c.onlineMode);
     m_offlineWarnLbl->setVisible(!c.onlineMode);
+    if (m_skinSyncChk) {
+        m_skinSyncChk->setChecked(srv.skinSyncEnabled);
+        const auto ss = m_state->serverProcessManager().skinSyncStatus(srv.id);
+        if (m_copySkinExtraListBtn) m_copySkinExtraListBtn->setEnabled(srv.skinSyncEnabled);
+        if (m_skinSyncInfoLbl) {
+            if (srv.skinSyncEnabled && ss.running) {
+                m_skinSyncInfoLbl->setText(
+                    QString("Active at %1 (%2 synchronized skin%3). Modded clients with CustomSkinLoader display all synchronized skins; unmodified Vanilla clients cannot display unsigned offline skins.")
+                        .arg(ss.rootUrl).arg(ss.skinCount).arg(ss.skinCount == 1 ? "" : "s"));
+            } else if (srv.skinSyncEnabled) {
+                m_skinSyncInfoLbl->setText(
+                    QString("Enabled — will listen at %1 when server starts. Modded clients with CustomSkinLoader display synchronized skins; unmodified Vanilla clients cannot display unsigned offline skins.")
+                        .arg(srv.displaySkinSyncRootUrl()));
+            } else {
+                m_skinSyncInfoLbl->setText(
+                    "Disabled. Enable to host a private CustomSkinAPI endpoint alongside this server (works over Localhost, LAN & ZeroTier, even when the launcher GUI is closed).");
+            }
+        }
+    }
     m_levelNameEdit->setText(c.levelName);
     m_levelSeedEdit->setText(c.levelSeed);
     m_levelTypeEdit->setText(c.levelType);
@@ -1351,7 +1403,10 @@ void LocalServersPage::savePropertiesFromForm() {
     }
 
     const bool running = m_state->serverProcessManager().isServerRunningOrBusy(s->id);
-    const bool bindChanged = (upd.bindAddress != s->bindAddress || upd.port != s->port || upd.networkMode != s->networkMode);
+    if (m_skinSyncChk) upd.skinSyncEnabled = m_skinSyncChk->isChecked();
+    const bool bindChanged = (upd.bindAddress != s->bindAddress || upd.port != s->port
+                              || upd.networkMode != s->networkMode
+                              || upd.skinSyncEnabled != s->skinSyncEnabled);
     bool shouldRestartNow = false;
     if (running && bindChanged) {
         const auto ans = QMessageBox::question(

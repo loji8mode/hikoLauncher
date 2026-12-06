@@ -19,6 +19,10 @@ struct RemoteServerRuntimeInfo {
     quint64 startTimeTicks = 0;
     QString lastError;
     ServerMetricsSnapshot metrics;
+    bool skinSyncRunning = false;
+    int skinSyncPort = 0;
+    QString skinSyncUrl;
+    int skinSyncCount = 0;
 };
 
 // Widget-free secure Unix-domain socket IPC client for hikoServerSupervisor (Milestone 4.2B, §§10-15).

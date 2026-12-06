@@ -93,6 +93,10 @@ public:
     void setOfflineMode(bool offline) { m_offlineMode = offline; }
     bool isOfflineMode() const { return m_offlineMode; }
     void setPendingQuickPlayMultiplayer(const QString& hostPort) { m_pendingQuickPlayMultiplayer = hostPort.trimmed(); }
+    void setPendingMultiplayerSkinSync(const QString& cslRootUrl, const QString& uploadToken = QString()) {
+        m_pendingSkinSyncUrl = cslRootUrl.trimmed();
+        m_pendingSkinSyncToken = uploadToken.trimmed();
+    }
     void setLocalSkinIntegration(LocalSkinService* skinService, InstalledContentService* contentService) {
         m_skinService = skinService;
         m_contentService = contentService;
@@ -172,6 +176,8 @@ private:
 
     bool m_offlineMode = false;
     QString m_pendingQuickPlayMultiplayer;
+    QString m_pendingSkinSyncUrl;
+    QString m_pendingSkinSyncToken;
     bool m_launchAfterInstall = true;
     bool m_cancelled = false;
     LaunchWorkflowPhase m_phase = LaunchWorkflowPhase::Idle;
