@@ -78,6 +78,13 @@ public:
                                                           QStringList* allEntriesOut = nullptr,
                                                           QString* errorOut = nullptr);
 
+    // Read selected entries from an in-memory ZIP/JAR buffer (used for bounded nested Jar-in-Jar inspection
+    // without touching disk or executing archive code).
+    static QHash<QString, QByteArray> readZipEntriesFromMemory(const QByteArray& zipBytes,
+                                                               const QStringList& wantedPaths,
+                                                               qint64 maxBytesPerEntry = kDefaultMaxEntryBytes,
+                                                               QString* errorOut = nullptr);
+
     // Safe bounded ZIP extraction (rejects path traversal, absolute paths, symlinks, zip bombs).
     // If stripPrefix is non-empty (e.g., "MyWorld/"), entries outside that prefix are skipped
     // and the prefix is removed when writing into destDir.

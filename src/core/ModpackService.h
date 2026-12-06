@@ -60,6 +60,11 @@ public:
     // Startup crash recovery for interrupted modpack installation journals (cache/journals/modpack-*.json).
     QVector<ModpackRecoveryReport> recoverInterruptedModpackInstalls();
 
+    // Clean up temporary downloaded modpack archive staging safely without touching active operations or user profiles (§13).
+    void cleanupDownloadedArchiveStaging(const QString& archivePath = QString());
+    qint64 stagingDiskUsageBytes() const;
+    int purgeAbandonedStaging(QStringList* removedNamesOut = nullptr);
+
     // Profile Export (§14): Native hikoLauncher (.hikoprofile.zip) and Modrinth (.mrpack)
     ProfileExportResult exportProfile(const QString& profileId, const ProfileExportOptions& options) const;
 

@@ -546,6 +546,113 @@ QHash<QString, QByteArray> ContentArchiveReader::readZipEntriesBatch(const QStri
     return out;
 }
 
+namespace {
+
+struct MemZipStream {
+    const QByteArray* data = nullptr;
+    ZPOS64_T pos = 0;
+};
+
+voidpf ZCALLBACK memOpen64(voidpf opaque, const void*, int) {
+    auto* st = static_cast<MemZipStream*>(opaque);
+    if (st) st->pos = 0;
+    return st;
+}
+
+uLong ZCALLBACK memRead(voidpf, voidpf stream, void* buf, uLong size) {
+    auto* st = static_cast<MemZipStream*>(stream);
+    if (!st || !st->data) return 0;
+    const ZPOS64_T len = static_cast<ZPOS64_T>(st->data->size());
+    if (st->pos >= len) return 0;
+    const ZPOS64_T avail = len - st->pos;
+    const uLong toRead = static_cast<uLong>(qMin<ZPOS64_T>(avail, size));
+    std::memcpy(buf, st->data->constData() + st->pos, toRead);
+    st->pos += toRead;
+    return toRead;
+}
+
+uLong ZCALLBACK memWrite(voidpf, voidpf, const void*, uLong) { return 0; }
+
+ZPOS64_T ZCALLBACK memTell64(voidpf, voidpf stream) {
+    auto* st = static_cast<MemZipStream*>(stream);
+    return st ? st->pos : 0;
+}
+
+long ZCALLBACK memSeek64(voidpf, voidpf stream, ZPOS64_T offset, int origin) {
+    auto* st = static_cast<MemZipStream*>(stream);
+    if (!st || !st->data) return -1;
+    const qint64 len = st->data->size();
+    qint64 next = static_cast<qint64>(st->pos);
+    if (origin == ZLIB_FILEFUNC_SEEK_CUR) next += static_cast<qint64>(offset);
+    else if (origin == ZLIB_FILEFUNC_SEEK_END) next = len + static_cast<qint64>(offset);
+    else if (origin == ZLIB_FILEFUNC_SEEK_SET) next = static_cast<qint64>(offset);
+    else return -1;
+    if (next < 0 || next > len) return -1;
+    st->pos = static_cast<ZPOS64_T>(next);
+    return 0;
+}
+
+int ZCALLBACK memClose(voidpf, voidpf) { return 0; }
+int ZCALLBACK memError(voidpf, voidpf) { return 0; }
+
+} // namespace
+
+QHash<QString, QByteArray> ContentArchiveReader::readZipEntriesFromMemory(const QByteArray& zipBytes,
+                                                                          const QStringList& wantedPaths,
+                                                                          qint64 maxBytesPerEntry,
+                                                                          QString* errorOut) {
+    QHash<QString, QByteArray> found;
+    if (zipBytes.size() < 22 || wantedPaths.isEmpty()) return found;
+
+    QHash<QString, QString> normToOriginal;
+    for (const QString& w : wantedPaths) {
+        normToOriginal.insert(normalizeLookupPath(w), w);
+    }
+
+    MemZipStream mem{&zipBytes, 0};
+    zlib_filefunc64_def ff{};
+    ff.zopen64_file = memOpen64;
+    ff.zread_file = memRead;
+    ff.zwrite_file = memWrite;
+    ff.ztell64_file = memTell64;
+    ff.zseek64_file = memSeek64;
+    ff.zclose_file = memClose;
+    ff.zerror_file = memError;
+    ff.opaque = &mem;
+
+    unzFile uf = unzOpen2_64("memory.jar", &ff);
+    if (!uf) {
+        if (errorOut) *errorOut = "Unable to open in-memory nested ZIP archive.";
+        return found;
+    }
+
+    int err = unzGoToFirstFile(uf);
+    int visited = 0;
+    while (err == UNZ_OK && visited < 4096) {
+        ++visited;
+        unz_file_info64 info{};
+        char nameBuf[1024];
+        if (unzGetCurrentFileInfo64(uf, &info, nameBuf, sizeof(nameBuf) - 1, nullptr, 0, nullptr, 0) == UNZ_OK) {
+            nameBuf[sizeof(nameBuf) - 1] = '\0';
+            const QString norm = normalizeLookupPath(QString::fromUtf8(nameBuf));
+            auto it = normToOriginal.constFind(norm);
+            if (it != normToOriginal.constEnd() && !isZipEntrySymlink(info)) {
+                if (static_cast<qint64>(info.uncompressed_size) <= maxBytesPerEntry) {
+                    QByteArray data;
+                    if (readCurrentUnzFileBounded(uf, maxBytesPerEntry, data, nullptr)) {
+                        found.insert(it.value(), std::move(data));
+                    }
+                }
+                if (found.size() == normToOriginal.size()) break;
+            }
+        }
+        err = unzGoToNextFile(uf);
+    }
+
+    unzClose(uf);
+    return found;
+}
+
 bool ContentArchiveReader::extractZipSafely(const QString& zipPath,
                                             const QString& destDir,
                                             const QString& stripPrefix,

@@ -266,7 +266,7 @@ ModSide parseModSideString(const QString& s) {
     return ModSide::Unknown;
 }
 
-QVector<int> parseNumericVersionParts(const QString& raw, QString* preReleaseOut = nullptr) {
+QVector<int> parseNumericVersionParts(const QString& raw, QString* preReleaseOut = nullptr, bool* hasPreReleaseDashOut = nullptr) {
     QString v = raw.trimmed();
     // Strip build metadata (+...)
     const int plus = v.indexOf('+');
@@ -274,10 +274,12 @@ QVector<int> parseNumericVersionParts(const QString& raw, QString* preReleaseOut
     // Split pre-release (-...)
     const int dash = v.indexOf('-');
     if (dash >= 0) {
+        if (hasPreReleaseDashOut) *hasPreReleaseDashOut = true;
         if (preReleaseOut) *preReleaseOut = v.mid(dash + 1);
         v = v.left(dash);
-    } else if (preReleaseOut) {
-        preReleaseOut->clear();
+    } else {
+        if (hasPreReleaseDashOut) *hasPreReleaseDashOut = false;
+        if (preReleaseOut) preReleaseOut->clear();
     }
     if (v.startsWith('v', Qt::CaseInsensitive)) v.remove(0, 1);
 
@@ -300,6 +302,60 @@ QVector<int> parseNumericVersionParts(const QString& raw, QString* preReleaseOut
         }
     }
     return parts;
+}
+
+// Sanitize unescaped ASCII control characters (< 0x20) inside JSON string literals
+// (some real-world Fabric mods such as bclib emit raw tabs/newlines inside descriptions).
+QJsonDocument parseLenientJson(const QByteArray& raw, QJsonParseError* errOut = nullptr) {
+    QJsonParseError pe;
+    QByteArray clean = raw;
+    if (clean.startsWith("\xEF\xBB\xBF")) clean.remove(0, 3);
+    QJsonDocument doc = QJsonDocument::fromJson(clean, &pe);
+    if (pe.error == QJsonParseError::NoError) {
+        if (errOut) *errOut = pe;
+        return doc;
+    }
+
+    QByteArray sanitized;
+    sanitized.reserve(clean.size() + 32);
+    bool inStr = false;
+    bool escaped = false;
+    for (int i = 0; i < clean.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(clean[i]);
+        if (inStr) {
+            if (escaped) {
+                sanitized.append(static_cast<char>(c));
+                escaped = false;
+            } else if (c == '\\') {
+                sanitized.append('\\');
+                escaped = true;
+            } else if (c == '"') {
+                sanitized.append('"');
+                inStr = false;
+            } else if (c < 0x20) {
+                if (c == '\n') sanitized.append("\\n");
+                else if (c == '\r') sanitized.append("\\r");
+                else if (c == '\t') sanitized.append("\\t");
+                else sanitized.append(' ');
+            } else {
+                sanitized.append(static_cast<char>(c));
+            }
+        } else {
+            if (c == '"') inStr = true;
+            sanitized.append(static_cast<char>(c));
+        }
+    }
+    doc = QJsonDocument::fromJson(sanitized, &pe);
+    if (errOut) *errOut = pe;
+    return doc;
+}
+
+bool isParseableConcreteVersion(const QString& raw) {
+    const QString s = raw.trimmed();
+    if (s.isEmpty() || s == "*" || s.compare("NONE", Qt::CaseInsensitive) == 0 || s.contains("${")) {
+        return false;
+    }
+    return !parseNumericVersionParts(s).isEmpty();
 }
 
 bool isRecognizableReleaseMcVersion(const QString& v) {
@@ -619,27 +675,50 @@ InstalledContentItem ContentMetadataParser::parseModFile(const QString& profileI
         manifestVersion.clear();
     }
 
-    // Parse Jar-in-Jar metadata if present (Forge/NeoForge embedded libraries)
+    auto recordProvided = [&](const QString& modIdRaw, const QString& verRaw) {
+        const QString id = modIdRaw.trimmed();
+        if (id.isEmpty()) return;
+        const QString low = id.toLower();
+        if (low != item.modId.trimmed().toLower() && !item.additionalModIds.contains(id)) {
+            item.additionalModIds.push_back(id);
+        }
+        if (!verRaw.trimmed().isEmpty() && !item.providedModVersions.contains(low)) {
+            item.providedModVersions.insert(low, verRaw.trimmed());
+        } else if (!item.providedModVersions.contains(low)) {
+            item.providedModVersions.insert(low, QString());
+        }
+    };
+
+    // Parse Jar-in-Jar metadata if present (Forge/NeoForge embedded libraries & nested mods)
+    QStringList nestedForgeJarPaths;
     if (entries.contains("META-INF/jarjar/metadata.json")) {
-        const auto doc = QJsonDocument::fromJson(entries.value("META-INF/jarjar/metadata.json"));
+        const auto doc = parseLenientJson(entries.value("META-INF/jarjar/metadata.json"));
         if (doc.isObject()) {
             const auto jars = doc.object().value("jars").toArray();
             for (const auto& jv : jars) {
-                const auto idObj = jv.toObject().value("identifier").toObject();
+                const auto jo = jv.toObject();
+                const auto idObj = jo.value("identifier").toObject();
                 const QString artifact = idObj.value("artifact").toString().trimmed();
-                if (!artifact.isEmpty() && !item.additionalModIds.contains(artifact)) {
-                    item.additionalModIds.push_back(artifact);
+                const QString artVer = jo.value("version").toObject().value("artifactVersion").toString().trimmed();
+                if (!artifact.isEmpty()) recordProvided(artifact, artVer);
+                const QString jarRel = jo.value("path").toString().trimmed();
+                QString safeNested;
+                if (!jarRel.isEmpty() && ContentArchiveReader::isSafeZipEntryPath(jarRel, &safeNested)
+                    && safeNested.endsWith(".jar", Qt::CaseInsensitive)
+                    && nestedForgeJarPaths.size() < 128) {
+                    nestedForgeJarPaths.push_back(safeNested);
                 }
             }
         }
     }
 
     QStringList detectedLoaders;
+    QStringList nestedFabricJarPaths;
 
     // 1. Fabric metadata (fabric.mod.json)
     if (entries.contains("fabric.mod.json")) {
         QJsonParseError pe;
-        const auto doc = QJsonDocument::fromJson(entries.value("fabric.mod.json"), &pe);
+        const auto doc = parseLenientJson(entries.value("fabric.mod.json"), &pe);
         if (pe.error == QJsonParseError::NoError && doc.isObject()) {
             const auto obj = doc.object();
             item.hasMetadata = true;
@@ -650,6 +729,9 @@ InstalledContentItem ContentMetadataParser::parseModFile(const QString& profileI
             if (!parsedName.isEmpty()) item.displayName = parsedName;
             else if (!item.modId.isEmpty()) item.displayName = item.modId;
             item.version = obj.value("version").toString().trimmed();
+            if (!item.modId.isEmpty()) {
+                item.providedModVersions.insert(item.modId.toLower(), item.version);
+            }
             item.description = obj.value("description").toString().trimmed();
             item.side = parseModSideString(obj.value("environment").toString("*"));
 
@@ -692,12 +774,26 @@ InstalledContentItem ContentMetadataParser::parseModFile(const QString& profileI
                 }
             }
 
-            // Provides aliases (Fabric "provides" array)
+            // Provides aliases (Fabric "provides" array — string IDs or objects)
             if (obj.contains("provides") && obj.value("provides").isArray()) {
                 for (const auto& pv : obj.value("provides").toArray()) {
-                    const QString pid = pv.toString().trimmed();
-                    if (!pid.isEmpty() && pid != item.modId && !item.additionalModIds.contains(pid)) {
-                        item.additionalModIds.push_back(pid);
+                    QString pid;
+                    if (pv.isString()) pid = pv.toString().trimmed();
+                    else if (pv.isObject()) pid = pv.toObject().value("id").toString().trimmed();
+                    if (!pid.isEmpty()) recordProvided(pid, item.version);
+                }
+            }
+
+            // Embedded Jar-in-Jar paths declared via Fabric "jars": [{"file": "META-INF/jars/..."}]
+            if (obj.contains("jars") && obj.value("jars").isArray()) {
+                for (const auto& jv : obj.value("jars").toArray()) {
+                    if (nestedFabricJarPaths.size() >= 128) break;
+                    const QString jf = jv.toObject().value("file").toString().trimmed();
+                    QString safeNested;
+                    if (!jf.isEmpty() && ContentArchiveReader::isSafeZipEntryPath(jf, &safeNested)
+                        && safeNested.endsWith(".jar", Qt::CaseInsensitive)
+                        && !nestedFabricJarPaths.contains(safeNested)) {
+                        nestedFabricJarPaths.push_back(safeNested);
                     }
                 }
             }
@@ -723,9 +819,10 @@ InstalledContentItem ContentMetadataParser::parseModFile(const QString& profileI
                     dep.required = true;
                     dep.side = item.side;
                     const QString lowId = depId.toLower();
-                    dep.isPlatformConstraint = (lowId == "minecraft" || lowId == "fabricloader" || lowId == "java");
+                    dep.isPlatformConstraint = (lowId == "minecraft" || lowId == "fabricloader"
+                                                || lowId == "fabric-loader" || lowId == "java");
                     if (lowId == "minecraft") item.declaredMcVersionRange = rangeStr;
-                    else if (lowId == "fabricloader") item.declaredLoaderRange = rangeStr;
+                    else if (lowId == "fabricloader" || lowId == "fabric-loader") item.declaredLoaderRange = rangeStr;
                     item.dependencies.push_back(dep);
                 }
             }
@@ -777,6 +874,9 @@ InstalledContentItem ContentMetadataParser::parseModFile(const QString& profileI
                 ver = manifestVersion.isEmpty() ? QStringLiteral("NONE") : manifestVersion;
             }
             item.version = ver;
+            if (!firstModId.isEmpty()) {
+                item.providedModVersions.insert(firstModId.toLower(), ver);
+            }
             item.description = firstMod.value("description").trimmed();
             item.side = ModSide::Both;
 
@@ -794,9 +894,9 @@ InstalledContentItem ContentMetadataParser::parseModFile(const QString& profileI
             // Multiple [[mods]] in one JAR
             for (int mIdx = 1; mIdx < td.mods.size(); ++mIdx) {
                 const QString extraId = td.mods[mIdx].value("modId").trimmed();
-                if (!extraId.isEmpty() && extraId != item.modId && !item.additionalModIds.contains(extraId)) {
-                    item.additionalModIds.push_back(extraId);
-                }
+                QString extraVer = td.mods[mIdx].value("version").trimmed();
+                if (extraVer == "${file.jarVersion}") extraVer = ver;
+                if (!extraId.isEmpty()) recordProvided(extraId, extraVer);
             }
 
             // Dependencies
@@ -903,6 +1003,62 @@ InstalledContentItem ContentMetadataParser::parseModFile(const QString& profileI
             if (!manifestVersion.isEmpty()) item.version = manifestVersion;
             const QString autoMod = manifest.value("automatic-module-name").trimmed();
             if (!autoMod.isEmpty()) item.modId = autoMod;
+        }
+    }
+
+    // 6. Bounded in-memory inspection of nested Jar-in-Jar dependencies (Fabric "jars" & Forge/NeoForge JarJar)
+    //    Never writes temp files and never executes archive code; reads only mod manifests from nested JARs.
+    {
+        QStringList allNestedJars = nestedFabricJarPaths;
+        for (const QString& fj : nestedForgeJarPaths) {
+            if (!allNestedJars.contains(fj) && allNestedJars.size() < 128) allNestedJars.push_back(fj);
+        }
+        if (!allNestedJars.isEmpty()) {
+            const auto nestedBytesMap = ContentArchiveReader::readZipEntriesBatch(
+                absolutePath, allNestedJars, 16LL * 1024 * 1024);
+            const QStringList nestedMetaNames = {
+                "fabric.mod.json",
+                "META-INF/neoforge.mods.toml",
+                "META-INF/mods.toml",
+                "META-INF/MANIFEST.MF"
+            };
+            for (auto it = nestedBytesMap.constBegin(); it != nestedBytesMap.constEnd(); ++it) {
+                const auto nestedEntries = ContentArchiveReader::readZipEntriesFromMemory(
+                    it.value(), nestedMetaNames, 1LL * 1024 * 1024);
+                if (nestedEntries.contains("fabric.mod.json")) {
+                    QJsonParseError npe;
+                    const auto ndoc = parseLenientJson(nestedEntries.value("fabric.mod.json"), &npe);
+                    if (npe.error == QJsonParseError::NoError && ndoc.isObject()) {
+                        const auto nobj = ndoc.object();
+                        const QString nid = nobj.value("id").toString().trimmed();
+                        const QString nver = nobj.value("version").toString().trimmed();
+                        if (!nid.isEmpty()) recordProvided(nid, nver);
+                        if (nobj.contains("provides") && nobj.value("provides").isArray()) {
+                            for (const auto& pv : nobj.value("provides").toArray()) {
+                                const QString pid = pv.isString() ? pv.toString().trimmed()
+                                                                  : pv.toObject().value("id").toString().trimmed();
+                                if (!pid.isEmpty()) recordProvided(pid, nver);
+                            }
+                        }
+                    }
+                }
+                for (const QString& tomlEntry : {QStringLiteral("META-INF/neoforge.mods.toml"), QStringLiteral("META-INF/mods.toml")}) {
+                    if (!nestedEntries.contains(tomlEntry)) continue;
+                    const auto ntd = parseModsToml(nestedEntries.value(tomlEntry));
+                    QString nManifestVer;
+                    if (nestedEntries.contains("META-INF/MANIFEST.MF")) {
+                        const auto nmf = parseManifestMf(nestedEntries.value("META-INF/MANIFEST.MF"));
+                        nManifestVer = nmf.value("implementation-version");
+                        if (nManifestVer.isEmpty()) nManifestVer = nmf.value("specification-version");
+                    }
+                    for (const auto& nm : ntd.mods) {
+                        const QString nid = nm.value("modId").trimmed();
+                        QString nver = nm.value("version").trimmed();
+                        if (nver == "${file.jarVersion}") nver = nManifestVer;
+                        if (!nid.isEmpty()) recordProvided(nid, nver);
+                    }
+                }
+            }
         }
     }
 
@@ -1104,17 +1260,21 @@ InstalledContentItem ContentMetadataParser::parseShaderPackItem(const QString& p
 
 int ContentMetadataParser::compareVersions(const QString& a, const QString& b) {
     QString preA, preB;
-    const auto pa = parseNumericVersionParts(a, &preA);
-    const auto pb = parseNumericVersionParts(b, &preB);
+    bool dashA = false, dashB = false;
+    const auto pa = parseNumericVersionParts(a, &preA, &dashA);
+    const auto pb = parseNumericVersionParts(b, &preB, &dashB);
     const int n = qMax(pa.size(), pb.size());
     for (int i = 0; i < n; ++i) {
         const int va = (i < pa.size()) ? pa[i] : 0;
         const int vb = (i < pb.size()) ? pb[i] : 0;
         if (va != vb) return (va < vb) ? -1 : 1;
     }
-    // Release > pre-release (e.g., 1.21.1 > 1.21.1-rc1)
-    if (preA.isEmpty() && !preB.isEmpty()) return 1;
-    if (!preA.isEmpty() && preB.isEmpty()) return -1;
+    // Release (no '-') > any pre-release ('-rc.1') > bare trailing '-' lower bound (e.g., Fabric '~26.3-')
+    if (!dashA && dashB) return 1;
+    if (dashA && !dashB) return -1;
+    if (!dashA && !dashB) return 0;
+    if (preA.isEmpty() && !preB.isEmpty()) return -1;
+    if (!preA.isEmpty() && preB.isEmpty()) return 1;
     return preA.compare(preB, Qt::CaseInsensitive);
 }
 
@@ -1168,17 +1328,52 @@ bool ContentMetadataParser::matchesMavenVersionRange(const QString& actualVersio
 
 void ContentMetadataParser::analyzeModsCompatibility(const GameProfile& profile,
                                                      QVector<InstalledContentItem>& mods) {
-    // Build maps of enabled and disabled mod IDs (including multi-mod / provides / Jar-in-Jar IDs)
+    // Build maps of enabled and disabled mod IDs (including multi-mod / provides / nested Jar-in-Jar IDs & versions)
     QHash<QString, QVector<int>> enabledPrimaryIds;
     QSet<QString> enabledProvidedIds;
+    QHash<QString, QString> enabledProvidedVersions;   // lowerId -> best known installed version
     QSet<QString> disabledProvidedIds;
+    QHash<QString, QString> disabledProvidedVersions;  // lowerId -> disabled installed version
 
-    // Platform IDs always present for this profile
+    // Built-in platform & loader runtime IDs always present for this profile
     enabledProvidedIds.insert("minecraft");
+    enabledProvidedVersions.insert("minecraft", profile.mcVersion);
     enabledProvidedIds.insert("java");
-    if (profile.loader == LoaderType::Fabric) enabledProvidedIds.insert("fabricloader");
-    else if (profile.loader == LoaderType::Forge) enabledProvidedIds.insert("forge");
-    else if (profile.loader == LoaderType::NeoForge) enabledProvidedIds.insert("neoforge");
+    if (profile.loader == LoaderType::Fabric) {
+        enabledProvidedIds.insert("fabricloader");
+        enabledProvidedIds.insert("fabric-loader");
+        if (!profile.loaderVersion.trimmed().isEmpty()) {
+            enabledProvidedVersions.insert("fabricloader", profile.loaderVersion.trimmed());
+            enabledProvidedVersions.insert("fabric-loader", profile.loaderVersion.trimmed());
+        }
+        // Fabric Loader >= 0.15.0 bundles MixinExtras built-in on the classpath (e.g., Lithium depends on mixinextras)
+        if (profile.loaderVersion.trimmed().isEmpty()
+            || compareVersions(profile.loaderVersion.trimmed(), "0.15.0") >= 0) {
+            enabledProvidedIds.insert("mixinextras");
+        }
+    } else if (profile.loader == LoaderType::Forge) {
+        for (const char* builtIn : {"forge", "fmlcore", "javafmllanguage", "lowcodelanguage", "mclanguage"}) {
+            enabledProvidedIds.insert(QString::fromLatin1(builtIn));
+        }
+        if (!profile.loaderVersion.trimmed().isEmpty()) {
+            enabledProvidedVersions.insert("forge", profile.loaderVersion.trimmed());
+        }
+    } else if (profile.loader == LoaderType::NeoForge) {
+        for (const char* builtIn : {"neoforge", "fmlcore", "javafmllanguage", "lowcodelanguage", "mclanguage", "mixinextras"}) {
+            enabledProvidedIds.insert(QString::fromLatin1(builtIn));
+        }
+        if (!profile.loaderVersion.trimmed().isEmpty()) {
+            enabledProvidedVersions.insert("neoforge", profile.loaderVersion.trimmed());
+        }
+    }
+
+    auto registerVersion = [](QHash<QString, QString>& map, const QString& lowId, const QString& ver) {
+        if (lowId.isEmpty()) return;
+        const QString v = ver.trimmed();
+        if (!map.contains(lowId) || (map.value(lowId).isEmpty() && !v.isEmpty())) {
+            map.insert(lowId, v);
+        }
+    };
 
     for (int i = 0; i < mods.size(); ++i) {
         const auto& m = mods[i];
@@ -1187,25 +1382,51 @@ void ContentMetadataParser::analyzeModsCompatibility(const GameProfile& profile,
             if (!primaryId.isEmpty() && !m.isLibraryOnly) {
                 enabledPrimaryIds[primaryId].push_back(i);
                 enabledProvidedIds.insert(primaryId);
+                registerVersion(enabledProvidedVersions, primaryId, m.version);
             }
             for (const QString& extra : m.additionalModIds) {
                 const QString low = extra.trimmed().toLower();
-                if (!low.isEmpty()) enabledProvidedIds.insert(low);
+                if (!low.isEmpty()) {
+                    enabledProvidedIds.insert(low);
+                    registerVersion(enabledProvidedVersions, low, m.providedModVersions.value(low));
+                }
+            }
+            for (auto it = m.providedModVersions.constBegin(); it != m.providedModVersions.constEnd(); ++it) {
+                if (!it.key().isEmpty()) {
+                    enabledProvidedIds.insert(it.key());
+                    registerVersion(enabledProvidedVersions, it.key(), it.value());
+                }
             }
             // Fabric API provides both "fabric-api" and legacy "fabric" plus "fabric-*" sub-modules
             if (primaryId == "fabric-api" || primaryId == "fabric") {
                 enabledProvidedIds.insert("fabric-api");
                 enabledProvidedIds.insert("fabric");
+                registerVersion(enabledProvidedVersions, "fabric-api", m.version);
+                registerVersion(enabledProvidedVersions, "fabric", m.version);
             }
         } else {
-            if (!primaryId.isEmpty()) disabledProvidedIds.insert(primaryId);
+            if (!primaryId.isEmpty()) {
+                disabledProvidedIds.insert(primaryId);
+                registerVersion(disabledProvidedVersions, primaryId, m.version);
+            }
             for (const QString& extra : m.additionalModIds) {
                 const QString low = extra.trimmed().toLower();
-                if (!low.isEmpty()) disabledProvidedIds.insert(low);
+                if (!low.isEmpty()) {
+                    disabledProvidedIds.insert(low);
+                    registerVersion(disabledProvidedVersions, low, m.providedModVersions.value(low));
+                }
+            }
+            for (auto it = m.providedModVersions.constBegin(); it != m.providedModVersions.constEnd(); ++it) {
+                if (!it.key().isEmpty()) {
+                    disabledProvidedIds.insert(it.key());
+                    registerVersion(disabledProvidedVersions, it.key(), it.value());
+                }
             }
             if (primaryId == "fabric-api" || primaryId == "fabric") {
                 disabledProvidedIds.insert("fabric-api");
                 disabledProvidedIds.insert("fabric");
+                registerVersion(disabledProvidedVersions, "fabric-api", m.version);
+                registerVersion(disabledProvidedVersions, "fabric", m.version);
             }
         }
     }
@@ -1235,6 +1456,7 @@ void ContentMetadataParser::analyzeModsCompatibility(const GameProfile& profile,
 
         const QString primaryId = m.modId.trimmed().toLower();
         const QStringList modLoaders = m.detectedLoader.split(" / ", Qt::SkipEmptyParts);
+        const QString declLabel = m.displayName.isEmpty() ? m.fileName : m.displayName;
 
         // 1. Loader compatibility (strictly distinguishes Forge vs NeoForge vs Fabric vs Vanilla)
         bool loaderExplicitlyIncompatible = false;
@@ -1257,23 +1479,43 @@ void ContentMetadataParser::analyzeModsCompatibility(const GameProfile& profile,
             } else if (m.metadataSource == "META-INF/mods.toml" || m.metadataSource == "META-INF/neoforge.mods.toml") {
                 matches = matchesMavenVersionRange(profile.mcVersion, m.declaredMcVersionRange);
             } else if (m.metadataSource == "mcmod.info") {
-                // Only flag if exact MC version clearly differs
                 if (isRecognizableReleaseMcVersion(m.declaredMcVersionRange)) {
                     matches = (compareVersions(profile.mcVersion, m.declaredMcVersionRange) == 0);
                 }
             }
             if (!matches) {
                 mcExplicitlyIncompatible = true;
-                m.compatDetails << QString("Mod declares Minecraft %1, but profile is Minecraft %2.")
-                                       .arg(m.declaredMcVersionRange, profile.mcVersion);
+                m.compatDetails << QString("Mod '%1' declares Minecraft %2, but profile is Minecraft %3.")
+                                       .arg(declLabel, m.declaredMcVersionRange, profile.mcVersion);
             }
         }
 
-        if (loaderExplicitlyIncompatible || mcExplicitlyIncompatible) {
+        // 2b. Declared loader version range check (when profile loaderVersion is known & concrete)
+        bool loaderVerIncompatible = false;
+        if (!loaderExplicitlyIncompatible && !m.declaredLoaderRange.isEmpty()
+            && isParseableConcreteVersion(profile.loaderVersion)) {
+            bool matchesLoader = true;
+            if (m.metadataSource == "fabric.mod.json") {
+                matchesLoader = matchesFabricVersionRange(profile.loaderVersion, m.declaredLoaderRange);
+            } else if (m.metadataSource == "META-INF/mods.toml" || m.metadataSource == "META-INF/neoforge.mods.toml") {
+                matchesLoader = matchesMavenVersionRange(profile.loaderVersion, m.declaredLoaderRange);
+            }
+            if (!matchesLoader) {
+                loaderVerIncompatible = true;
+                m.compatDetails << QString("Mod '%1' requires %2 %3, but profile uses %2 %4.")
+                                       .arg(declLabel, profLoaderStr, m.declaredLoaderRange, profile.loaderVersion);
+            }
+        }
+
+        if (loaderExplicitlyIncompatible || mcExplicitlyIncompatible || loaderVerIncompatible) {
             m.compatStatus = LocalCompatStatus::Incompatible;
-            m.compatSummary = loaderExplicitlyIncompatible
-                ? QString("Incompatible loader (%1 mod on %2)").arg(m.detectedLoader, profLoaderStr)
-                : QString("Incompatible MC version (requires %1)").arg(m.declaredMcVersionRange);
+            if (loaderExplicitlyIncompatible) {
+                m.compatSummary = QString("Incompatible loader (%1 mod on %2)").arg(m.detectedLoader, profLoaderStr);
+            } else if (mcExplicitlyIncompatible) {
+                m.compatSummary = QString("Incompatible MC version (requires %1)").arg(m.declaredMcVersionRange);
+            } else {
+                m.compatSummary = QString("Incompatible %1 version (requires %2)").arg(profLoaderStr, m.declaredLoaderRange);
+            }
             continue;
         }
 
@@ -1293,20 +1535,48 @@ void ContentMetadataParser::analyzeModsCompatibility(const GameProfile& profile,
         }
 
         // 4. Required dependencies check (only for enabled mods; disabled mods aren't blocking launch)
+        QStringList detailedMissingNotes;
+        QStringList detailedDisabledNotes;
         if (m.enabled) {
             for (const auto& dep : m.dependencies) {
                 if (!dep.required || dep.isPlatformConstraint) continue;
                 const QString depLow = dep.modId.trimmed().toLower();
                 if (depLow.isEmpty()) continue;
-                if (enabledProvidedIds.contains(depLow)) continue;
-                // If fabric-api is enabled, treat fabric-* sub-modules as satisfied conservatively
-                if (depLow.startsWith("fabric-") && enabledProvidedIds.contains("fabric-api")) continue;
+
+                const QString reqRange = dep.versionRange.trimmed().isEmpty() ? QStringLiteral("*") : dep.versionRange.trimmed();
+                const bool directlyProvided = enabledProvidedIds.contains(depLow);
+                const bool viaFabricApiSubmodule = !directlyProvided && depLow.startsWith("fabric-") && enabledProvidedIds.contains("fabric-api");
+
+                if (directlyProvided || viaFabricApiSubmodule) {
+                    // Check declared version range when we have an explicit parseable installed version for depLow
+                    const QString detectedVer = directlyProvided ? enabledProvidedVersions.value(depLow) : QString();
+                    if (reqRange != "*" && isParseableConcreteVersion(detectedVer)) {
+                        bool verOk = true;
+                        if (m.metadataSource == "fabric.mod.json") {
+                            verOk = matchesFabricVersionRange(detectedVer, reqRange);
+                        } else if (m.metadataSource == "META-INF/mods.toml" || m.metadataSource == "META-INF/neoforge.mods.toml") {
+                            verOk = matchesMavenVersionRange(detectedVer, reqRange);
+                        }
+                        if (!verOk) {
+                            if (!m.missingDepIds.contains(dep.modId)) m.missingDepIds.push_back(dep.modId);
+                            detailedMissingNotes << QString("%1 requires '%2' (%3); detected installed version '%4' does not satisfy range.")
+                                                        .arg(declLabel, dep.modId, reqRange, detectedVer);
+                        }
+                    }
+                    continue;
+                }
 
                 if (disabledProvidedIds.contains(depLow) ||
                     (depLow.startsWith("fabric-") && disabledProvidedIds.contains("fabric-api"))) {
                     if (!m.disabledDepIds.contains(dep.modId)) m.disabledDepIds.push_back(dep.modId);
+                    const QString disVer = disabledProvidedVersions.value(depLow);
+                    detailedDisabledNotes << QString("%1 requires '%2' (%3); detected installed version %4 is currently disabled.")
+                                                 .arg(declLabel, dep.modId, reqRange,
+                                                      disVer.isEmpty() ? QStringLiteral("(unknown)") : ("'" + disVer + "'"));
                 } else {
                     if (!m.missingDepIds.contains(dep.modId)) m.missingDepIds.push_back(dep.modId);
+                    detailedMissingNotes << QString("%1 requires '%2' (%3); no enabled or embedded mod provides '%2'.")
+                                                .arg(declLabel, dep.modId, reqRange);
                 }
             }
         }
@@ -1314,16 +1584,14 @@ void ContentMetadataParser::analyzeModsCompatibility(const GameProfile& profile,
         if (!m.disabledDepIds.isEmpty()) {
             m.compatStatus = LocalCompatStatus::DisabledDependency;
             m.compatSummary = QString("Disabled dependency: %1").arg(m.disabledDepIds.join(", "));
-            m.compatDetails << QString("Required dependency is installed but currently disabled: %1.")
-                                   .arg(m.disabledDepIds.join(", "));
+            m.compatDetails = detailedDisabledNotes;
             continue;
         }
 
         if (!m.missingDepIds.isEmpty()) {
             m.compatStatus = LocalCompatStatus::MissingDependency;
             m.compatSummary = QString("Missing dependency: %1").arg(m.missingDepIds.join(", "));
-            m.compatDetails << QString("Declared required dependency not found in enabled mods: %1.")
-                                   .arg(m.missingDepIds.join(", "));
+            m.compatDetails = detailedMissingNotes;
             continue;
         }
 

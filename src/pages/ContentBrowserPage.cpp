@@ -12,6 +12,7 @@
 #include "../widgets/EmptyErrorLoading.h"
 #include "../widgets/IconFactory.h"
 
+#include <QAbstractItemView>
 #include <QDialog>
 #include <QDragEnterEvent>
 #include <QDropEvent>
@@ -28,6 +29,8 @@
 #include <QShowEvent>
 #include <QSplitter>
 #include <QStyle>
+#include <QStyleOptionComboBox>
+#include <QStylePainter>
 #include <QUrl>
 #include <QWidgetAction>
 #include <algorithm>
@@ -35,6 +38,50 @@
 namespace hiko {
 
 namespace {
+
+// Native Qt QComboBox that elides long & Unicode labels cleanly within SC_ComboBoxEditField
+// (preventing clipping against the dropdown arrow in Dark/Light themes) and widens its popup
+// view so full preset/profile names render cleanly with tooltips (§14).
+class ElidingComboBox final : public QComboBox {
+public:
+    explicit ElidingComboBox(QWidget* parent = nullptr) : QComboBox(parent) {
+        setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        setMinimumContentsLength(12);
+        if (auto* v = view()) {
+            v->setTextElideMode(Qt::ElideNone);
+        }
+    }
+
+    void showPopup() override {
+        if (auto* v = view()) {
+            const QFontMetrics fm(v->font());
+            int maxW = width();
+            for (int i = 0; i < count(); ++i) {
+                const int w = fm.horizontalAdvance(itemText(i)) + 40;
+                if (w > maxW) maxW = w;
+            }
+            v->setMinimumWidth(qBound(width(), maxW, 480));
+        }
+        QComboBox::showPopup();
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QStylePainter p(this);
+        p.setPen(palette().color(QPalette::Text));
+
+        QStyleOptionComboBox opt;
+        initStyleOption(&opt);
+
+        const QRect editRect = style()->subControlRect(QStyle::CC_ComboBox, &opt, QStyle::SC_ComboBoxEditField, this);
+        const int iconPad = opt.currentIcon.isNull() ? 0 : (opt.iconSize.width() + 6);
+        const int availW = qMax(24, editRect.width() - iconPad - 6);
+        opt.currentText = fontMetrics().elidedText(opt.currentText, Qt::ElideRight, availW);
+
+        p.drawComplexControl(QStyle::CC_ComboBox, opt);
+        p.drawControl(QStyle::CE_ComboBoxLabel, opt);
+    }
+};
 
 QString formatCompactNumber(qint64 n) {
     if (n >= 1000000) return QString("%1M").arg(n / 1000000.0, 0, 'f', 1);
@@ -99,13 +146,20 @@ ContentBrowserPage::ContentBrowserPage(AppState* state, QWidget* parent)
 
     auto* preLbl = new QLabel("Preset:", topBar);
     preLbl->setStyleSheet("font-weight: 600;");
-    m_presetCombo = new QComboBox(topBar);
-    m_presetCombo->setMinimumWidth(165);
-    m_presetCombo->setMaximumWidth(230);
+    m_presetCombo = new ElidingComboBox(topBar);
+    m_presetCombo->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    m_presetCombo->setMinimumWidth(145);
+    m_presetCombo->setMaximumWidth(280);
+    connect(m_presetCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        if (idx >= 0) {
+            const QString tip = m_presetCombo->itemData(idx, Qt::ToolTipRole).toString();
+            m_presetCombo->setToolTip(tip.isEmpty() ? m_presetCombo->itemText(idx) : tip);
+        }
+    });
 
     m_applyPresetBtn = new QPushButton("Apply", topBar);
     m_applyPresetBtn->setObjectName("PinkBtn");
-    m_applyPresetBtn->setToolTip("Preview preset (automatic online preset downloads planned for a future milestone)");
+    m_applyPresetBtn->setToolTip("Preview and apply the selected reusable preset to compatible profile(s)");
 
     auto* presetMenuBtn = new QPushButton("Presets ▾", topBar);
     presetMenuBtn->setToolTip("Create, edit, rename, duplicate, or delete presets");
@@ -1047,14 +1101,21 @@ void ContentBrowserPage::rebuildPresetSelector() {
     int idx = 0;
     for (int i = 0; i < list.size(); ++i) {
         const auto& p = list[i];
-        m_presetCombo->addItem(QString("%1 (%2)").arg(p.name).arg(p.entries.size()), p.id);
+        const QString label = QString("%1 (%2)").arg(p.name).arg(p.entries.size());
+        m_presetCombo->addItem(label, p.id);
+        const QString tip = p.description.trimmed().isEmpty()
+                                ? label
+                                : QString("%1\n%2").arg(label, p.description.trimmed());
+        m_presetCombo->setItemData(i, tip, Qt::ToolTipRole);
         if (p.id == prev) idx = i;
     }
     if (m_presetCombo->count() == 0) {
         m_presetCombo->addItem("No Presets Yet", QString());
+        m_presetCombo->setToolTip("No presets created yet. Use Presets ▾ to create or import one.");
         m_applyPresetBtn->setEnabled(false);
     } else {
         m_presetCombo->setCurrentIndex(idx);
+        m_presetCombo->setToolTip(m_presetCombo->itemData(idx, Qt::ToolTipRole).toString());
         m_applyPresetBtn->setEnabled(true);
     }
     m_presetCombo->blockSignals(false);

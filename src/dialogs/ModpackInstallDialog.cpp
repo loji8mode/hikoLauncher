@@ -121,7 +121,12 @@ ModpackInstallDialog::ModpackInstallDialog(const QString& localArchivePath,
 ModpackInstallDialog::~ModpackInstallDialog() {
     if (m_state) {
         m_state->modpackService().cancelArchiveDownload();
-        if (m_installing) m_state->modpackService().cancelActiveInstall();
+        if (m_installing) {
+            m_state->modpackService().cancelActiveInstall();
+        } else if (!m_isLocalImport && !m_manifest.archivePath.isEmpty()) {
+            // Remove temporary downloaded Browse preview archive when dialog closes without installing (§13)
+            m_state->modpackService().cleanupDownloadedArchiveStaging(m_manifest.archivePath);
+        }
     }
 }
 

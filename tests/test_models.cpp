@@ -4851,6 +4851,311 @@ versionRange="[1.21.1,1.21.2)"
         }
     }
 
-    std::cout << "hiko_models_test PASSED (all 89 Milestone 2.0–3.3A persistence, resolver, transaction, update, modpack, preset, SIGCHLD & Java suites verified)\n";
+    // ================= MILESTONE 3.3B: DEPENDENCY ANALYSIS, NESTED JARS & STAGING CLEANUP =================
+
+    // 90. Sodium 0.8.13 / 0.9.3 Nested Fabric Jar-in-Jar Dependency Fixture (§12)
+    {
+        QTemporaryDir depDir;
+        const QString gameDir = depDir.path() + "/game";
+        QDir().mkpath(gameDir + "/mods");
+
+        // Create nested Fabric API submodule JARs matching Sodium's real META-INF/jars/* layout
+        auto buildNestedJarBytes = [&](const QString& modId, const QString& ver) -> QByteArray {
+            const QString tmpJar = depDir.path() + "/" + modId + ".jar";
+            const QByteArray fmj = QString(R"({"schemaVersion":1,"id":"%1","version":"%2"})").arg(modId, ver).toUtf8();
+            makeZipArchive(tmpJar, {{"fabric.mod.json", fmj}});
+            QFile f(tmpJar);
+            if (!f.open(QIODevice::ReadOnly)) return {};
+            return f.readAll();
+        };
+
+        const QByteArray sodiumFmj = R"({
+            "schemaVersion": 1,
+            "id": "sodium",
+            "version": "0.9.3+mc26.3",
+            "name": "Sodium",
+            "provides": ["indium"],
+            "depends": {
+                "minecraft": "26.3.x",
+                "fabricloader": ">=0.16.0",
+                "fabric-block-getter-api-v2": "*",
+                "fabric-rendering-fluids-v1": ">=2.0.0",
+                "fabric-resource-loader-v0": "*"
+            },
+            "jars": [
+                {"file": "META-INF/jars/fabric-block-getter-api-v2.jar"},
+                {"file": "META-INF/jars/fabric-rendering-fluids-v1.jar"},
+                {"file": "META-INF/jars/fabric-resource-loader-v0.jar"}
+            ]
+        })";
+        const QString sodiumJar = gameDir + "/mods/sodium-fabric-0.9.3+mc26.3.jar";
+        CHECK(makeZipArchive(sodiumJar, {
+                  {"fabric.mod.json", sodiumFmj},
+                  {"META-INF/jars/fabric-block-getter-api-v2.jar", buildNestedJarBytes("fabric-block-getter-api-v2", "2.0.9+3434d6d902")},
+                  {"META-INF/jars/fabric-rendering-fluids-v1.jar", buildNestedJarBytes("fabric-rendering-fluids-v1", "6.0.6+3434d6d902")},
+                  {"META-INF/jars/fabric-resource-loader-v0.jar", buildNestedJarBytes("fabric-resource-loader-v0", "3.3.26+4fc5413f02")}
+              }),
+              "Built realistic Sodium JAR with embedded Fabric API submodule nested JARs");
+
+        // Also add a mod depending on "indium" (provided by Sodium via Fabric "provides"!)
+        const QString consumerJar = gameDir + "/mods/indium-consumer.jar";
+        CHECK(makeZipArchive(consumerJar, {
+                  {"fabric.mod.json", R"({"schemaVersion":1,"id":"indium_consumer","version":"1.0.0","name":"Indium Consumer","depends":{"minecraft":"26.3.x","indium":"*"}})"}
+              }),
+              "Built mod depending on 'indium' provided alias");
+
+        hiko::GameProfile prof;
+        prof.id = "p-sodium-test";
+        prof.mcVersion = "26.3";
+        prof.loader = hiko::LoaderType::Fabric;
+        prof.loaderVersion = "0.20.1";
+
+        QVector<hiko::InstalledContentItem> mods;
+        mods.push_back(hiko::ContentMetadataParser::parseModFile(prof.id, gameDir, sodiumJar));
+        mods.push_back(hiko::ContentMetadataParser::parseModFile(prof.id, gameDir, consumerJar));
+        CHECK(mods[0].additionalModIds.contains("fabric-block-getter-api-v2")
+                  && mods[0].additionalModIds.contains("fabric-rendering-fluids-v1")
+                  && mods[0].additionalModIds.contains("indium"),
+              "Sodium parser extracted nested Jar-in-Jar submodules and 'indium' provides alias");
+
+        hiko::ContentMetadataParser::analyzeModsCompatibility(prof, mods);
+        CHECK(mods[0].compatStatus == hiko::LocalCompatStatus::Compatible && mods[0].missingDepIds.isEmpty(),
+              "Sodium with embedded Fabric submodules reports Compatible (zero false Missing Dep)");
+        CHECK(mods[1].compatStatus == hiko::LocalCompatStatus::Compatible && mods[1].missingDepIds.isEmpty(),
+              "Mod depending on 'indium' satisfied by Sodium's Fabric 'provides' declaration");
+    }
+
+    // 91. Lithium 0.26.4+mc26.3 Built-In Fabric Loader 'mixinextras' & Modern 26.x Constraints (§12)
+    {
+        QTemporaryDir lithDir;
+        const QString gameDir = lithDir.path() + "/game";
+        QDir().mkpath(gameDir + "/mods");
+
+        const QByteArray lithiumFmj = R"({
+            "schemaVersion": 1,
+            "id": "lithium",
+            "version": "0.26.4+mc26.3",
+            "name": "Lithium",
+            "depends": {
+                "fabricloader": ">=0.19.5",
+                "minecraft": "~26.3",
+                "mixinextras": ">=0.5.5"
+            }
+        })";
+        const QString lithJar = gameDir + "/mods/lithium-fabric-0.26.4+mc26.3.jar";
+        CHECK(makeZipArchive(lithJar, {{"fabric.mod.json", lithiumFmj}}), "Built Lithium 0.26.4+mc26.3 fixture");
+
+        // Also test Balm's '~26.3-' trailing-dash constraint and lenient JSON control char (bclib)
+        const QByteArray bclibFmj("{\"schemaVersion\":1,\"id\":\"bclib\",\"version\":\"26.302.2\",\"name\":\"BCLib\",\"description\":\"Line1\nLine2\",\"depends\":{\"fabricloader\":\">=0.19.0\",\"minecraft\":[\"26.3\"]}}");
+        const QString bclibJar = gameDir + "/mods/bclib-26.302.2.jar";
+        CHECK(makeZipArchive(bclibJar, {{"fabric.mod.json", bclibFmj}}), "Built bclib raw-control-char fixture");
+
+        CHECK(hiko::ContentMetadataParser::matchesFabricVersionRange("26.3", "~26.3-"),
+              "MC 26.3 satisfies Fabric ~26.3- constraint");
+        CHECK(hiko::ContentMetadataParser::matchesFabricVersionRange("26.3-rc.1", "~26.3-"),
+              "MC 26.3-rc.1 satisfies Fabric ~26.3- trailing-dash pre-release bound");
+        CHECK(hiko::ContentMetadataParser::matchesFabricVersionRange("26.3", ">=26.3-rc.3"),
+              "MC 26.3 release satisfies >=26.3-rc.3");
+        CHECK(hiko::ContentMetadataParser::matchesFabricVersionRange("26.3", "26.3.x"),
+              "MC 26.3 satisfies 26.3.x wildcard");
+
+        hiko::GameProfile prof26;
+        prof26.id = "p-lith-26";
+        prof26.mcVersion = "26.3";
+        prof26.loader = hiko::LoaderType::Fabric;
+        prof26.loaderVersion = "0.20.1";
+
+        QVector<hiko::InstalledContentItem> mods;
+        mods.push_back(hiko::ContentMetadataParser::parseModFile(prof26.id, gameDir, lithJar));
+        mods.push_back(hiko::ContentMetadataParser::parseModFile(prof26.id, gameDir, bclibJar));
+        hiko::ContentMetadataParser::analyzeModsCompatibility(prof26, mods);
+
+        CHECK(mods[0].compatStatus == hiko::LocalCompatStatus::Compatible && mods[0].missingDepIds.isEmpty(),
+              "Lithium 0.26.4+mc26.3 on Fabric 0.20.1 reports Compatible (built-in mixinextras recognized)");
+        CHECK(mods[1].hasMetadata && mods[1].compatStatus == hiko::LocalCompatStatus::Compatible,
+              "BCLib lenient JSON control char + array MC version ['26.3'] parsed & reports Compatible");
+
+        // Older Fabric Loader 0.16.10 should honestly report Incompatible loader version for Lithium (>=0.19.5)!
+        hiko::GameProfile profOldLoader = prof26;
+        profOldLoader.loaderVersion = "0.16.10";
+        QVector<hiko::InstalledContentItem> modsOld = mods;
+        hiko::ContentMetadataParser::analyzeModsCompatibility(profOldLoader, modsOld);
+        CHECK(modsOld[0].compatStatus == hiko::LocalCompatStatus::Incompatible
+                  && modsOld[0].compatSummary.contains("0.19.5"),
+              "Lithium honestly reports Incompatible Fabric Loader version when profile uses 0.16.10 (<0.19.5)");
+    }
+
+    // 92. Accurate Missing Dependency, Disabled Dependency, Version Mismatch & Forge/NeoForge Built-Ins (§12)
+    {
+        QTemporaryDir dDir;
+        const QString gameDir = dDir.path() + "/game";
+        QDir().mkpath(gameDir + "/mods");
+
+        const QString appJar = gameDir + "/mods/my-addon.jar";
+        CHECK(makeZipArchive(appJar, {
+                  {"fabric.mod.json", R"({"schemaVersion":1,"id":"my_addon","version":"1.0.0","name":"My Addon","depends":{"minecraft":"1.21.1","geckolib":">=4.5.0","missing_lib":">=2.0.0"}})"}
+              }),
+              "Built addon with real missing & version-constrained deps");
+        const QString geckoOldJar = gameDir + "/mods/geckolib-4.2.0.jar";
+        CHECK(makeZipArchive(geckoOldJar, {
+                  {"fabric.mod.json", R"({"schemaVersion":1,"id":"geckolib","version":"4.2.0","name":"GeckoLib"})"}
+              }),
+              "Built older GeckoLib 4.2.0");
+
+        hiko::GameProfile prof;
+        prof.id = "p-real-miss";
+        prof.mcVersion = "1.21.1";
+        prof.loader = hiko::LoaderType::Fabric;
+        prof.loaderVersion = "0.16.10";
+
+        QVector<hiko::InstalledContentItem> mods = {
+            hiko::ContentMetadataParser::parseModFile(prof.id, gameDir, appJar),
+            hiko::ContentMetadataParser::parseModFile(prof.id, gameDir, geckoOldJar)
+        };
+        hiko::ContentMetadataParser::analyzeModsCompatibility(prof, mods);
+
+        const QString details = mods[0].compatDetails.join("\n");
+        CHECK(mods[0].compatStatus == hiko::LocalCompatStatus::MissingDependency
+                  && mods[0].missingDepIds.contains("missing_lib")
+                  && mods[0].missingDepIds.contains("geckolib")
+                  && details.contains("My Addon")
+                  && details.contains("missing_lib") && details.contains(">=2.0.0")
+                  && details.contains("geckolib") && details.contains("4.2.0") && details.contains(">=4.5.0"),
+              "Missing/unsatisfied dep diagnostics identify declaring mod, exact dep ID, required range, detected version & reason");
+
+        // NeoForge built-in runtime dependencies (fmlcore, javafmllanguage, mixinextras) must NOT false-positive!
+        const QString nfJar = gameDir + "/mods/nf-mod.jar";
+        const QByteArray nfToml = R"TOML(
+modLoader="javafml"
+loaderVersion="[4,)"
+license="MIT"
+[[mods]]
+modId="nf_demo"
+version="1.2.0"
+displayName="NF Demo"
+[[dependencies.nf_demo]]
+modId="neoforge"
+type="required"
+versionRange="[21.1,)"
+[[dependencies.nf_demo]]
+modId="fmlcore"
+type="required"
+versionRange="*"
+[[dependencies.nf_demo]]
+modId="mixinextras"
+type="required"
+versionRange="*"
+)TOML";
+        CHECK(makeZipArchive(nfJar, {{"META-INF/neoforge.mods.toml", nfToml}}), "Built NeoForge mod with built-in deps");
+        hiko::GameProfile nfProf;
+        nfProf.id = "p-nf";
+        nfProf.mcVersion = "1.21.1";
+        nfProf.loader = hiko::LoaderType::NeoForge;
+        nfProf.loaderVersion = "21.1.219";
+        QVector<hiko::InstalledContentItem> nfMods = {
+            hiko::ContentMetadataParser::parseModFile(nfProf.id, gameDir, nfJar)
+        };
+        hiko::ContentMetadataParser::analyzeModsCompatibility(nfProf, nfMods);
+        CHECK(nfMods[0].compatStatus == hiko::LocalCompatStatus::Compatible,
+              "NeoForge built-in dependencies (neoforge, fmlcore, mixinextras) report Compatible");
+    }
+
+    // 93. Cached Metadata Parser-Version Invalidation (Pre-v0.3.3 Cache Auto-Reparses Nested JARs) (§12)
+    {
+        QTemporaryDir invDir;
+        hiko::AppState st(invDir.path(), false);
+        hiko::GameProfile prof;
+        prof.name = "Cache Invalidation";
+        prof.mcVersion = "26.3";
+        prof.loader = hiko::LoaderType::Fabric;
+        prof.loaderVersion = "0.20.1";
+        const QString pid = st.addProfile(prof, true);
+        const QString modsDir = st.installedContentService().contentDirectoryPath(pid, hiko::LocalContentType::Mod);
+        QDir().mkpath(modsDir);
+
+        const QString nestedTmp = invDir.path() + "/sub.jar";
+        makeZipArchive(nestedTmp, {{"fabric.mod.json", R"({"schemaVersion":1,"id":"embedded_sub","version":"1.0.0"})"}});
+        QFile nf(nestedTmp); CHECK(nf.open(QIODevice::ReadOnly), "Open nested tmp JAR"); const QByteArray nestedBytes = nf.readAll();
+        const QString outerJar = modsDir + "/outer-nested.jar";
+        CHECK(makeZipArchive(outerJar, {
+                  {"fabric.mod.json", R"({"schemaVersion":1,"id":"outer_mod","version":"1.0.0","depends":{"embedded_sub":"*"},"jars":[{"file":"META-INF/jars/sub.jar"}]})"},
+                  {"META-INF/jars/sub.jar", nestedBytes}
+              }),
+              "Built outer JAR with embedded nested dep");
+
+        // Seed stale v1 metadata cache row (simulating pre-v0.3.3 DB lacking parserVersion=2 and additionalModIds!)
+        const QFileInfo fi(outerJar);
+        QSqlQuery ins(st.database().connection());
+        ins.prepare("INSERT INTO content_metadata_cache("
+                    "profile_id, content_type, relative_path, file_size, mtime_ms, sha1, sha512, "
+                    "metadata_json, icon_cache_path, provider_id, project_id, version_id, source_url, updated_at"
+                    ") VALUES (?, ?, ?, ?, ?, '', '', ?, '', '', '', '', '', '2026-12-02T00:00:00Z')");
+        ins.addBindValue(pid);
+        ins.addBindValue(static_cast<int>(hiko::LocalContentType::Mod));
+        ins.addBindValue("mods/outer-nested.jar");
+        ins.addBindValue(fi.size());
+        ins.addBindValue(fi.lastModified().toMSecsSinceEpoch());
+        ins.addBindValue(R"({"modId":"outer_mod","additionalModIds":[],"displayName":"Outer","version":"1.0.0","hasMetadata":true,"metadataSource":"fabric.mod.json","detectedLoader":"Fabric","dependencies":[{"modId":"embedded_sub","versionRange":"*","required":true}]})");
+        CHECK(ins.exec(), "Seeded stale v1 content_metadata_cache row");
+
+        // Refresh must automatically invalidate v1 row, re-parse nested JAR, and report Compatible!
+        const auto snap = st.installedContentService().refreshProfileSync(pid, false);
+        CHECK(snap.mods.size() == 1
+                  && snap.mods[0].additionalModIds.contains("embedded_sub")
+                  && snap.mods[0].compatStatus == hiko::LocalCompatStatus::Compatible,
+              "Stale v1 metadata cache automatically invalidated and re-parsed nested JAR -> Compatible");
+    }
+
+    // 94. Modpack Staging Cleanup, Active Journal Protection & Zero Profile Mutation (§13)
+    {
+        QTemporaryDir stgDir;
+        hiko::AppState st(stgDir.path(), false);
+        hiko::GameProfile keepProf;
+        keepProf.name = "User Keep Profile";
+        keepProf.mcVersion = "1.21.1";
+        keepProf.loader = hiko::LoaderType::Fabric;
+        const QString keepId = st.addProfile(keepProf, true);
+        const QString userWorld = st.dataPaths().profileGameDir(keepId) + "/saves/ImportantWorld/level.dat";
+        QDir().mkpath(QFileInfo(userWorld).absolutePath());
+        { QFile f(userWorld); CHECK(f.open(QIODevice::WriteOnly), "Write user world"); f.write("KEEP_USER_WORLD"); }
+
+        // Create one abandoned dl-* folder and one folder protected by an uncommitted recovery journal
+        const QString abandonedDir = st.dataPaths().modpackStagingDir() + "/dl-abandoned001";
+        const QString protectedDir = st.dataPaths().modpackStagingDir() + "/mp-inprogress01";
+        QDir().mkpath(abandonedDir);
+        QDir().mkpath(protectedDir);
+        { QFile f(abandonedDir + "/stale.mrpack"); CHECK(f.open(QIODevice::WriteOnly), "Write stale pack"); f.write(QByteArray(4096, 'A')); }
+        { QFile f(protectedDir + "/part.jar"); CHECK(f.open(QIODevice::WriteOnly), "Write active part"); f.write(QByteArray(2048, 'B')); }
+
+        // Write pending journal referencing protectedDir
+        QDir().mkpath(st.dataPaths().contentJournalsDir());
+        {
+            QFile jf(st.dataPaths().contentJournalsDir() + "/modpack-active.json");
+            CHECK(jf.open(QIODevice::WriteOnly), "Write pending journal");
+            QJsonObject jo;
+            jo["type"] = "modpack_install";
+            jo["journalId"] = "mp-inprogress01";
+            jo["stagedProfileId"] = "prof-temp-12345";
+            jo["stagingDir"] = protectedDir;
+            jo["phase"] = "Downloading";
+            jo["profileName"] = "Active Pack";
+            jf.write(QJsonDocument(jo).toJson());
+        }
+
+        CHECK(st.modpackService().stagingDiskUsageBytes() == 6144, "stagingDiskUsageBytes reports exact staging size");
+        QStringList removed;
+        const int purged = st.modpackService().purgeAbandonedStaging(&removed);
+        CHECK(purged == 1 && removed.contains("dl-abandoned001")
+                  && !QDir(abandonedDir).exists() && QDir(protectedDir).exists(),
+              "purgeAbandonedStaging removed abandoned dl-* folder while preserving journal-protected staging");
+
+        // Startup recovery recovers the interrupted journal AND cleans remaining staging cleanly
+        const auto recs = st.modpackService().recoverInterruptedModpackInstalls();
+        CHECK(recs.size() == 1 && !QDir(protectedDir).exists() && st.modpackService().stagingDiskUsageBytes() == 0,
+              "recoverInterruptedModpackInstalls recovered interrupted pack and left 0 bytes in staging");
+        CHECK(QFileInfo::exists(userWorld), "User profile world untouched by staging cleanup & recovery");
+    }
+
+    std::cout << "hiko_models_test PASSED (all 94 Milestone 2.0–3.3B persistence, resolver, transaction, update, modpack, preset, SIGCHLD, Java, nested-JAR deps & staging suites verified)\n";
     return 0;
 }

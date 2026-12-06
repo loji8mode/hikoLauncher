@@ -17,6 +17,7 @@
 #include <QSqlQuery>
 #include <QUrl>
 #include <QUuid>
+#include <functional>
 
 namespace hiko {
 
@@ -210,42 +211,160 @@ void ModpackService::rollbackStagedModpack(const ModpackJournal& j) {
     }
 }
 
+void ModpackService::cleanupDownloadedArchiveStaging(const QString& archivePath) {
+    if (!m_paths) return;
+    const QString stagingRoot = m_paths->modpackStagingDir();
+    QString dirToClean;
+
+    if (!archivePath.trimmed().isEmpty()) {
+        const QFileInfo fi(archivePath);
+        const QString parentDir = fi.isDir() ? fi.absoluteFilePath() : fi.absolutePath();
+        if (DataPaths::isPathStrictlyInside(stagingRoot, parentDir)) {
+            dirToClean = parentDir;
+        }
+    } else if (!m_dlArchiveStageDir.isEmpty() && DataPaths::isPathStrictlyInside(stagingRoot, m_dlArchiveStageDir)) {
+        dirToClean = m_dlArchiveStageDir;
+    }
+
+    if (dirToClean.isEmpty()) return;
+
+    // Never delete a directory currently used by an active download or active install!
+    const QString cleanCanon = QFileInfo(dirToClean).canonicalFilePath();
+    if (m_archiveDownloadActive && !m_dlArchiveStageDir.isEmpty()) {
+        const QString actDl = QFileInfo(m_dlArchiveStageDir).canonicalFilePath();
+        if (!cleanCanon.isEmpty() && cleanCanon == actDl) return;
+    }
+    if (m_installActive && !m_activeManifest.archivePath.isEmpty()) {
+        const QString actParent = QFileInfo(m_activeManifest.archivePath).absolutePath();
+        if (QFileInfo(actParent).canonicalFilePath() == cleanCanon) return;
+    }
+
+    DataPaths::safeRemoveDirectoryInside(stagingRoot, dirToClean);
+    if (!m_dlArchiveStageDir.isEmpty()
+        && (dirToClean == m_dlArchiveStageDir || QFileInfo(m_dlArchiveStageDir).canonicalFilePath() == cleanCanon)) {
+        m_dlArchiveStageDir.clear();
+        m_dlArchivePath.clear();
+    }
+}
+
+qint64 ModpackService::stagingDiskUsageBytes() const {
+    if (!m_paths) return 0;
+    QDir root(m_paths->modpackStagingDir());
+    if (!root.exists()) return 0;
+    qint64 total = 0;
+    int visited = 0;
+    std::function<void(const QString&)> walk = [&](const QString& p) {
+        QDir d(p);
+        const auto entries = d.entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot);
+        for (const auto& fi : entries) {
+            if (++visited > 30000) return;
+            if (fi.isSymLink()) continue;
+            if (fi.isDir()) walk(fi.absoluteFilePath());
+            else if (fi.isFile()) total += fi.size();
+        }
+    };
+    walk(m_paths->modpackStagingDir());
+    return total;
+}
+
+int ModpackService::purgeAbandonedStaging(QStringList* removedNamesOut) {
+    if (!m_paths) return 0;
+    const QString stagingRoot = m_paths->modpackStagingDir();
+    QDir root(stagingRoot);
+    if (!root.exists()) return 0;
+
+    // Collect protected canonical paths (active operations + any uncommitted recovery journals)
+    QSet<QString> protectedPaths;
+    auto protectDir = [&](const QString& p) {
+        if (p.isEmpty()) return;
+        const QString c = QFileInfo(p).canonicalFilePath();
+        if (!c.isEmpty()) protectedPaths.insert(c);
+        protectedPaths.insert(QDir::cleanPath(p));
+    };
+    if (m_archiveDownloadActive) protectDir(m_dlArchiveStageDir);
+    if (m_installActive) {
+        protectDir(m_activeJournal.stagingDir);
+        if (!m_activeManifest.archivePath.isEmpty()) {
+            protectDir(QFileInfo(m_activeManifest.archivePath).absolutePath());
+        }
+    }
+    QDir jDir(m_paths->contentJournalsDir());
+    if (jDir.exists()) {
+        for (const auto& fi : jDir.entryInfoList({"modpack-*.json"}, QDir::Files)) {
+            ModpackJournal j;
+            if (readModpackJournal(fi.absoluteFilePath(), &j) && j.phase != "Committed") {
+                protectDir(j.stagingDir);
+            }
+        }
+    }
+
+    int removed = 0;
+    const auto entries = root.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot);
+    for (const auto& fi : entries) {
+        if (fi.isSymLink()) continue;
+        const QString abs = fi.absoluteFilePath();
+        const QString canon = fi.canonicalFilePath();
+        if (protectedPaths.contains(QDir::cleanPath(abs)) || (!canon.isEmpty() && protectedPaths.contains(canon))) {
+            continue;
+        }
+        if (fi.isDir()) {
+            if (DataPaths::safeRemoveDirectoryInside(stagingRoot, abs)) {
+                ++removed;
+                if (removedNamesOut) removedNamesOut->push_back(fi.fileName());
+            }
+        } else if (fi.isFile() && DataPaths::isPathStrictlyInside(stagingRoot, abs)) {
+            if (QFile::remove(abs)) {
+                ++removed;
+                if (removedNamesOut) removedNamesOut->push_back(fi.fileName());
+            }
+        }
+    }
+    if (removed > 0) {
+        emit logMessage(LogSeverity::Info, "Modpacks",
+                        QString("Cleaned up %1 abandoned temporary modpack staging item(s).").arg(removed));
+    }
+    return removed;
+}
+
 QVector<ModpackRecoveryReport> ModpackService::recoverInterruptedModpackInstalls() {
     QVector<ModpackRecoveryReport> reports;
     if (!m_paths) return reports;
 
     QDir jDir(m_paths->contentJournalsDir());
-    if (!jDir.exists()) return reports;
-
-    const auto files = jDir.entryInfoList({"modpack-*.json"}, QDir::Files);
-    for (const auto& fi : files) {
-        ModpackJournal j;
-        if (!readModpackJournal(fi.absoluteFilePath(), &j)) {
-            QFile::remove(fi.absoluteFilePath());
-            continue;
-        }
-        if (j.phase == "Committed") {
-            if (!j.stagingDir.isEmpty() && DataPaths::isPathStrictlyInside(m_paths->modpackStagingDir(), j.stagingDir)) {
-                DataPaths::safeRemoveDirectoryInside(m_paths->modpackStagingDir(), j.stagingDir);
+    if (jDir.exists()) {
+        const auto files = jDir.entryInfoList({"modpack-*.json"}, QDir::Files);
+        for (const auto& fi : files) {
+            ModpackJournal j;
+            if (!readModpackJournal(fi.absoluteFilePath(), &j)) {
+                QFile::remove(fi.absoluteFilePath());
+                continue;
             }
-            QFile::remove(fi.absoluteFilePath());
-            continue;
-        }
+            if (j.phase == "Committed") {
+                if (!j.stagingDir.isEmpty() && DataPaths::isPathStrictlyInside(m_paths->modpackStagingDir(), j.stagingDir)) {
+                    DataPaths::safeRemoveDirectoryInside(m_paths->modpackStagingDir(), j.stagingDir);
+                }
+                QFile::remove(fi.absoluteFilePath());
+                continue;
+            }
 
-        ModpackRecoveryReport rep;
-        rep.journalId = j.journalId;
-        rep.stagedProfileId = j.stagedProfileId;
-        rep.previousPhase = j.phase;
-        rep.cleanedStaging = !j.stagingDir.isEmpty() && QDir(j.stagingDir).exists();
-        rep.removedIncompleteProfile = DataPaths::isValidProfileId(j.stagedProfileId)
-                                       && (QDir(m_paths->profileRootDir(j.stagedProfileId)).exists()
-                                           || (m_profileRepo && m_profileRepo->findById(j.stagedProfileId) != nullptr));
-        rollbackStagedModpack(j);
-        rep.message = QString("Cleaned up interrupted modpack install '%1' (stopped during %2); existing profiles untouched.")
-                          .arg(j.profileName.isEmpty() ? j.stagedProfileId : j.profileName, j.phase);
-        emit logMessage(LogSeverity::Warning, "Modpacks", rep.message);
-        reports.push_back(std::move(rep));
+            ModpackRecoveryReport rep;
+            rep.journalId = j.journalId;
+            rep.stagedProfileId = j.stagedProfileId;
+            rep.previousPhase = j.phase;
+            rep.cleanedStaging = !j.stagingDir.isEmpty() && QDir(j.stagingDir).exists();
+            rep.removedIncompleteProfile = DataPaths::isValidProfileId(j.stagedProfileId)
+                                           && (QDir(m_paths->profileRootDir(j.stagedProfileId)).exists()
+                                               || (m_profileRepo && m_profileRepo->findById(j.stagedProfileId) != nullptr));
+            rollbackStagedModpack(j);
+            rep.message = QString("Cleaned up interrupted modpack install '%1' (stopped during %2); existing profiles untouched.")
+                              .arg(j.profileName.isEmpty() ? j.stagedProfileId : j.profileName, j.phase);
+            emit logMessage(LogSeverity::Warning, "Modpacks", rep.message);
+            reports.push_back(std::move(rep));
+        }
     }
+
+    // Also remove any orphaned temporary archive download staging folders (dl-*) left behind from crashes/aborts
+    purgeAbandonedStaging();
     return reports;
 }
 
@@ -279,6 +398,9 @@ bool ModpackService::downloadAndInspectModpackArchive(const RemoteProjectSummary
     if (fname.isEmpty() || !DataPaths::isSafeSingleFileName(fname)) {
         fname = "modpack.mrpack";
     }
+
+    // Clean any previously finished preview archive download staging before starting a new one (§13)
+    cleanupDownloadedArchiveStaging();
 
     const QString dlId = "dl-" + QUuid::createUuid().toString(QUuid::Id128).left(12);
     m_dlArchiveStageDir = m_paths->modpackStagingDir() + "/" + dlId;
@@ -800,10 +922,11 @@ ModpackInstallResult ModpackService::finalizeStagedInstall(const ModpackManifest
         }
     }
 
-    // 6. Mark journal Committed and clean up temporary archive download staging if any
+    // 6. Mark journal Committed and clean up temporary archive download staging if any (§13)
     journal.phase = "Committed";
     writeModpackJournal(journal);
     QFile::remove(journal.journalFilePath);
+    cleanupDownloadedArchiveStaging(manifest.archivePath);
 
     res.ok = true;
     res.createdProfileId = createdId;
@@ -979,6 +1102,7 @@ void ModpackService::cancelActiveInstall() {
     m_installDownloader.cancel();
     m_installActive = false;
     rollbackStagedModpack(m_activeJournal);
+    cleanupDownloadedArchiveStaging(m_activeManifest.archivePath);
     ModpackInstallResult res;
     res.cancelled = true;
     res.rolledBack = true;
@@ -993,6 +1117,7 @@ void ModpackService::onInstallDownloadsFinished(const DownloadBatchResult& resul
 
     if (!result.ok || result.cancelled || m_testFailPhase == "Downloading") {
         rollbackStagedModpack(m_activeJournal);
+        cleanupDownloadedArchiveStaging(m_activeManifest.archivePath);
         ModpackInstallResult res;
         res.ok = false;
         res.cancelled = result.cancelled;

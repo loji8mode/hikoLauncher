@@ -893,7 +893,8 @@ struct InstalledContentItem {
 
     // Parsed local metadata (never executes mod code)
     QString modId;
-    QStringList additionalModIds; // Multi-mod JARs & bundled Jar-in-Jar IDs
+    QStringList additionalModIds; // Multi-mod JARs, Fabric "provides", & bundled Jar-in-Jar IDs
+    QHash<QString, QString> providedModVersions; // lowercased modId / alias / nested ID -> version string
     QString displayName;
     QString version;
     QStringList authors;

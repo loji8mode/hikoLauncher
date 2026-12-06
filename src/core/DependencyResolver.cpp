@@ -29,13 +29,23 @@ InstalledLookup buildInstalledLookup(const ProfileContentSnapshot& snap) {
                     out.byProviderProjectKey.insert(key, it);
                 }
             }
-            if (it.type == LocalContentType::Mod && it.enabled && !it.modId.trimmed().isEmpty()) {
-                const QString mid = it.modId.trimmed().toLower();
+            if (it.type == LocalContentType::Mod && it.enabled) {
                 const QString pkey = (!it.providerId.isEmpty() && !it.projectId.isEmpty())
                                          ? makeProviderProjectKey(it.providerId, it.projectId)
                                          : ("local:" + it.relativePath);
-                out.enabledModIdToProjectKey.insert(mid, pkey);
-                out.enabledModIdToName.insert(mid, it.displayName.isEmpty() ? it.fileName : it.displayName);
+                const QString dname = it.displayName.isEmpty() ? it.fileName : it.displayName;
+                if (!it.modId.trimmed().isEmpty()) {
+                    const QString mid = it.modId.trimmed().toLower();
+                    out.enabledModIdToProjectKey.insert(mid, pkey);
+                    out.enabledModIdToName.insert(mid, dname);
+                }
+                for (const QString& extra : it.additionalModIds) {
+                    const QString emid = extra.trimmed().toLower();
+                    if (!emid.isEmpty() && !out.enabledModIdToProjectKey.contains(emid)) {
+                        out.enabledModIdToProjectKey.insert(emid, pkey);
+                        out.enabledModIdToName.insert(emid, dname);
+                    }
+                }
             }
         }
     };

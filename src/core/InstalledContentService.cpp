@@ -52,10 +52,18 @@ bool computeFileShaHashes(const QString& filePath, QString* sha1Out, QString* sh
     return true;
 }
 
+constexpr int kMetadataCacheParserVersion = 2; // v2 adds nested Jar-in-Jar IDs + providedModVersions
+
 QByteArray serializeItemMetadata(const InstalledContentItem& item) {
     QJsonObject o;
+    o["parserVersion"] = kMetadataCacheParserVersion;
     o["modId"] = item.modId;
     o["additionalModIds"] = QJsonArray::fromStringList(item.additionalModIds);
+    QJsonObject provVers;
+    for (auto it = item.providedModVersions.constBegin(); it != item.providedModVersions.constEnd(); ++it) {
+        provVers.insert(it.key(), it.value());
+    }
+    o["providedModVersions"] = provVers;
     o["displayName"] = item.displayName;
     o["version"] = item.version;
     o["authors"] = QJsonArray::fromStringList(item.authors);
@@ -94,9 +102,18 @@ bool deserializeItemMetadata(const QString& jsonStr, InstalledContentItem& item)
     const auto doc = QJsonDocument::fromJson(jsonStr.toUtf8());
     if (!doc.isObject()) return false;
     const auto o = doc.object();
+    // Invalidate pre-v0.3.3 cached mod metadata so nested Jar-in-Jar IDs and provided versions are parsed cleanly
+    if (item.type == LocalContentType::Mod && o.value("parserVersion").toInt(1) < kMetadataCacheParserVersion) {
+        return false;
+    }
     item.modId = o.value("modId").toString();
     item.additionalModIds.clear();
     for (const auto& v : o.value("additionalModIds").toArray()) item.additionalModIds << v.toString();
+    item.providedModVersions.clear();
+    const auto pvObj = o.value("providedModVersions").toObject();
+    for (auto it = pvObj.constBegin(); it != pvObj.constEnd(); ++it) {
+        item.providedModVersions.insert(it.key(), it.value().toString());
+    }
     item.displayName = o.value("displayName").toString();
     item.version = o.value("version").toString();
     item.authors.clear();

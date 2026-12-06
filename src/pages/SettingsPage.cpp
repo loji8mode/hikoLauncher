@@ -1,4 +1,5 @@
 #include "SettingsPage.h"
+#include "../core/ContentMetadataParser.h"
 #include "../core/DirectoryOpener.h"
 #include "../dialogs/JavaInstallDialog.h"
 #include "../widgets/Badge.h"
@@ -1351,6 +1352,36 @@ QWidget* SettingsPage::buildStoragePage() {
         m_state->versionService().refresh(m_state->isOfflineMode(), true);
     });
     sec->addRow("Minecraft Metadata Cache", "Official Mojang version_manifest_v2.json cached locally in SQLite.", metaWrap);
+
+    // Temporary Modpack Staging & Storage Usage (§13)
+    auto* stageWrap = new QWidget(sec);
+    auto* stageLay = new QHBoxLayout(stageWrap);
+    stageLay->setContentsMargins(0, 0, 0, 0);
+    stageLay->setSpacing(10);
+    auto* stageSizeLbl = new QLabel(stageWrap);
+    stageSizeLbl->setObjectName("SecondaryText");
+    auto refreshStageLbl = [this, stageSizeLbl]() {
+        const qint64 bytes = m_state->modpackService().stagingDiskUsageBytes();
+        stageSizeLbl->setText(bytes == 0
+                                  ? QStringLiteral("0 B (clean)")
+                                  : ContentMetadataParser::formatByteSize(bytes));
+    };
+    refreshStageLbl();
+    auto* cleanStageBtn = new QPushButton("Clean Temporary Staging", stageWrap);
+    connect(cleanStageBtn, &QPushButton::clicked, this, [this, refreshStageLbl]() {
+        QStringList removed;
+        const int cnt = m_state->modpackService().purgeAbandonedStaging(&removed);
+        refreshStageLbl();
+        emit m_state->toastRequested(
+            "Temporary Staging",
+            cnt > 0
+                ? QString("Removed %1 abandoned temporary staging item(s). Active operations and profiles were untouched.").arg(cnt)
+                : QStringLiteral("Temporary modpack staging is already clean."));
+    });
+    stageLay->addWidget(stageSizeLbl, 1);
+    stageLay->addWidget(cleanStageBtn);
+    sec->addRow("Temporary Modpack Staging", "Temporary download & install staging inside cache/modpack_staging (auto-cleaned on completion/startup).", stageWrap);
+
     lay->addWidget(sec);
     lay->addStretch();
     return w;
