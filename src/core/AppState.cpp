@@ -265,6 +265,14 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
             this, [this](const QString&, DedicatedServerState, const QString&) {
                 emit serversChanged();
             });
+    m_serverCompatService = std::make_unique<ServerCompatibilityService>(
+        &m_paths, m_browserManager.get(), &m_contentService, m_serverProcessManager.get(), this);
+    {
+        QStringList recMsgs;
+        if (ServerCompatibilityService::recoverInterruptedServerTransactions(m_paths, &recMsgs) > 0) {
+            for (const QString& m : recMsgs) addLog(LogSeverity::Warning, "Servers", m);
+        }
+    }
     connect(m_modpackService.get(), &ModpackService::modpackInstallProgress, this,
             [this](const QString& statusText, int percent, const DownloadBatchProgress& prog) {
                 TaskItem* existing = nullptr;

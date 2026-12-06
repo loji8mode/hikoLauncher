@@ -99,6 +99,8 @@ set(HIKO_CORE_SOURCES
     src/core/ServerModels.h
     src/core/ServerModClassifier.h
     src/core/ServerModClassifier.cpp
+    src/core/ServerCompatibilityService.h
+    src/core/ServerCompatibilityService.cpp
     src/core/ServerRepository.h
     src/core/ServerRepository.cpp
     src/core/ServerConfigService.h

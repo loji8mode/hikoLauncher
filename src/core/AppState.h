@@ -19,6 +19,7 @@
 #include "PresetService.h"
 #include "ProfileRepository.h"
 #include "ServerConfigService.h"
+#include "ServerCompatibilityService.h"
 #include "ServerInstallerService.h"
 #include "ServerProcessManager.h"
 #include "ServerRepository.h"
@@ -103,6 +104,8 @@ public:
     const ServerInstallerService& serverInstaller() const { return *m_serverInstaller; }
     ServerProcessManager& serverProcessManager() { return *m_serverProcessManager; }
     const ServerProcessManager& serverProcessManager() const { return *m_serverProcessManager; }
+    ServerCompatibilityService& serverCompatibilityService() { return *m_serverCompatService; }
+    const ServerCompatibilityService& serverCompatibilityService() const { return *m_serverCompatService; }
     const QVector<DedicatedServerRecord>& dedicatedServers() const { return m_serverRepo->servers(); }
     void stopAllDedicatedServersGracefully(int maxWaitMs = 15000);
 
@@ -292,6 +295,7 @@ private:
     std::unique_ptr<ServerRepository> m_serverRepo;
     std::unique_ptr<ServerInstallerService> m_serverInstaller;
     std::unique_ptr<ServerProcessManager> m_serverProcessManager;
+    std::unique_ptr<ServerCompatibilityService> m_serverCompatService;
 
     SystemProbeInfo m_systemInfo;
     GlobalSettings m_settings;

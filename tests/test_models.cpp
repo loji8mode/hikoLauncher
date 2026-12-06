@@ -33,6 +33,7 @@
 #include "core/MinecraftVersionService.h"
 #include "core/ProcessSignalGuard.h"
 #include "core/ProfileRepository.h"
+#include "core/ServerCompatibilityService.h"
 #include "core/ServerConfigService.h"
 #include "core/ServerInstallerService.h"
 #include "core/ServerModClassifier.h"
@@ -6959,6 +6960,252 @@ versionRange="*"
               "Offline cached classification resolves authoritative Modrinth metadata with 0 network requests");
     }
 
-    std::cout << "hiko_models_test PASSED (all 126 Milestone 2.0–4.1A suites verified)\n";
+    // 127. Stage 4.1B — Environment-Aware Server Dependency Graph, Client-Only Dep Block, Disabled Dep Offer, Manual Override & Config Isolation (§§9-13, §17)
+    {
+        QTemporaryDir d;
+        const QString gameDir = d.path() + "/client/game";
+        QDir().mkpath(gameDir + "/mods");
+        QDir().mkpath(gameDir + "/config");
+        const hiko::ServerTargetSpec fab21{"1.21.1", hiko::LoaderType::Fabric, "0.18.0"};
+
+        const QString jClient = gameDir + "/mods/render_client.jar";
+        const QString jCommon = gameDir + "/mods/gameplay_main.jar";
+        const QString jNeedCli = gameDir + "/mods/bad_common.jar";
+        const QString jDisLib = gameDir + "/mods/core_lib.jar.disabled";
+        const QString jUnk = gameDir + "/mods/mystery.jar";
+
+        CHECK(makeZipArchive(jClient, {{"fabric.mod.json", R"({"schemaVersion":1,"id":"renderclient","version":"1.0.0","name":"RenderClient","environment":"client"})"}}), "jClient");
+        CHECK(makeZipArchive(jCommon, {{"fabric.mod.json", R"({"schemaVersion":1,"id":"gameplay","version":"2.0.0","name":"GameplayMain","environment":"*","entrypoints":{"main":["g.Main"]},"depends":{"minecraft":"~1.21.1","fabricloader":">=0.16.0","corelib":">=1.0.0"},"recommends":{"renderclient":"*"}})"}}), "jCommon");
+        CHECK(makeZipArchive(jNeedCli, {{"fabric.mod.json", R"({"schemaVersion":1,"id":"badcommon","version":"1.0.0","name":"BadCommon","environment":"*","entrypoints":{"main":["b.Main"]},"depends":{"renderclient":"*"}})"}}), "jNeedCli");
+        CHECK(makeZipArchive(jDisLib, {{"fabric.mod.json", R"({"schemaVersion":1,"id":"corelib","version":"1.2.0","name":"CoreLib","environment":"*","entrypoints":{"main":["c.Main"]}})"}}), "jDisLib");
+        CHECK(makeZipArchive(jUnk, {{"META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n"}}), "jUnk");
+
+        { QFile f(gameDir + "/config/gameplay-server.toml"); CHECK(f.open(QIODevice::WriteOnly), "cfg1"); f.write("a=1\n"); }
+        { QFile f(gameDir + "/config/renderclient-client.toml"); CHECK(f.open(QIODevice::WriteOnly), "cfg2"); f.write("b=2\n"); }
+        { QFile f(gameDir + "/options.txt"); CHECK(f.open(QIODevice::WriteOnly), "opts"); f.write("fov:0.0\n"); }
+
+        QVector<hiko::InstalledContentItem> mods = {
+            hiko::ContentMetadataParser::parseModFile("p1", gameDir, jClient),
+            hiko::ContentMetadataParser::parseModFile("p1", gameDir, jCommon),
+            hiko::ContentMetadataParser::parseModFile("p1", gameDir, jNeedCli),
+            hiko::ContentMetadataParser::parseModFile("p1", gameDir, jDisLib),
+            hiko::ContentMetadataParser::parseModFile("p1", gameDir, jUnk)
+        };
+        const auto cls = hiko::ServerModClassifier::classifyModSet(mods, fab21);
+        // Test A: Default plan includes GameplayMain & BadCommon -> BadCommon requires confirmed client-only renderclient => BLOCKS plan (§11)!
+        const auto planBlocked = hiko::ServerCompatibilityService::buildServerInstallPlan(cls, "p1", "Client", gameDir, {}, {});
+        CHECK(planBlocked.hasBlockingIssues() && planBlocked.excludedClientOnlyNames.contains("RenderClient")
+                  && planBlocked.disabledToEnable.size() == 1 && planBlocked.disabledToEnable.first().depModId == "corelib",
+              "Plan blocks required client-only dep, excludes confirmed client-only mod, skips optional client-only dep, and offers disabled corelib");
+
+        // Test B: Manually exclude BadCommon and manually include Mystery (Unknown) -> no blocking issues, manual override warning recorded!
+        QHash<QString, bool> overrides;
+        overrides.insert("mods/bad_common.jar", false);
+        overrides.insert("mods/mystery.jar", true);
+        const auto recCfgs = hiko::ServerCompatibilityService::recommendConfigFilesForIncludedMods(gameDir, planBlocked.entries);
+        CHECK(recCfgs.contains("config/gameplay-server.toml") && !recCfgs.contains("config/renderclient-client.toml"),
+              "Recommended configs include included-mod server config and exclude client-only config");
+
+        const auto planClean = hiko::ServerCompatibilityService::buildServerInstallPlan(cls, "p1", "Client", gameDir, overrides, recCfgs);
+        CHECK(!planClean.hasBlockingIssues() && planClean.includedModCount() == 2
+                  && !planClean.manualOverrideWarnings.isEmpty()
+                  && planClean.estimatedTotalStorageBytes > 0,
+              "Manual overrides unblock plan cleanly with explicit warning for Unknown override and storage estimate");
+    }
+
+    // 128. Stage 4.1B — Existing Server Audit & Transactional Repair (§14, §18)
+    {
+        QTemporaryDir d;
+        hiko::AppState appSt(d.path(), false);
+        hiko::DedicatedServerRecord srv;
+        srv.id = "srv-audit"; srv.name = "AuditSrv"; srv.mcVersion = "1.21.1"; srv.loader = hiko::LoaderType::Fabric; srv.loaderVersion = "0.18.0";
+        srv.rootDir = d.path() + "/servers/srv-audit";
+        srv.runtimeDir = srv.rootDir + "/server";
+        QDir().mkpath(srv.runtimeDir + "/mods");
+
+        CHECK(makeZipArchive(srv.runtimeDir + "/mods/bad_client.jar", {{"fabric.mod.json", R"({"schemaVersion":1,"id":"badclient","version":"1.0.0","name":"BadClient","environment":"client"})"}}), "bad_client");
+        CHECK(makeZipArchive(srv.runtimeDir + "/mods/common_mod.jar", {{"fabric.mod.json", R"({"schemaVersion":1,"id":"commonmod","version":"1.0.0","name":"CommonMod","environment":"*","entrypoints":{"main":["a.A"]},"depends":{"needlib":">=1.0.0"}})"}}), "common_mod");
+        CHECK(makeZipArchive(srv.runtimeDir + "/mods/need_lib.jar.disabled", {{"fabric.mod.json", R"({"schemaVersion":1,"id":"needlib","version":"1.5.0","name":"NeedLib","environment":"*","entrypoints":{"main":["b.B"]}})"}}), "need_lib");
+
+        const auto srvMods = hiko::ServerConfigService::scanServerMods(srv);
+        const auto cls = hiko::ServerModClassifier::classifyModSet(srvMods, {"1.21.1", hiko::LoaderType::Fabric, "0.18.0"});
+        const auto audit = hiko::ServerCompatibilityService::analyzeExistingServer(srv, cls, false);
+        CHECK(!audit.isHealthy() && audit.clientOnlyOnServerCount() == 1 && audit.disabledDepsCount() == 1
+                  && audit.proposedRepairs.size() == 2,
+              "Existing server audit detects accidentally installed client-only mod and disabled required dependency");
+
+        const auto repRes = appSt.serverCompatibilityService().executeServerRepairPlanSync(srv, audit.proposedRepairs, true);
+        CHECK(repRes.ok && repRes.disabledMods == 1 && repRes.enabledMods == 1
+                  && QFileInfo::exists(srv.runtimeDir + "/mods/bad_client.jar.disabled")
+                  && QFileInfo::exists(srv.runtimeDir + "/mods/need_lib.jar"),
+              "Confirmed server repair transaction disables client-only mod and enables disabled dependency cleanly");
+    }
+
+    // 129. Stage 4.1B — Advisory Client-to-Server Connection Compatibility (§15)
+    {
+        QTemporaryDir d;
+        const QString gDir = d.path() + "/g";
+        QDir().mkpath(gDir + "/mods");
+        CHECK(makeZipArchive(gDir + "/mods/cli.jar", {{"fabric.mod.json", R"({"schemaVersion":1,"id":"clionly","version":"1.0","environment":"client"})"}}), "cli");
+        CHECK(makeZipArchive(gDir + "/mods/srv.jar", {{"fabric.mod.json", R"({"schemaVersion":1,"id":"srvonly","version":"1.0","environment":"server"})"}}), "srv");
+        CHECK(makeZipArchive(gDir + "/mods/com1.jar", {{"fabric.mod.json", R"({"schemaVersion":1,"id":"waystones","version":"1.0","environment":"*","entrypoints":{"main":["w.W"]}})"}}), "com1");
+        CHECK(makeZipArchive(gDir + "/mods/com2.jar", {{"fabric.mod.json", R"({"schemaVersion":1,"id":"waystones","version":"2.0","environment":"*","entrypoints":{"main":["w.W"]}})"}}), "com2");
+        CHECK(makeZipArchive(gDir + "/mods/reqsrv.jar", {{"fabric.mod.json", R"({"schemaVersion":1,"id":"servercontent","version":"1.0","environment":"*","entrypoints":{"main":["s.S"]}})"}}), "reqsrv");
+
+        const hiko::ServerTargetSpec spec{"1.21.1", hiko::LoaderType::Fabric, "0.18.0"};
+        const auto cRep = hiko::ServerModClassifier::classifyModSet({
+            hiko::ContentMetadataParser::parseModFile("c", gDir, gDir + "/mods/cli.jar"),
+            hiko::ContentMetadataParser::parseModFile("c", gDir, gDir + "/mods/com1.jar")
+        }, spec);
+        const auto sRep = hiko::ServerModClassifier::classifyModSet({
+            hiko::ContentMetadataParser::parseModFile("s", gDir, gDir + "/mods/srv.jar"),
+            hiko::ContentMetadataParser::parseModFile("s", gDir, gDir + "/mods/com2.jar"),
+            hiko::ContentMetadataParser::parseModFile("s", gDir, gDir + "/mods/reqsrv.jar")
+        }, spec);
+
+        hiko::GameProfile cp; cp.id = "c"; cp.name = "Client"; cp.mcVersion = "1.21.1"; cp.loader = hiko::LoaderType::Fabric;
+        hiko::DedicatedServerRecord sp; sp.id = "s"; sp.name = "Server"; sp.mcVersion = "1.21.1"; sp.loader = hiko::LoaderType::Fabric;
+        const auto cmp = hiko::ServerCompatibilityService::analyzeClientServerCompatibility(cp, cRep, sp, sRep);
+
+        bool sawCliOk = false, sawSrvOk = false, sawVerDiff = false, sawMissCli = false;
+        for (const auto& item : cmp.comparisons) {
+            if (item.modId == "clionly" && item.relation == hiko::ClientServerModRelation::ClientOnlyOnClientOk) sawCliOk = true;
+            if (item.modId == "srvonly" && item.relation == hiko::ClientServerModRelation::ServerOnlyOnServerOk) sawSrvOk = true;
+            if (item.modId == "waystones" && item.relation == hiko::ClientServerModRelation::CommonVersionDifference) sawVerDiff = true;
+            if (item.modId == "servercontent" && item.relation == hiko::ClientServerModRelation::MissingOnClient) sawMissCli = true;
+        }
+        CHECK(cmp.mcVersionMatches && cmp.loaderMatches && !cmp.advisoryDisclaimer.isEmpty()
+                  && sawCliOk && sawSrvOk && sawVerDiff && sawMissCli,
+              "Advisory client-server compatibility distinguishes client-only OK, server-only OK, version diff, and missing required client mod");
+    }
+
+    // 130. Stage 4.1B — Server Startup Failure Diagnostics (§16)
+    {
+        hiko::DedicatedServerRecord srv;
+        srv.id = "s1"; srv.name = "DiagSrv"; srv.mcVersion = "1.21.1"; srv.loader = hiko::LoaderType::Fabric; srv.port = 25565; srv.maxRamMb = 2048;
+        auto mkLines = [](const QStringList& lines) {
+            QVector<hiko::ServerConsoleLine> out;
+            for (const QString& s : lines) out.push_back({"12:00:00", hiko::LogSeverity::Error, s, true});
+            return out;
+        };
+
+        const auto dPort = hiko::ServerCompatibilityService::analyzeStartupFailure(srv, mkLines({"**** FAILED TO BIND TO PORT!", "Address already in use"}));
+        CHECK(dPort.detected && dPort.category == hiko::ServerFailureCategory::PortConflict, "Detected PortConflict");
+
+        const auto dJava = hiko::ServerCompatibilityService::analyzeStartupFailure(srv, mkLines({"java.lang.UnsupportedClassVersionError: compiled by a more recent version of the Java Runtime"}));
+        CHECK(dJava.detected && dJava.category == hiko::ServerFailureCategory::JavaVersionMismatch, "Detected JavaVersionMismatch");
+
+        const auto dOom = hiko::ServerCompatibilityService::analyzeStartupFailure(srv, mkLines({"java.lang.OutOfMemoryError: Java heap space"}));
+        CHECK(dOom.detected && dOom.category == hiko::ServerFailureCategory::InsufficientMemory, "Detected InsufficientMemory");
+
+        hiko::InstalledContentItem modIris; modIris.modId = "iris";
+        const auto dCli = hiko::ServerCompatibilityService::analyzeStartupFailure(srv, mkLines({"RuntimeException: Cannot load class net.minecraft.client.Minecraft in environment type SERVER at net.irisshaders.iris.Iris"}), {modIris});
+        CHECK(dCli.detected && dCli.category == hiko::ServerFailureCategory::ClientOnlyClassOnServer && dCli.implicatedModIds.contains("iris"),
+              "Detected ClientOnlyClassOnServer and implicated iris");
+
+        const auto dMiss = hiko::ServerCompatibilityService::analyzeStartupFailure(srv, mkLines({"Incompatible mod set!", "Could not find required mod: waystones requires balm >= 21.0.0"}));
+        CHECK(dMiss.detected && dMiss.category == hiko::ServerFailureCategory::MissingDependency && dMiss.implicatedModIds.contains("balm"),
+              "Detected MissingDependency and extracted balm");
+
+        const auto dDup = hiko::ServerCompatibilityService::analyzeStartupFailure(srv, mkLines({"Duplicate mods found: waystones"}));
+        CHECK(dDup.detected && dDup.category == hiko::ServerFailureCategory::DuplicateModId, "Detected DuplicateModId");
+
+        const auto dMix = hiko::ServerCompatibilityService::analyzeStartupFailure(srv, mkLines({"org.spongepowered.asm.mixin.transformer.throwables.MixinTransformerError: MixinApplyError"}));
+        CHECK(dMix.detected && dMix.category == hiko::ServerFailureCategory::MixinFailure, "Detected MixinFailure");
+    }
+
+    // 131. Stage 4.1B — Transactional Execution, Corrupt-JAR Rollback & Startup Crash Recovery (§18)
+    {
+        QTemporaryDir d;
+        hiko::AppState appSt(d.path(), false);
+        const QString clientGame = d.path() + "/client/game";
+        QDir().mkpath(clientGame + "/mods");
+        hiko::DedicatedServerRecord srv;
+        srv.id = "srv-txn"; srv.name = "TxnSrv"; srv.mcVersion = "1.21.1"; srv.loader = hiko::LoaderType::Fabric;
+        srv.rootDir = d.path() + "/servers/srv-txn"; srv.runtimeDir = srv.rootDir + "/server";
+        QDir().mkpath(srv.runtimeDir + "/mods");
+
+        // Pre-existing valid mod on server MUST survive a failed transaction untouched!
+        const QString preMod = srv.runtimeDir + "/mods/existing.jar";
+        CHECK(makeZipArchive(preMod, {{"fabric.mod.json", R"({"schemaVersion":1,"id":"existing","version":"1.0"})"}}), "existing jar");
+        const QString preHash = hiko::DownloadManager::computeFileSha1(preMod);
+
+        // Corrupt mod in client profile -> staged validation MUST reject & roll back!
+        const QString corruptSrc = clientGame + "/mods/corrupt.jar";
+        { QFile cf(corruptSrc); CHECK(cf.open(QIODevice::WriteOnly), "write corrupt"); cf.write("NOT_A_VALID_ZIP_FILE_1234567890"); }
+
+        hiko::ServerInstallPlan badPlan;
+        badPlan.filesToCopy.push_back({"mods/corrupt.jar", corruptSrc, "Corrupt", 32, false, false});
+        const auto badRes = appSt.serverCompatibilityService().executeServerInstallPlanSync(srv, badPlan, true);
+        CHECK(!badRes.ok && badRes.rolledBack && !QFileInfo::exists(srv.runtimeDir + "/mods/corrupt.jar")
+                  && hiko::DownloadManager::computeFileSha1(preMod) == preHash,
+              "Failed server transaction rolled back cleanly and preserved existing server files");
+
+        // Startup crash recovery from an orphaned journal file
+        const QString orphanStaging = appSt.dataPaths().serverStagingDir() + "/txn-orphan";
+        QDir().mkpath(orphanStaging);
+        const QString partialFile = srv.runtimeDir + "/mods/partial_orphan.jar";
+        { QFile pf(partialFile); CHECK(pf.open(QIODevice::WriteOnly), "write partial"); pf.write("PARTIAL"); }
+        const QString jPath = appSt.dataPaths().serverStagingDir() + "/journal-orphan.json";
+        QJsonObject jo;
+        jo["runtimeDir"] = srv.runtimeDir;
+        jo["stagingDir"] = orphanStaging;
+        jo["createdFiles"] = QJsonArray{partialFile};
+        jo["backups"] = QJsonArray{};
+        { QFile jf(jPath); CHECK(jf.open(QIODevice::WriteOnly), "write journal"); jf.write(QJsonDocument(jo).toJson()); }
+
+        QStringList recMsgs;
+        const int recovered = hiko::ServerCompatibilityService::recoverInterruptedServerTransactions(appSt.dataPaths(), &recMsgs);
+        CHECK(recovered == 1 && !QFileInfo::exists(partialFile) && !QFileInfo::exists(jPath) && !QDir(orphanStaging).exists(),
+              "Startup crash recovery rolled back interrupted server transaction journal cleanly");
+    }
+
+    // 132. Stage 4.1B — Large-Profile Performance Benchmark (50 / 100 / 250 / 500 Mods, §21)
+    {
+        QTemporaryDir d;
+        const QString gameDir = d.path() + "/big/game";
+        QDir().mkpath(gameDir + "/mods");
+        const hiko::ServerTargetSpec spec{"1.21.1", hiko::LoaderType::Fabric, "0.18.0"};
+
+        QVector<QString> jarPaths;
+        jarPaths.reserve(500);
+        for (int i = 0; i < 500; ++i) {
+            const QString jp = QString("%1/mods/mod_%2.jar").arg(gameDir).arg(i, 4, 10, QChar('0'));
+            const QString env = (i % 5 == 0) ? "client" : "*";
+            const QString json = QString(R"({"schemaVersion":1,"id":"mod_%1","version":"1.%2.0","name":"TestMod %1","environment":"%3","entrypoints":{"main":["m.M%1"]},"depends":{"minecraft":"~1.21.1"}})")
+                                     .arg(i).arg(i % 20).arg(env);
+            CHECK(makeZipArchive(jp, {{"fabric.mod.json", json.toUtf8()}}), "Create bench jar");
+            jarPaths.push_back(jp);
+        }
+
+        for (int count : {50, 100, 250, 500}) {
+            QElapsedTimer coldT;
+            coldT.start();
+            QVector<hiko::InstalledContentItem> parsed;
+            parsed.reserve(count);
+            for (int i = 0; i < count; ++i) {
+                parsed.push_back(hiko::ContentMetadataParser::parseModFile("big", gameDir, jarPaths[i]));
+            }
+            const auto clsCold = hiko::ServerModClassifier::classifyModSet(parsed, spec);
+            const auto planCold = hiko::ServerCompatibilityService::buildServerInstallPlan(clsCold, "big", "BigPack", gameDir, {}, {});
+            const qint64 coldMs = coldT.elapsed();
+
+            QElapsedTimer warmT;
+            warmT.start();
+            const auto clsWarm = hiko::ServerModClassifier::classifyModSet(parsed, spec);
+            const auto planWarm = hiko::ServerCompatibilityService::buildServerInstallPlan(clsWarm, "big", "BigPack", gameDir, {}, {});
+            const qint64 warmMs = warmT.elapsed();
+
+            CHECK(planCold.includedModCount() == (count - count / 5)
+                      && planCold.excludedClientOnlyNames.size() == (count / 5)
+                      && planWarm.includedModCount() == planCold.includedModCount(),
+                  "Large-profile classification & dependency planning accurate");
+            std::cout << "[Benchmark-M41] " << count << " mods: cold(parse+classify+plan)=" << coldMs
+                      << " ms, warm(cached classify+plan)=" << warmMs << " ms, included="
+                      << planCold.includedModCount() << ", clientOnly=" << planCold.excludedClientOnlyNames.size() << "\n";
+        }
+    }
+
+    std::cout << "hiko_models_test PASSED (all 132 Milestone 2.0–4.1B suites verified)\n";
     return 0;
 }
