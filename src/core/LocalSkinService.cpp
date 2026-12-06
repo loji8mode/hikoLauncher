@@ -140,9 +140,10 @@ QByteArray convertLegacy64x32ToModern64x64(const QByteArray& rgba64x32) {
 bool isCustomSkinLoaderItem(const InstalledContentItem& item) {
     if (item.type != LocalContentType::Mod) return false;
     const QString id = item.modId.trimmed().toLower();
-    if (id == "customskinloader") return true;
+    if (id == "customskinloader" || id == "customskinloader-bootstrap" || id.startsWith("customskinloader")) return true;
     for (const QString& ex : item.additionalModIds) {
-        if (ex.trimmed().toLower() == "customskinloader") return true;
+        const QString low = ex.trimmed().toLower();
+        if (low == "customskinloader" || low.startsWith("customskinloader")) return true;
     }
     if (item.providerId.compare("modrinth", Qt::CaseInsensitive) == 0
         && item.projectId == LocalSkinService::customSkinLoaderModrinthProjectId()) {
@@ -158,6 +159,19 @@ LocalSkinService::LocalSkinService(const DataPaths* paths, AccountRepository* ac
 
 LocalSkinService::~LocalSkinService() {
     cancelUrlFetch();
+}
+
+QString LocalSkinService::recommendedCustomSkinLoaderVersionId(const GameProfile& profile) {
+    // Upstream CustomSkinLoader_Universal-15.x has confirmed ModLauncher/bytecode-patch bugs
+    // on Forge 1.20.1 (JPMS split-package ResolutionException) and NeoForge 1.21.1 (SkinManager patch mismatch).
+    // Prefer the dedicated stable ForgeV2 / ForgeV3 releases on those loaders while using 15.x on Fabric (1.21.1, 26.3).
+    if (profile.loader == LoaderType::Forge && profile.mcVersion.startsWith("1.20")) {
+        return QStringLiteral("Rcbx2QhV"); // 14.28-ForgeV2
+    }
+    if (profile.loader == LoaderType::NeoForge && profile.mcVersion.startsWith("1.21")) {
+        return QStringLiteral("w01oabna"); // 14.27-ForgeV3
+    }
+    return {};
 }
 
 QByteArray LocalSkinService::encodeRgbaPng(const QByteArray& rgba, int width, int height) {

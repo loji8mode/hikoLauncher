@@ -52,6 +52,9 @@ class LocalSkinService : public QObject {
 public:
     static constexpr qint64 kMaxSkinFileBytes = 2LL * 1024 * 1024; // 2 MiB untrusted input cap
     static QString customSkinLoaderModrinthProjectId() { return QStringLiteral("idMHQ4n2"); }
+    // Recommended Modrinth versionId for a given profile (e.g., 14.28-ForgeV2 on Forge 1.20.x
+    // to avoid the upstream CustomSkinLoader 15.x Universal JPMS split-package collision on Forge 1.20.1).
+    static QString recommendedCustomSkinLoaderVersionId(const GameProfile& profile);
 
     explicit LocalSkinService(const DataPaths* paths, AccountRepository* accountRepo, QObject* parent = nullptr);
     ~LocalSkinService() override;

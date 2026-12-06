@@ -242,7 +242,8 @@ MainWindow::MainWindow(AppState* state, ThemeManager* themeManager, QWidget* par
                         cslProj.slug = "customskinloader";
                         cslProj.name = "CustomSkinLoader";
                         cslProj.contentType = ContentType::Mod;
-                        DependencyDialog depDlg(cslProj, m_state, t->id, QString(), this);
+                        DependencyDialog depDlg(cslProj, m_state, t->id,
+                                                LocalSkinService::recommendedCustomSkinLoaderVersionId(*t), this);
                         if (depDlg.exec() != QDialog::Accepted) return;
                         m_state->installedContentService().refreshProfileSync(t->id, false);
                     } else if (mb.clickedButton() == disBtn) {

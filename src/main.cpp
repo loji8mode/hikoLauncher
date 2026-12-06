@@ -18,6 +18,7 @@
 #include "pages/SettingsPage.h"
 #include "theme/ThemeManager.h"
 #include "VerifyM32.h"
+#include "VerifyM33.h"
 #include "widgets/ProfileMediaManager.h"
 
 #include <QApplication>
@@ -93,11 +94,15 @@ int main(int argc, char* argv[]) {
     QCommandLineOption verifyM32Opt("verify-m32",
                                     "Run real Milestone 3.2 live modpack install/import/export, preset application, rollback & screenshot verification.",
                                     "dir");
+    QCommandLineOption verifyM33Opt("verify-m33",
+                                    "Run real Milestone 3.3 live verification (custom local skins in-game, real worlds, RP/shader/datapack, mrpack export->launch, MC 26.3, Forge/NeoForge/Vanilla, running lock & GUI screenshots).",
+                                    "dir");
     QCommandLineOption verifySigchldOpt("verify-sigchld",
                                         "Verify inherited SIGCHLD normalization, Java 21/25/27 detection, and optional isolated managed Java 25 installation.");
     QCommandLineOption testManagedJava25Opt("test-managed-java25",
                                             "When paired with --verify-sigchld and --data-dir, also run a real isolated Eclipse Temurin Java 25 install.");
     parser.addOption(verifyM32Opt);
+    parser.addOption(verifyM33Opt);
     parser.addOption(verifySigchldOpt);
     parser.addOption(testManagedJava25Opt);
     parser.addOption(dataDirOpt);
@@ -4058,6 +4063,12 @@ int main(int argc, char* argv[]) {
         const QString outDir32 = parser.value(verifyM32Opt);
         QDir().mkpath(outDir32);
         QTimer::singleShot(450, [&, outDir32]() { runVerifyM32(app, state, win, themeManager, outDir32); });
+    }
+
+    if (parser.isSet(verifyM33Opt)) {
+        const QString outDir33 = parser.value(verifyM33Opt);
+        QDir().mkpath(outDir33);
+        QTimer::singleShot(450, [&, outDir33]() { runVerifyM33(app, state, win, themeManager, outDir33); });
     }
 
     return app.exec();

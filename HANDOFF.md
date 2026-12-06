@@ -2,53 +2,48 @@
 
 Use this document to resume development cleanly in any new conversation without re-reading the entire history.
 
-## 1. Project Location & Artifacts
+## 1. Project Overview & Checkpoints
 
-- **Permanent Project Directory:** `/home/nelyvant/hikoLauncher`
-- **Git Branch & Checkpoints:** `main` (local only; never pushed remotely) — tags:
-  - `milestone-1-gui` (`aabbf2a`) … `milestone-2.4-local-content` (`3f2696c`, `v0.2.4`)
-  - `milestone-3.0a-provider-core` (`4013f14`) … `milestone-3.0-content-browser` (`b7a8199`, `v0.3.0`)
-  - `milestone-3.1a-dependency-resolver` (`8b01c88`)
-  - `milestone-3.1b-dependency-install` (`5f3e61f`)
-  - `milestone-3.1c-content-updates` (`64ad3fc`)
-  - `milestone-3.1-dependencies-updates` (latest, `v0.3.1`)
-- **Executable Path:** `/home/nelyvant/hikoLauncher/build/hikoLauncher`
-- **Isolated Dev Data Directory:** `~/.local/share/hikoLauncher-dev/` (`database/hiko.sqlite` **schema v5**; `provider_secrets.ini` `0600` when CurseForge key configured; `shared/{versions,libraries,assets,log_configs,java,loaders/{fabric,forge,neoforge}}/`; `profiles/<uuid>/{game,natives,logs}/`; `cache/{content_icons,remote_media,staging,journals}/`; overridable with `--data-dir <path>` which also isolates `settings.ini`)
-- **Source Archives (`/home/nelyvant/hikoLauncher/archives/`):**
-  - `hikoLauncher-milestone1-gui-src.tar.gz` … `hikoLauncher-milestone3.0-src.tar.gz`
-  - `hikoLauncher-milestone3.1a-src.tar.gz`, `hikoLauncher-milestone3.1b-src.tar.gz`, `hikoLauncher-milestone3.1c-src.tar.gz`
-  - `hikoLauncher-milestone3.1-src.tar.gz` (Final Milestone 3.1 `v0.3.1`)
-- **Milestone 3.1 Verification Screenshots:**
-  - `/home/nelyvant/hikoLauncher/archives/screenshots-m3.1/` (6 visually inspected Dark & Light theme screenshots: `DependencyDialog` Iris+Sodium preview, Browse Dark & Light with updates & `[Pinned]`, `ContentUpdateDialog` Bulk preview + Markdown changelog, Profile Editor Mods tab, and Settings → Content Sources release-channel selector)
+- **Repository:** `https://github.com/loji8mode/hikoLauncher` (official website maintained separately in `gh-pages`)
+- **Current Version & Tag:** **`v0.3.3`** — `milestone-3.3-client-stable`
+- **Milestone 3.3 Local Stage Checkpoints on `main`:**
+  - `milestone-3.3a-linux-java-fixes` (`c1895c8`) — Permanent `SIGCHLD` fix, Java 21/25/27 & managed Java 25 verification, freedesktop desktop integration (`89` suites)
+  - `milestone-3.3b-client-stabilization` (`8f358d6`) — Nested Jar-in-Jar / `mixinextras` / `provides` / `26.x` dependency analysis, modpack staging cleanup, `ElidingComboBox` (`94` suites)
+  - `milestone-3.3c-local-account-skins` (`c7b438a`) — SQLite schema v7, `LocalSkinService`, 3D `SkinPreviewWidget`, `AccountSkinDialog`, `CustomSkinLoader` offline integration (`98` suites)
+  - `milestone-3.3-client-stable` (`v0.3.3`) — Full 8-launch live verification, loader-specific `CustomSkinLoader` version mapping, complete GPL-3.0 `LICENSE`, updated docs, and Gitleaks audit (`98` suites)
+- **Isolated Data Directory:** `~/.local/share/hikoLauncher-dev/` (`database/hiko.sqlite` **schema v7**; `skins/<accountId>.png`; `provider_secrets.ini` `0600` when CurseForge key configured; `shared/{versions,libraries,assets,log_configs,java,loaders/{fabric,forge,neoforge}}/`; `profiles/<uuid>/{game,natives,logs}/`; `presets/<id>/files/`; `cache/{content_icons,remote_media,staging,modpack_staging,journals}/`; overridable with `--data-dir <path>`)
+- **Local Source Archives (`archives/`, gitignored):**
+  - `archives/hikoLauncher-milestone3.3a-src.tar.gz`
+  - `archives/hikoLauncher-milestone3.3b-src.tar.gz`
+  - `archives/hikoLauncher-milestone3.3c-src.tar.gz`
+  - `archives/hikoLauncher-milestone3.3-src.tar.gz` (Final `v0.3.3` archive)
+- **Milestone 3.3 Verification Screenshots (`archives/screenshots-m3.3/`, gitignored):**
+  - 5 GUI screenshots (Dark & Light) + 2 real in-game third-person F5 screenshots (`in_game_01_skin_classic_fabric1211.png` and `in_game_02_skin_slim_shader_datapack_offline.png`).
 
-## 2. Exact Current State (`v0.3.1`)
+## 2. Exact Current State (`v0.3.3`)
 
-- **Milestone 3.1 (Automatic Dependency Resolution & Safe Content Updates, `v0.3.1`) is complete, compiled with zero warnings, verified with 69 automated test suites + 180-archive benchmark, live end-to-end verified on Arch Linux / KohikoDE, and visually inspected.**
-- Deterministic backtracking **Dependency Resolver** (`DependencyResolver` + async `DependencyResolutionCoordinator`) and grouped **`DependencyDialog`** automatically resolve and install required dependencies (plus checkable optional dependencies) across Fabric, Forge, and NeoForge.
-- Journaled **Transactional Multi-File Engine** (`ContentTransactionService`) handles staging, SHA-512/SHA-1/ZIP validation, backup-before-replace preserving `.jar.disabled` state, automatic full rollback on failure, and startup crash recovery (`cache/journals/txn-*.json`).
-- **Safe Compatible Content Updates** (`ContentUpdateService` + `ContentUpdateDialog`, SQLite **schema v5** `content_pins` & `content_update_cache`) support individual & bulk `Update All` resolved together as one graph, persistent version pinning (`[Pinned]`), global & per-item Release/Beta/Alpha channel preferences, rendered Markdown changelogs, offline cached reload, honest `UnknownSource`/`ManualOnly`/`DistributionRestricted`/`UnavailableOffline` reporting, and dependent-mod disable/remove warnings in both Browse and Profile Editor.
-- Live verification passed 5 real Minecraft launches (Fabric `1.21.1` Iris+Sodium auto-dep, Forge `1.20.1` Waystones+Balm auto-dep with managed Java 17, NeoForge `1.21.1` Waystones+Balm auto-dep, Fabric `1.21.1` post-update after bulk+pinned+individual Lithium/FerriteCore updates, and Vanilla `1.21.4` regression), mid-commit rollback + world/config preservation, actual GitHub & Direct HTTPS JAR downloads + local inspection, disposable world Export/Delete/Re-Import, and KohikoDE `DirectoryOpener`.
-- Intentionally deferred to upcoming milestones: ready-made modpack installation (`.mrpack` / CurseForge) & preset application (**Milestone 3.2**), Microsoft OAuth, real local dedicated server `QProcess` hosting, and automated backup archiving.
+- **Client Stabilization Complete:** `hikoLauncher` launches directly on Arch Linux / KohikoDE without any Python signal-reset wrapper (`ProcessSignalGuard`), detects System Java 21/25/27, installs managed Eclipse Temurin Java 25 reliably, reports `0` false `Missing Dep` warnings across real MC `26.3` Fabric modpacks, cleans `cache/modpack_staging` reliably, and renders long preset names cleanly in both Dark and Light themes.
+- **Custom Local Account Skins Complete:** Persistent managed PNG skins (`64×64` + legacy `64×32 → 64×64`), rotatable 3D `QPainter` preview, HTTPS URL import, account avatars, and real offline-capable in-game rendering via opt-in `CustomSkinLoader` across Fabric `1.21.1`/`26.3`, Forge `1.20.1`, and NeoForge `1.21.1`.
+- **Verification Complete:** `98/98` automated suites (`0` compiler warnings, `0` runtime warnings), `8/8` real live Minecraft launches in `--verify-m33` closing all previous verification gaps, and clean full-history `gitleaks` audit.
 
 ## 3. Quick Build, Test & Run Commands
 
 ```bash
-cd /home/nelyvant/hikoLauncher
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build -j4
-ctest --test-dir /home/nelyvant/hikoLauncher/build --output-on-failure -V
-/home/nelyvant/hikoLauncher/build/hikoLauncher
+ctest --test-dir build --output-on-failure -V
+./build/hikoLauncher
 ```
 
 Optional verification flags:
-- `--data-dir <path>` — Completely isolated SQLite DB, caches, journals, secrets, profiles, media, and `settings.ini`.
-- `--verify-m31 <dir>` — Real Milestone 3.1 live auto-dependency install, compatible updates, pinning, bulk updates, rollback, GitHub/Direct HTTPS JAR downloads, Fabric/Forge/NeoForge/Vanilla launches, and Dark/Light screenshots.
-- `--verify-browser <dir>` / `--verify-content <dir>` / `--verify-vanilla <dir>` / `--verify-fabric <dir>` / `--verify-forge <dir>` / `--verify-neoforge <dir>`.
+- `--data-dir <path>` — Completely isolated SQLite DB, skins, caches, journals, secrets, profiles, and `settings.ini`.
+- `--verify-sigchld [--test-managed-java25]` — Verify `SIGCHLD` normalization, Java discovery, and optional isolated managed Java 25 install.
+- `--verify-m33 <dir>` — Full Milestone 3.3 live verification (8 real Minecraft launches + GUI & in-game screenshots).
 
-## 4. Recommended Next Milestones (After User Approves Milestone 3.1)
+## 4. Next Milestone — Milestone 4.0 (After User Review & Approval)
 
-1. **Milestone 3.2 — Ready-Made Modpack Installation (`.mrpack` / CurseForge Manifests) & Preset Application** (building directly on `ContentTransactionService`, `DependencyResolver`, `ContentBrowserManager`, and `InstalledContentService`).
-2. **Future — Microsoft OAuth Authentication, Real Local Dedicated Server `QProcess` Hosting, and Automated Backups.**
-
-## Current State: v0.3.2 (supersedes section 2 above)
-Tag `milestone-3.2-modpacks-presets`; checkpoints `milestone-3.2a-modpack-core`, `3.2b-modpack-install`, `3.2c-presets`; schema v6; 84 suites; archive `archives/hikoLauncher-milestone3.2-src.tar.gz`. Run live verification: `build/hikoLauncher --data-dir /tmp/hiko-m32-live --verify-m32 <dir>` (needs network, KohikoDE workspace 3). Next: Milestone 4.0 (local server management) after user review. See DEVELOPMENT_STATUS.md for open issues.
+1. **Milestone 4.0 — Local Dedicated Minecraft Server Management:**
+   - Replace the prototype `LocalServersPage` backend with real widget-free `hiko_core` dedicated server management (`QProcess` server lifecycle, Vanilla/Fabric/Forge/NeoForge server setup, EULA explicit user acceptance, real server-only CPU/RAM telemetry, live server console & command input, profile-to-server mod synchronization, and world/server backups).
+2. **Future Milestones:**
+   - CurseForge live API verification once official API access is approved.
+   - Microsoft OAuth device-code authentication.

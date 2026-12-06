@@ -1874,7 +1874,8 @@ QWidget* InstanceVersionEditorDialog::buildLaunchSettingsPage() {
         cslProj.slug = "customskinloader";
         cslProj.name = "CustomSkinLoader";
         cslProj.contentType = ContentType::Mod;
-        DependencyDialog depDlg(cslProj, m_state, m_working.id, QString(), this);
+        DependencyDialog depDlg(cslProj, m_state, m_working.id,
+                                LocalSkinService::recommendedCustomSkinLoaderVersionId(m_working), this);
         if (depDlg.exec() == QDialog::Accepted) {
             m_state->installedContentService().refreshProfileSync(m_working.id, false);
             refreshEffectiveConfigPreview();

@@ -172,6 +172,7 @@ target_compile_options(hiko_core PRIVATE -Wall -Wextra)
 add_executable(hikoLauncher
     src/main.cpp
     src/VerifyM32.cpp
+    src/VerifyM33.cpp
     ${HIKO_GUI_SOURCES}
 )
 target_link_libraries(hikoLauncher PRIVATE hiko_core Qt6::Widgets Qt6::Gui Qt6::Svg)
@@ -199,5 +200,6 @@ add_executable(hiko_models_test
     src/widgets/ProfileMediaManager.cpp
 )
 target_link_libraries(hiko_models_test PRIVATE hiko_core Qt6::Core Qt6::Gui Qt6::Sql Qt6::Network)
+target_compile_definitions(hiko_models_test PRIVATE HIKO_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_options(hiko_models_test PRIVATE -Wall -Wextra)
 add_test(NAME hiko_models_test COMMAND hiko_models_test)

@@ -46,10 +46,19 @@ class ElidingComboBox final : public QComboBox {
 public:
     explicit ElidingComboBox(QWidget* parent = nullptr) : QComboBox(parent) {
         setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-        setMinimumContentsLength(12);
+        setMinimumContentsLength(6);
         if (auto* v = view()) {
             v->setTextElideMode(Qt::ElideNone);
         }
+    }
+
+    QSize minimumSizeHint() const override {
+        return QSize(90, QComboBox::minimumSizeHint().height());
+    }
+
+    QSize sizeHint() const override {
+        const QSize base = QComboBox::sizeHint();
+        return QSize(qBound(120, base.width(), 240), base.height());
     }
 
     void showPopup() override {
@@ -73,13 +82,23 @@ protected:
         QStyleOptionComboBox opt;
         initStyleOption(&opt);
 
+        p.drawComplexControl(QStyle::CC_ComboBox, opt);
+
         const QRect editRect = style()->subControlRect(QStyle::CC_ComboBox, &opt, QStyle::SC_ComboBoxEditField, this);
+        const QRect arrowRect = style()->subControlRect(QStyle::CC_ComboBox, &opt, QStyle::SC_ComboBoxArrow, this);
+        const int rightEdge = arrowRect.isValid() && arrowRect.left() > editRect.left()
+                                  ? qMin(editRect.right(), arrowRect.left() - 6)
+                                  : (editRect.right() - 6);
+        const QRect textRect(editRect.left() + 4, editRect.top(), qMax(20, rightEdge - editRect.left() - 4), editRect.height());
+
         const int iconPad = opt.currentIcon.isNull() ? 0 : (opt.iconSize.width() + 6);
-        const int availW = qMax(24, editRect.width() - iconPad - 6);
+        const int availW = qMax(16, textRect.width() - iconPad);
         opt.currentText = fontMetrics().elidedText(opt.currentText, Qt::ElideRight, availW);
 
-        p.drawComplexControl(QStyle::CC_ComboBox, opt);
+        p.save();
+        p.setClipRect(textRect);
         p.drawControl(QStyle::CE_ComboBoxLabel, opt);
+        p.restore();
     }
 };
 
@@ -130,8 +149,9 @@ ContentBrowserPage::ContentBrowserPage(AppState* state, QWidget* parent)
 
     auto* dstLbl = new QLabel("Target Profile:", topBar);
     dstLbl->setStyleSheet("font-weight: 600;");
-    m_profileCombo = new QComboBox(topBar);
-    m_profileCombo->setMinimumWidth(210);
+    m_profileCombo = new ElidingComboBox(topBar);
+    m_profileCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    m_profileCombo->setMinimumWidth(90);
     m_profileCombo->setMaximumWidth(280);
 
     m_profileCompatBadge = new Badge("No Target", BadgeTone::Neutral, topBar);
@@ -147,8 +167,8 @@ ContentBrowserPage::ContentBrowserPage(AppState* state, QWidget* parent)
     auto* preLbl = new QLabel("Preset:", topBar);
     preLbl->setStyleSheet("font-weight: 600;");
     m_presetCombo = new ElidingComboBox(topBar);
-    m_presetCombo->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-    m_presetCombo->setMinimumWidth(145);
+    m_presetCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    m_presetCombo->setMinimumWidth(90);
     m_presetCombo->setMaximumWidth(280);
     connect(m_presetCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
         if (idx >= 0) {
@@ -165,13 +185,14 @@ ContentBrowserPage::ContentBrowserPage(AppState* state, QWidget* parent)
     presetMenuBtn->setToolTip("Create, edit, rename, duplicate, or delete presets");
 
     topLay->addWidget(dstLbl);
-    topLay->addWidget(m_profileCombo);
+    topLay->addWidget(m_profileCombo, 1);
     topLay->addWidget(m_profileCompatBadge);
     topLay->addWidget(newProfBtn);
-    topLay->addStretch();
+    topLay->addSpacing(4);
     topLay->addWidget(sep);
+    topLay->addSpacing(4);
     topLay->addWidget(preLbl);
-    topLay->addWidget(m_presetCombo);
+    topLay->addWidget(m_presetCombo, 1);
     topLay->addWidget(m_applyPresetBtn);
     topLay->addWidget(presetMenuBtn);
     root->addWidget(topBar);

@@ -655,7 +655,7 @@ QWidget* SettingsPage::buildAccountsPage() {
 
     sec->addFullWidget(m_accountsStack);
 
-    auto* skinEnableChk = new QCheckBox("Enable in-game custom local skins (Fabric / Forge / NeoForge via CustomSkinLoader)", sec);
+    auto* skinEnableChk = new QCheckBox("Enabled (CustomSkinLoader)", sec);
     skinEnableChk->setChecked(m_state->settings().enableCustomLocalSkins);
     connect(skinEnableChk, &QCheckBox::toggled, this, [this](bool v) {
         m_state->settings().enableCustomLocalSkins = v;
@@ -1354,7 +1354,7 @@ QWidget* SettingsPage::buildAboutPage() {
     info->setSpacing(6);
     auto* name = new QLabel("hikoLauncher", hero);
     name->setObjectName("HeroTitle");
-    auto* ver = new QLabel("Version 0.3.2 — Milestone 3.2 (Modpack Installation & Reusable Content Presets)", hero);
+    auto* ver = new QLabel("Version 0.3.3 — Milestone 3.3 (Client Stabilization, Bug Fixes & Custom Local Account Skins)", hero);
     ver->setObjectName("SecondaryText");
     auto* desc = new QLabel(
         "Lightweight, native, Linux-first Minecraft launcher built with C++20 and Qt 6 Widgets.\n"

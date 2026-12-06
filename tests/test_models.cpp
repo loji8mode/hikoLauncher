@@ -4838,18 +4838,18 @@ versionRange="[1.21.1,1.21.2)"
 
     // 89. Freedesktop Desktop Entry Template Alignment (org.hikolauncher.hikoLauncher)
     {
-        const QString tplPath = QStringLiteral("/home/nelyvant/hikoLauncher/packaging/linux/org.hikolauncher.hikoLauncher.desktop.in");
+        const QString tplPath = QStringLiteral(HIKO_SOURCE_DIR "/packaging/linux/org.hikolauncher.hikoLauncher.desktop.in");
         QFile f(tplPath);
-        if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
-            const QString content = QString::fromUtf8(f.readAll());
-            CHECK(content.contains("[Desktop Entry]")
-                      && content.contains("Name=hikoLauncher")
-                      && content.contains("Icon=org.hikolauncher.hikoLauncher")
-                      && content.contains("StartupWMClass=org.hikolauncher.hikoLauncher")
-                      && content.contains("Exec=@HIKO_DESKTOP_EXEC@")
-                      && !content.contains("/home/"),
-                  "Portable freedesktop .desktop template aligns with org.hikolauncher.hikoLauncher and contains zero personal paths");
-        }
+        CHECK(f.open(QIODevice::ReadOnly | QIODevice::Text),
+              "Portable freedesktop .desktop template exists and is readable");
+        const QString content = QString::fromUtf8(f.readAll());
+        CHECK(content.contains("[Desktop Entry]")
+                  && content.contains("Name=hikoLauncher")
+                  && content.contains("Icon=org.hikolauncher.hikoLauncher")
+                  && content.contains("StartupWMClass=org.hikolauncher.hikoLauncher")
+                  && content.contains("Exec=@HIKO_DESKTOP_EXEC@")
+                  && !content.contains("/home/"),
+              "Portable freedesktop .desktop template aligns with org.hikolauncher.hikoLauncher and contains zero personal paths");
     }
 
     // ================= MILESTONE 3.3B: DEPENDENCY ANALYSIS, NESTED JARS & STAGING CLEANUP =================
