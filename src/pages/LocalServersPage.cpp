@@ -419,30 +419,35 @@ LocalServersPage::LocalServersPage(AppState* state, QWidget* parent)
 
     auto* mBar1 = new QHBoxLayout();
     mBar1->setSpacing(6);
-    m_modAnalyzeBtn = new QPushButton("Analyze Server Compatibility", tabMods);
+    m_modAnalyzeBtn = new QPushButton("Analyze Compatibility", tabMods);
     m_modAnalyzeBtn->setObjectName("PrimaryBtn");
-    m_modInstallOnlineBtn = new QPushButton("Install from Modrinth...", tabMods);
-    m_modInstallDepsBtn = new QPushButton("Install Missing Dependencies", tabMods);
-    m_modInstallDepsBtn->setObjectName("AccentPinkBtn");
+    m_modAnalyzeBtn->setToolTip("Analyze Server Compatibility (detect client-only mods, missing deps, conflicts & repair safely)");
     m_modClientCompatBtn = new QPushButton("Client Compatibility...", tabMods);
+    m_modClientCompatBtn->setToolTip("Advisory check of whether a client profile can connect to this dedicated server");
+    m_modInstallDepsBtn = new QPushButton("Missing Deps (None)", tabMods);
+    m_modInstallDepsBtn->setObjectName("AccentPinkBtn");
+    m_modInstallDepsBtn->setToolTip("Install Missing Dependencies");
     mBar1->addWidget(m_modAnalyzeBtn);
-    mBar1->addWidget(m_modInstallOnlineBtn);
-    mBar1->addWidget(m_modInstallDepsBtn);
     mBar1->addWidget(m_modClientCompatBtn);
+    mBar1->addWidget(m_modInstallDepsBtn);
     mBar1->addStretch();
     tmLay->addLayout(mBar1);
 
     auto* mBar2 = new QHBoxLayout();
     mBar2->setSpacing(6);
-    m_modAddLocalBtn = new QPushButton("+ Add Local JAR...", tabMods);
+    m_modInstallOnlineBtn = new QPushButton("Modrinth...", tabMods);
+    m_modInstallOnlineBtn->setToolTip("Install server-compatible mod from Modrinth");
+    m_modAddLocalBtn = new QPushButton("+ Local JAR...", tabMods);
     m_modToggleBtn = new QPushButton("Enable / Disable", tabMods);
     m_modRemoveBtn = new QPushButton("Remove", tabMods);
     m_modRemoveBtn->setObjectName("DangerBtn");
-    m_modOpenDirBtn = new QPushButton("Open Mods Folder", tabMods);
+    m_modOpenDirBtn = new QPushButton("Folder", tabMods);
+    m_modOpenDirBtn->setToolTip("Open Server Mods Folder");
     for (QPushButton* b : {m_modAnalyzeBtn, m_modInstallOnlineBtn, m_modInstallDepsBtn, m_modClientCompatBtn,
                            m_modAddLocalBtn, m_modToggleBtn, m_modRemoveBtn, m_modOpenDirBtn}) {
-        b->setStyleSheet("padding: 5px 9px;");
+        b->setStyleSheet("padding: 4px 8px;");
     }
+    mBar2->addWidget(m_modInstallOnlineBtn);
     mBar2->addWidget(m_modAddLocalBtn);
     mBar2->addWidget(m_modToggleBtn);
     mBar2->addWidget(m_modRemoveBtn);
@@ -452,6 +457,7 @@ LocalServersPage::LocalServersPage(AppState* state, QWidget* parent)
 
     m_modsTable = new QTableWidget(0, 5, tabMods);
     m_modsTable->setHorizontalHeaderLabels({"Mod", "Mod ID", "Version", "State", "Compatibility / Dependencies"});
+    m_modsTable->verticalHeader()->setVisible(false);
     m_modsTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     m_modsTable->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Stretch);
     m_modsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -1216,8 +1222,8 @@ void LocalServersPage::refreshModsTable(const DedicatedServerRecord& srv) {
     const int missCnt = miss.missingCount() + miss.disabledCount();
     m_modInstallDepsBtn->setEnabled(!isVanilla && !locked && missCnt > 0);
     m_modInstallDepsBtn->setText(missCnt > 0
-                                     ? QString("Install Missing Dependencies (%1)").arg(missCnt)
-                                     : QStringLiteral("Install Missing Dependencies (None)"));
+                                     ? QString("Missing Deps (%1)").arg(missCnt)
+                                     : QStringLiteral("Missing Deps (None)"));
 }
 
 void LocalServersPage::refreshDiskLogs(const DedicatedServerRecord& srv) {

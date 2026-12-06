@@ -5,28 +5,25 @@ Use this document to resume development cleanly in any new conversation without 
 ## 1. Project Overview & Checkpoints
 
 - **Repository:** `https://github.com/loji8mode/hikoLauncher` (official website maintained separately in `gh-pages`; **nothing pushed yet** pending user review)
-- **Current Version & Tag:** **`v0.4.0`** — `milestone-4.0-local-servers`
-- **Milestone 4.0 Local Stage Checkpoints on `main`:**
-  - `milestone-4.0a-system-tray` (`9b18841`) — Native Qt 6 `QSystemTrayIcon` (`TrayManager`), widget-free `TrayVisibilityPolicy`, gameplay auto-hide strictly on `QProcess::started`, auto-restore on exit/failure/crash, multi-game tracking, manual restore respect, missing-tray fallback, 5 persistent tray settings in Settings → General, active-operation quit confirmation, hidden-UI suspension, real KohikoDE live verification + 5 screenshots (`112` suites)
-  - `milestone-4.0b-server-core` (`f81db49`) — Additive SQLite **schema v9** (`dedicated_servers`), widget-free `ServerModels.h`, `ServerRepository`, `ServerConfigService`, `ServerInstallerService`, `ServerProcessManager`, isolated `<dataRoot>/servers/<uuid>/server/` storage, official Vanilla/Fabric/Forge/NeoForge installation & launch commands (`@unix_args.txt nogui`), explicit EULA enforcement, loopback-only default, port-conflict detection, round-trip `server.properties`, interactive console + disk logs, world import/export & profile copy analysis (`121` suites)
-  - `milestone-4.0c-server-management-gui` (`07d9ea6`) — Complete master-detail `LocalServersPage` (Console, Configuration, Java & Memory, Worlds, Mods, Logs) and 3-mode `CreateServerWizard` (From Scratch, From Existing Profile, From Existing World) (`121` suites)
-  - `milestone-4.0-local-servers` (`v0.4.0`) — Version bump to `0.4.0`, warm-cache async dispatch fix in `ServerInstallerService`, optional `--quickPlayMultiplayer` client launch support, UI polish fixes from visual inspection, full 6-part live verification (`--verify-m40d`) across Vanilla `1.21.4`, World Import & SHA-1 isolation, Fabric `26.3`, Fabric `1.21.1` (from profile), Forge `1.20.1` (managed Java 17), and NeoForge `1.21.1` with real multiplayer client connections, 18 visually inspected screenshots, updated docs, clean source archive, and Gitleaks audit (`121` suites)
+- **Current Version & Tag:** **`v0.4.1`** — `milestone-4.1-server-mod-compatibility`
+- **Milestone 4.1 Local Stage Checkpoints on `main`:**
+  - `milestone-4.1a-mod-classification` (`91015ea`) — Rich static Fabric (`fabric.mod.json` `environment`, entrypoints, mixin configs, `depends`/`breaks`/`conflicts`, `provides`, nested `jars`) & Forge/NeoForge (`mods.toml`/`neoforge.mods.toml` `clientSideOnly`, advisory `displayTest`, dependency `side`/`type`, `jarjar`) metadata parsing (`parserVersion = 3`), batched ProviderCache-backed Modrinth lookups (`POST /v2/version_files` + `GET /v2/projects?ids=[...]`, ≤100/request), widget-free `ServerModClassifier` + `ServerModClassificationCoordinator` (8 outcomes, 3 confidence levels, contradiction detection, zero hardcoded mod lists), removal of legacy `kKnownClientOnlyModIds` (`126` suites)
+  - `milestone-4.1b-server-dependency-planning` (`61f1ed0`) — Widget-free `ServerCompatibilityService` (`buildServerInstallPlan`, `recommendConfigFilesForIncludedMods`, `analyzeExistingServer`, `analyzeClientServerCompatibility`, 9-category `analyzeStartupFailure`, journaled `executeServerInstallPlanSync` / `executeServerRepairPlanSync` with SHA-512/SHA-1 & ZIP/JAR checks, rollback & startup crash recovery wired into `AppState`) (`132` suites + 50–500 mod benchmarks)
+  - `milestone-4.1c-compatibility-gui` (`ca6db6a`) — Upgraded `CreateServerWizard` (7-column automatic analysis table, 7 filters, quick actions, manual override warnings, safe config checklist, Step 3 Installation Plan Confirmation, transactional execution), `ServerCompatibilityDialog` (`Analyze Compatibility`), advisory `ClientServerCompatDialog` (`Client Compatibility...`), and actionable `ServerStartupDiagnostic` banner in `LocalServersPage` (`132` suites)
+  - `milestone-4.1-server-mod-compatibility` (`v0.4.1`) — Version bump to `0.4.1`, Suite 133 (v0.4.0 gap closure: settings/account preservation across Schema v9 reload, multi-game tray restore, hidden-launcher server quit protection), peak-RSS & batched-provider-request metrics in Suite 132, UI polish caught via visual inspection (`Confirm && Create Server` mnemonic fix, compact non-clipping `1024×640` Mods toolbar, hidden table row-number gutters), full 4-loader live verification (`--verify-m41` across Fabric `26.3`, Fabric `1.21.1`, Forge `1.20.1`, NeoForge `1.21.1` with real mods, real servers & real multiplayer joins + `0.00%` visible/hidden CPU metrics), 7 visually inspected screenshots, independent source-archive clean build verification, updated docs, clean source archive, and full-history Gitleaks audit (`133` suites)
 - **Isolated Data Directory:** `~/.local/share/hikoLauncher-dev/` (`database/hiko.sqlite` **schema v9**; `servers/<uuid>/server/`; `profiles/<uuid>/{game,natives,logs}/`; `shared/{versions,libraries,assets,log_configs,java,loaders/}/`; `skins/`; `presets/`; `cache/`; `logs/`; overridable with `--data-dir <path>`)
 - **Local Source Archives (`archives/`, gitignored):**
-  - `archives/hikoLauncher-milestone4.0a-src.tar.gz`
-  - `archives/hikoLauncher-milestone4.0b-src.tar.gz`
-  - `archives/hikoLauncher-milestone4.0c-src.tar.gz`
-  - `archives/hikoLauncher-milestone4.0-src.tar.gz` (Final `v0.4.0` clean source archive — audited zero JARs, DBs, proprietary textures, worlds, credentials, or build artifacts)
-- **Milestone 4.0 Verification Screenshots (`archives/screenshots-m4.0/`, gitignored):**
-  - 5 real KohikoDE system tray screenshots (`tray_01..05.png`)
-  - 11 Local Servers & CreateServerWizard GUI screenshots in Dark, Light, and Narrow `1024×640` layouts (`m40_01..11.png`)
-  - 2 real in-game Minecraft F2 multiplayer screenshots connected to local dedicated servers (`m40_12_ingame_vanilla_multiplayer.png`, `m40_13_ingame_modded_multiplayer.png`)
+  - `archives/hikoLauncher-milestone4.1a-src.tar.gz`
+  - `archives/hikoLauncher-milestone4.1b-src.tar.gz`
+  - `archives/hikoLauncher-milestone4.1c-src.tar.gz`
+  - `archives/hikoLauncher-milestone4.1-src.tar.gz` (Final `v0.4.1` clean source archive — audited zero JARs, DBs, proprietary textures, worlds, credentials, or build artifacts, and independently extracted + built + tested cleanly)
+- **Milestone 4.1 Verification Screenshots (`archives/screenshots-m4.1/`, gitignored):**
+  - `m41_01_wizard_26_3_analysis_dark.png`, `m41_02_wizard_narrow_1024x640.png`, `m41_03_wizard_plan_confirmation.png`, `m41_04_server_compat_audit_dark.png`, `m41_05_client_server_compat.png`, `m41_06_local_servers_mods_light.png`, `m41_07_local_servers_mods_narrow_1024x640.png`
 
-## 2. Exact Current State (`v0.4.0`)
+## 2. Exact Current State (`v0.4.1`)
 
-- **System Tray Integration Complete:** Native `QSystemTrayIcon` verified live on Arch Linux / KohikoDE under inherited `SIGCHLD=SIG_IGN` and in headless `Xvfb` (no-tray fallback).
-- **Local Dedicated Server Management Complete:** Real independent Vanilla, Fabric, Forge, and NeoForge dedicated servers with 3 creation modes, explicit EULA acceptance, loopback-only defaults, port conflict checks, round-trip `server.properties`, Java/RAM configuration, interactive console & disk logs, worlds import/export/switch, and independent server mod management.
-- **Verification Complete:** `121/121` automated suites (`0` compiler warnings, `0` runtime warnings), live KohikoDE tray verification, 6/6 live multi-loader server & real Minecraft multiplayer client connection tests, strict SHA-1 hash isolation proofs, 18 visually inspected screenshots, and clean full-history `gitleaks` audit.
+- **Automatic Server Mod Classification & Dependency Planning Complete:** Zero hardcoded mod lists; static JAR metadata + batched cached Modrinth evidence; 8 explicit outcomes + confidence + structured evidence + contradiction exposure; transitive server-only dependency resolution; journaled transactional execution & startup recovery; existing server audit & confirmed repair; advisory client-to-server compatibility; and 9-category server startup failure diagnostics.
+- **Verification Complete:** `133/133` automated suites (`0` compiler warnings, `0` runtime warnings), 50/100/250/500-mod benchmarks (`30 ms` cold / `12 ms` warm at 500 mods), live 4-loader verification (`Fabric 26.3`, `Fabric 1.21.1`, `Forge 1.20.1`, `NeoForge 1.21.1`) with real mods, real dedicated servers, real multiplayer client joins, SHA-1 isolation proofs, `0.00%` visible/hidden CPU measurements, 7 visually inspected screenshots, independent source-archive clean build + test pass, and clean full-history `gitleaks` audit.
 
 ## 3. Quick Build, Test & Run Commands
 
@@ -39,13 +36,12 @@ ctest --test-dir build --output-on-failure -V
 
 Optional verification flags:
 - `--data-dir <path>` — Completely isolated SQLite DB, servers, profiles, skins, caches, journals, secrets, and `settings.ini`.
-- `--verify-tray <dir>` / `--verify-tray-notray <dir>` — Native KohikoDE tray & missing-tray fallback verification.
-- `--verify-m40d <dir>` — Full Milestone 4.0 multi-loader dedicated server, real client multiplayer connection, isolation & GUI verification (run inside `xvfb-run` with an isolated `--data-dir`).
+- `--verify-m41 <dir>` / `--verify-m41-gui <dir>` — Full Milestone 4.1 real-mod classification, 4-loader server + client verification, CPU metrics & GUI screenshots (run inside `xvfb-run` with an isolated `--data-dir`).
+- `--verify-m40d <dir>` / `--verify-tray <dir>` / `--verify-tray-notray <dir>` — Milestone 4.0 dedicated server & native KohikoDE tray verification.
 
-## 4. Next Milestones — Milestone 4.1+ (After User Review & Approval)
+## 4. Next Milestones — Milestone 4.2+ (After User Review & Approval)
 
-1. **Milestone 4.1 — Advanced Dedicated Server Features:**
-   - Automatic client-only mod filtering via provider metadata & JAR side inspection.
+1. **Milestone 4.2 — Remote Local Server Sharing, Telemetry & Operations:**
    - ZeroTier / LAN remote-play integration & connection sharing helpers.
    - Real-time server-only CPU/RAM telemetry graphs & player management UI (`ops.json`, `whitelist.json`, `banned-players.json`).
    - Scheduled world/server backups and optional detached server hosting policy.

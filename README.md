@@ -2,35 +2,30 @@
 
 **hikoLauncher** is a lightweight, native, Linux-first Minecraft launcher written in **C++20** and **Qt 6 Widgets**.
 
-Its goal is to combine streamlined Minecraft launching with unified profile management, real Fabric/Forge/NeoForge mod loader support, real local installed-content management, simultaneous multi-source online content browsing, deterministic automatic dependency resolution, safe compatible updates, modpack & preset management, accurate 3D Minecraft skin rendering, native Linux system tray integration, and integrated local dedicated Minecraft server hosting — without ads, news feeds, Electron wrappers, web views, or AI assistants.
+Its goal is to combine streamlined Minecraft launching with unified profile management, real Fabric/Forge/NeoForge mod loader support, real local installed-content management, simultaneous multi-source online content browsing, deterministic automatic dependency resolution, safe compatible updates, modpack & preset management, accurate 3D Minecraft skin rendering, native Linux system tray integration, and integrated local dedicated Minecraft server hosting with automatic evidence-based server mod classification — without ads, news feeds, Electron wrappers, web views, or AI assistants.
 
-## Current Milestone — Local Dedicated Server Management & Native System Tray Integration (`v0.4.0`, Milestone 4.0)
+## Current Milestone — Automatic Server Mod Classification, Dependency Resolution & Compatibility Validation (`v0.4.1`, Milestone 4.1)
 
-Milestone 4.0 delivers two major native Linux capabilities while preserving the approved **4-tab** Qt 6 Widgets GUI and all existing client functionality:
+Milestone 4.1 upgrades local dedicated server creation and management so users can turn any modded client profile into a clean, working dedicated server without manually researching every installed mod — while preserving the approved **4-tab** Qt 6 Widgets GUI and all existing client functionality:
 
 1. **Home / Play** — Real SQLite-backed unified profile library (Vanilla, Fabric, Forge, NeoForge, and Modpack profiles), live synced mod/world/resource-pack/shader counts, validated custom icons/covers, safe duplication & deletion, `Import` / `Export Profile...` (`.hikoprofile.zip` and `.mrpack`), **Verify / Repair Minecraft Files**, **View Game Logs...**, and persistent Bottom Launch Panel with authentic default or custom skin head avatar, real **Install & Play / Play / Cancel / Stop Game**, live **Downloads** queue, and automatic hiding into the native Linux system tray once Minecraft starts.
 2. **Browse** — Independent destination profile selector persisted separately from Home, `+ New Profile`, right-eliding **Preset** selector (`Apply` + `Presets ▾`), **Repo / URL...** button, debounced live online search across **Modrinth** (and **CurseForge** when configured with a personal API key), compatibility filtering, async thumbnails (`RemoteMediaCache`), native **Project Details**, **Automatic Dependency Resolution & Transactional Install Preview**, **Modpack Installation**, and the independent right-side **Installed Content** panel with **`Install Missing Dependencies (N)`**, **`Check Updates`**, **`Update All (N)`**, **`[Pinned]`**, and release-channel controls.
-3. **Local Servers** — Real, independent local dedicated Minecraft server management (replacing the earlier prototype):
+3. **Local Servers** — Real, independent local dedicated Minecraft server management with **Evidence-Based Mod Classification & Compatibility Validation (`v0.4.1`)**:
+   - **Evidence-Based Server Mod Classification (`ServerModClassifier`):** Zero hardcoded mod lists. Statically inspects Fabric (`fabric.mod.json` `environment`, entrypoints, mixin configs, `depends`/`breaks`/`conflicts`, `provides`, nested `jars`) and Forge/NeoForge (`mods.toml`/`neoforge.mods.toml` `clientSideOnly`, advisory `displayTest`, dependency `side`/`type`, `jarjar`) JAR metadata combined with batched, hash-verified, cached **Modrinth** provider metadata (`POST /v2/version_files` + `GET /v2/projects?ids=[...]`, ≤100 per request, offline-capable). Classifies every mod into one of **8 explicit outcomes** (`ConfirmedClientOnly`, `ConfirmedServerOnly`, `ClientAndServerCompatible`, `ServerCompatibleClientOptional`, `EmbeddedDependency`, `UnknownEnvironment`, `Incompatible`, `Conflicting`) with confidence (`High`/`Medium`/`Low`), structured evidence audit trails, and conservative handling of contradictory or ambiguous evidence.
    - **3 Creation Modes (`CreateServerWizard`):**
      - **Create New Server from Scratch** (Vanilla, Fabric, Forge, NeoForge),
-     - **Create from Existing Client Profile** (conservative mod/config inspection that flags client-only rendering mods such as Sodium unchecked by default and deep-copies only explicitly selected mods/configs without ever modifying the source profile),
+     - **Create from Existing Client Profile (Automatic Mod Analysis)** — 7-column analysis table, 7 filters (`All Mods`, `Included`, `Excluded`, `Client-Only`, `Unknown`, `Conflicts`, `Missing Dependencies`), quick actions (`Select Recommended`, `Exclude Client-Only`, `Review Unknown`, `Resolve Missing Deps`, `Re-Analyze`), environment-aware server dependency resolution (auto-downloading missing server dependencies like `Balm`/`Shogi` without modifying the source profile), safe mod-linked config recommendations, manual override warnings, full **Step 3 Installation Plan Confirmation** (copied files, provider downloads, excluded client-only mods, storage/download estimates), and journaled transactional execution with crash recovery,
      - **Create from Existing World** (from a hikoLauncher profile world, local folder, or `.zip` archive with NBT `level.dat` inspection, version/dimension detection, and explicit unsafe-downgrade warnings).
-   - **Official Dedicated Server Installation (`ServerInstallerService`):** Official Mojang `server.jar` (SHA-1 verified), official Fabric server launcher (`fabric-server-launch.jar` + `fabric-server-launcher.properties`), and official Forge / NeoForge `--installServer` processor execution generating `unix_args.txt` (launched directly via `@unix_args.txt nogui` using the selected Java runtime without shell wrapper scripts).
-   - **Explicit Minecraft EULA & Safe Networking:** Never silently writes `eula=true`; enforces explicit user agreement to `https://aka.ms/MinecraftEULA` before launch. Defaults to loopback-only `127.0.0.1` binding with `online-mode=true` and `QTcpServer` pre-launch port-conflict detection.
-   - **Process Lifecycle, Interactive Console & Management (`ServerProcessManager`, `LocalServersPage`):** `Start`, graceful `Stop` (`stop` command on stdin), `Restart`, explicit single-PID `Force Stop`, `Done (...)! For help` readiness detection, bounded in-memory console ring buffer (`1,500` lines) + full disk log persistence, round-trip `server.properties` editor preserving comments and unknown keys, Java & RAM configuration with desktop headroom warnings, Worlds management (switch active world, create new world, import copy, export multi-dimension `.zip`, delete), and independent Server Mods management (local JAR, Modrinth search blocking `server_side=unsupported` mods, enable/disable, remove, and `Install Missing Dependencies`).
-4. **Settings** — Two-pane 15-category Settings featuring:
-   - **General** — Native **System Tray Integration** preferences (`Enable system tray integration` [default ON], `Hide launcher to tray when Minecraft starts` [default ON], `Restore launcher when Minecraft exits` [default ON], `Minimize to tray` [default OFF], `Close window to tray` [default OFF]) with live desktop tray availability diagnostics.
-   - **Accounts** — Persistent local accounts with authentic 9-character default skins, exact Mojang `DefaultPlayerSkin` UUID hash selection, custom PNG/HTTPS import, perspective-correct Z-buffered 3D preview (`Front`/`3/4`/`Back` + `Show Outer Layers`), and optional offline-capable `CustomSkinLoader` sync.
-   - **Java & Performance** — Non-blocking Linux JVM discovery (Java 8/17/21/25/27+) and SHA-256-verified Eclipse Adoptium Temurin managed Java installation.
-   - **Content Sources, Network & Storage** — Provider management, owner-only `0600` optional CurseForge API key, Offline Mode, `Schema v9 (Healthy)`, live staging cleanup, and KohikoDE-safe `DirectoryOpener`.
-
-### Native Linux System Tray Integration (`v0.4.0`)
-- Uses native Qt 6 `QSystemTrayIcon` with the existing hikoLauncher logo — verified live in Arch Linux / KohikoDE's top bar under X11 (never a fake in-window tray).
-- **Gameplay Auto-Hide (`TrayVisibilityPolicy`):** Hides the main launcher window *only* after the actual Minecraft `QProcess::started` event fires (never during downloads, mod installs, Java downloads, or dialogs); keeps game/server supervision, downloads, and logging active while suspending idle UI refreshes; automatically restores on normal exit, launch failure, or crash; tracks multiple running games; respects manual restore/hide actions; falls back safely to window minimization when no desktop system tray is present; and requires explicit confirmation before quitting while any game, dedicated server, or active transaction is running (never silently terminating a dedicated server).
+   - **Independent Server Audit, Advisory Client Compatibility & Startup Diagnostics (`ServerCompatibilityDialog`, `ClientServerCompatDialog`, `LocalServersPage`):**
+     - **`Analyze Compatibility`** audits any existing dedicated server for accidentally installed client-only mods, missing/disabled dependencies, duplicates, version/loader mismatches, and unknown environments, proposing an explicit confirmed repair plan (blocked while server is running).
+     - **`Client Compatibility...`** provides diagnostic, advisory comparison between a selected client profile and a dedicated server (distinguishing matching common mods, client-only mods OK on client only, server-only mods OK on server only, version differences, and missing required mods without ever mutating client content).
+     - **Server Startup Failure Diagnostics:** Detects client-only mod crashes (`NoClassDefFoundError` / `InvalidEnvironmentException`), missing mods/dependencies, duplicate mod IDs, incompatible Java versions, port binding conflicts, memory errors, EULA rejections, and world/mod errors in server logs with one-click recovery actions.
+   - **Official Dedicated Server Installation & Supervision (`ServerInstallerService`, `ServerProcessManager`):** Official Mojang `server.jar` (SHA-1 verified), official Fabric server launcher (`fabric-server-launch.jar`), and official Forge/NeoForge `--installServer` processors (`@unix_args.txt nogui`); explicit Minecraft EULA (`https://aka.ms/MinecraftEULA`); loopback-only `127.0.0.1` + `online-mode=true` defaults; `QTcpServer` port conflict checks; round-trip `server.properties` preserving comments/unknown keys; bounded `1,500`-line console ring buffer + disk logs; Worlds management; and independent Server Mods management.
+4. **Settings** — Two-pane 15-category Settings featuring **General** (5 native Linux System Tray Integration preferences), **Accounts** (authentic 9-character default skins, perspective-correct Z-buffered 3D preview, custom PNG/HTTPS skins, optional `CustomSkinLoader` sync), **Java & Performance** (non-blocking Linux JVM discovery + verified Adoptium Temurin installer), and **Content Sources, Network & Storage** (`Schema v9 (Healthy)`, optional `0600` CurseForge API key, Offline Mode, staging cleanup, KohikoDE-safe `DirectoryOpener`).
 
 ### Data Safety, Privacy & Isolation
 - **No existing `~/.minecraft`, `~/.tlauncher`, Prism Launcher, system Java, or desktop-environment configuration files are ever modified or deleted.**
-- **Strict Client/Server Isolation:** Dedicated servers live independently under `<dataRoot>/servers/<server-uuid>/server/` (never sharing or symlinking client profile `mods/`, `config/`, or `saves/`). Server display names can be renamed without moving directories.
+- **Strict Client/Server Isolation:** Dedicated servers live independently under `<dataRoot>/servers/<server-uuid>/server/` (never sharing or symlinking client profile `mods/`, `config/`, or `saves/`). Source client profiles are never mutated during server creation, dependency resolution, or compatibility checks.
 - **Zero proprietary Minecraft textures or embedded API keys in the GPL repository or source archives.**
 - Default data is isolated in `~/.local/share/hikoLauncher-dev/` (`database/hiko.sqlite` **schema v9**, `servers/<uuid>/server/`, `profiles/<uuid>/`, `shared/`, `skins/`, `presets/`, `cache/`, `logs/`; overridable with `--data-dir <path>`).
 - **Zero web views & zero AI heuristics.**
@@ -52,7 +47,7 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build -j4
 ```
 
-### Run Automated Tests (121 Suites + 180-File Benchmark)
+### Run Automated Tests (133 Suites + Large-Profile 50–500 Mod Benchmarks)
 ```bash
 ctest --test-dir build --output-on-failure -V
 ```
@@ -70,19 +65,19 @@ ctest --test-dir build --output-on-failure -V
 
 ### Optional CLI Flags
 - `--data-dir <path>` — Use a completely isolated data, database, servers, profiles, cache, skins, secrets, and settings directory.
-- `--verify-tray <dir>` / `--verify-tray-notray <dir>` — Stage 4.0A native KohikoDE system tray & missing-tray fallback verification.
-- `--verify-m40d <dir>` — Stage 4.0D full multi-loader dedicated server, real multiplayer client connection, world/profile SHA-1 isolation & GUI verification (run inside `xvfb-run` with an isolated `--data-dir`).
+- `--verify-m41 <dir>` / `--verify-m41-gui <dir>` — Stage 4.1D real-mod classification, automatic server dependency resolution, 4-loader mixed-profile server + multiplayer client verification, visible-vs-hidden CPU % measurement & GUI screenshot runner (run inside `xvfb-run` with an isolated `--data-dir`).
+- `--verify-m40d <dir>` / `--verify-tray <dir>` / `--verify-tray-notray <dir>` — Milestone 4.0 dedicated server & native KohikoDE tray verification runners.
 - `--verify-sigchld [--test-managed-java25]` — Verify `SIGCHLD` normalization, Java discovery, and optional isolated managed Java 25 installation.
 - `--verify-m34 <dir>` / `--verify-m33 <dir>` / `--verify-m32 <dir>` / `--verify-m31 <dir>` / `--verify-browser <dir>` / `--verify-content <dir>` — Earlier milestone verification runners.
 
 ## Documentation Index
 
-- [ARCHITECTURE.md](ARCHITECTURE.md) — Complete `v0.4.0` architecture (dedicated server core services, `TrayVisibilityPolicy`, SQLite schema v9, skin renderer, dependency resolver)
+- [ARCHITECTURE.md](ARCHITECTURE.md) — Complete `v0.4.1` architecture (`ServerModClassifier`, `ServerCompatibilityService`, batched provider lookups, dedicated server services, `TrayVisibilityPolicy`, SQLite schema v9, skin renderer, dependency resolver)
 - [GUI_MAP.md](GUI_MAP.md) — Exact GUI location of every feature in the 4-tab layout + native system tray
 - [FEATURE_MATRIX.md](FEATURE_MATRIX.md) — Honest status matrix (Implemented vs Unit-Tested vs Planned vs Deferred)
-- [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) — Verified `v0.4.0` build, 121-suite test results, KohikoDE tray verification, 4-loader server + client multiplayer matrix, performance metrics, and honest limitations
+- [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) — Verified `v0.4.1` build, 133-suite test results, real-mod 4-loader classification & live multiplayer matrix, 50–500 mod benchmarks, visible vs hidden CPU % metrics, and honest limitations
 - [CHANGELOG.md](CHANGELOG.md) — Full milestone changelog
-- [HANDOFF.md](HANDOFF.md) — Fast-start handoff guide for Milestone 4.1+
+- [HANDOFF.md](HANDOFF.md) — Fast-start handoff guide for Milestone 4.2+
 - [AGENTS.md](AGENTS.md) — Repository rules and safety boundaries for coding agents
 
 ## License & Attribution

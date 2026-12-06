@@ -22,6 +22,7 @@
 #include "VerifyM34.h"
 #include "VerifyM40A.h"
 #include "VerifyM40D.h"
+#include "VerifyM41.h"
 #include "widgets/ProfileMediaManager.h"
 
 #include <QApplication>
@@ -56,12 +57,12 @@ int main(int argc, char* argv[]) {
 
     QApplication app(argc, argv);
     app.setApplicationName("hikoLauncher");
-    app.setApplicationVersion("0.4.0");
+    app.setApplicationVersion("0.4.1");
     app.setOrganizationName("hikoLauncher-dev");
     app.setDesktopFileName("org.hikolauncher.hikoLauncher");
 
     QCommandLineParser parser;
-    parser.setApplicationDescription("hikoLauncher — Native Linux-first Minecraft Launcher (v0.4.0)");
+    parser.setApplicationDescription("hikoLauncher — Native Linux-first Minecraft Launcher (v0.4.1)");
     parser.addHelpOption();
     parser.addVersionOption();
 
@@ -112,6 +113,12 @@ int main(int argc, char* argv[]) {
     QCommandLineOption verifyM40DOpt("verify-m40d",
                                      "Run Stage 4.0D full multi-loader dedicated server, real multiplayer client connection, world/profile isolation & GUI verification (run inside xvfb-run with isolated --data-dir).",
                                      "dir");
+    QCommandLineOption verifyM41Opt("verify-m41",
+                                    "Run Stage 4.1D real-mod classification, automatic dependency resolution, 4-loader mixed-profile server + client verification & CPU/GUI verification (run inside xvfb-run with isolated --data-dir).",
+                                    "dir");
+    QCommandLineOption verifyM41GuiOpt("verify-m41-gui",
+                                       "Run Stage 4.1D GUI screenshot verification only (run inside xvfb-run with isolated --data-dir).",
+                                       "dir");
     QCommandLineOption verifySigchldOpt("verify-sigchld",
                                         "Verify inherited SIGCHLD normalization, Java 21/25/27 detection, and optional isolated managed Java 25 installation.");
     QCommandLineOption testManagedJava25Opt("test-managed-java25",
@@ -122,6 +129,8 @@ int main(int argc, char* argv[]) {
     parser.addOption(verifyTrayOpt);
     parser.addOption(verifyTrayNoTrayOpt);
     parser.addOption(verifyM40DOpt);
+    parser.addOption(verifyM41Opt);
+    parser.addOption(verifyM41GuiOpt);
     parser.addOption(verifySigchldOpt);
     parser.addOption(testManagedJava25Opt);
     parser.addOption(dataDirOpt);
@@ -4112,6 +4121,18 @@ int main(int argc, char* argv[]) {
         const QString outDir40D = parser.value(verifyM40DOpt);
         QDir().mkpath(outDir40D);
         QTimer::singleShot(450, [&, outDir40D]() { runVerifyM40D(app, state, win, themeManager, outDir40D); });
+    }
+
+    if (parser.isSet(verifyM41Opt)) {
+        const QString outDir41 = parser.value(verifyM41Opt);
+        QDir().mkpath(outDir41);
+        QTimer::singleShot(450, [&, outDir41]() { runVerifyM41(app, state, win, themeManager, outDir41, false); });
+    }
+
+    if (parser.isSet(verifyM41GuiOpt)) {
+        const QString outDir41 = parser.value(verifyM41GuiOpt);
+        QDir().mkpath(outDir41);
+        QTimer::singleShot(450, [&, outDir41]() { runVerifyM41(app, state, win, themeManager, outDir41, true); });
     }
 
     return app.exec();

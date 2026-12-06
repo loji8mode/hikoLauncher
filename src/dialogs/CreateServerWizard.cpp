@@ -167,6 +167,7 @@ CreateServerWizard::CreateServerWizard(AppState* state,
         "Mod (Check = Include)", "Version", "Classification", "Proposed Action",
         "Dependencies", "Confidence", "Reason"
     });
+    m_modsTable->verticalHeader()->setVisible(false);
     m_modsTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     m_modsTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
     m_modsTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
@@ -1075,7 +1076,7 @@ void CreateServerWizard::updateStepUi() {
     };
     m_stepTitle->setText(titles.value(idx));
     m_backBtn->setEnabled(idx > 0);
-    m_nextBtn->setText(idx == 2 ? "Confirm & Create Server" : "Next →");
+    m_nextBtn->setText(idx == 2 ? "Confirm && Create Server" : "Next →");
     if (idx == 2) {
         const auto mode = static_cast<ServerCreationMode>(m_modeCombo->currentData().toInt());
         m_nextBtn->setEnabled(!(mode == ServerCreationMode::FromProfile && m_currentPlan.hasBlockingIssues()));

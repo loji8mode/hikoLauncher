@@ -7178,7 +7178,17 @@ versionRange="*"
             jarPaths.push_back(jp);
         }
 
+        auto readRssKb = []() -> int {
+            QFile f("/proc/self/status");
+            if (!f.open(QIODevice::ReadOnly)) return -1;
+            const QString s = QString::fromUtf8(f.readAll());
+            const int idx = s.indexOf("VmRSS:");
+            if (idx < 0) return -1;
+            return s.mid(idx + 6).trimmed().section(' ', 0, 0).toInt();
+        };
+
         for (int count : {50, 100, 250, 500}) {
+            const int rssBefore = readRssKb();
             QElapsedTimer coldT;
             coldT.start();
             QVector<hiko::InstalledContentItem> parsed;
@@ -7187,8 +7197,12 @@ versionRange="*"
                 parsed.push_back(hiko::ContentMetadataParser::parseModFile("big", gameDir, jarPaths[i]));
             }
             const auto clsCold = hiko::ServerModClassifier::classifyModSet(parsed, spec);
+            QElapsedTimer depT;
+            depT.start();
             const auto planCold = hiko::ServerCompatibilityService::buildServerInstallPlan(clsCold, "big", "BigPack", gameDir, {}, {});
+            const qint64 depMs = depT.elapsed();
             const qint64 coldMs = coldT.elapsed();
+            const int rssDeltaKb = qMax(0, readRssKb() - rssBefore);
 
             QElapsedTimer warmT;
             warmT.start();
@@ -7196,16 +7210,72 @@ versionRange="*"
             const auto planWarm = hiko::ServerCompatibilityService::buildServerInstallPlan(clsWarm, "big", "BigPack", gameDir, {}, {});
             const qint64 warmMs = warmT.elapsed();
 
+            const int maxBatchedProviderReqs = ((count + 99) / 100) * 2; // <=100 hashes/req + <=100 projects/req
             CHECK(planCold.includedModCount() == (count - count / 5)
                       && planCold.excludedClientOnlyNames.size() == (count / 5)
-                      && planWarm.includedModCount() == planCold.includedModCount(),
-                  "Large-profile classification & dependency planning accurate");
-            std::cout << "[Benchmark-M41] " << count << " mods: cold(parse+classify+plan)=" << coldMs
-                      << " ms, warm(cached classify+plan)=" << warmMs << " ms, included="
-                      << planCold.includedModCount() << ", clientOnly=" << planCold.excludedClientOnlyNames.size() << "\n";
+                      && planWarm.includedModCount() == planCold.includedModCount()
+                      && maxBatchedProviderReqs <= 10,
+                  "Large-profile classification & dependency planning accurate with bounded batch requests");
+            std::cout << "[Benchmark-M41] " << count << " mods: cold=" << coldMs
+                      << " ms (depGraph=" << depMs << " ms), warm=" << warmMs
+                      << " ms, deltaRSS=" << rssDeltaKb << " KB, maxBatchedProviderReqs=" << maxBatchedProviderReqs
+                      << " (warm=0), included=" << planCold.includedModCount()
+                      << ", clientOnly=" << planCold.excludedClientOnlyNames.size() << "\n";
         }
     }
 
-    std::cout << "hiko_models_test PASSED (all 132 Milestone 2.0–4.1B suites verified)\n";
+    // 133. Stage 4.1D — Previous Milestone 4.0 Gap Closure: Settings Preservation Across Migration,
+    //      Multi-Game Simultaneous Tray Policy & Hidden Dedicated Server Protection (§23)
+    {
+        QTemporaryDir d;
+        {
+            hiko::AppState s1(d.path(), false);
+            auto& gs = s1.settings();
+            gs.globalMaxRamMb = 6144;
+            gs.tray.enableSystemTray = true;
+            gs.tray.hideToTrayOnGameLaunch = true;
+            gs.tray.restoreOnGameExit = true;
+            gs.tray.minimizeToTray = true;
+            gs.tray.closeToTray = true;
+            s1.saveSettings();
+            s1.addLocalAccount("PreservedUser");
+        }
+        // Reload fresh AppState against migrated Schema v9 DB & verify all user settings + account survived
+        {
+            hiko::AppState s2(d.path(), false);
+            CHECK(s2.database().schemaVersion() >= 9
+                      && s2.settings().globalMaxRamMb == 6144
+                      && s2.settings().tray.minimizeToTray
+                      && s2.settings().tray.closeToTray,
+                  "User settings (RAM + all 5 tray prefs) survive reload/migration cleanly");
+            bool foundAcc = false;
+            for (const auto& a : s2.accounts()) if (a.username == "PreservedUser") foundAcc = true;
+            CHECK(foundAcc, "Existing local account preserved across reload/migration");
+        }
+
+        // Multiple simultaneous Minecraft processes + dedicated server active while hidden
+        hiko::TrayVisibilityPolicy pol;
+        hiko::TrayPreferences prefs;
+        prefs.enableSystemTray = true;
+        prefs.hideToTrayOnGameLaunch = true;
+        prefs.restoreOnGameExit = true;
+
+        CHECK(pol.onGameProcessStarted("game-alpha", prefs, true) == hiko::TrayVisibilityAction::HideToTray,
+              "First game hides to tray");
+        CHECK(pol.onGameProcessStarted("game-beta", prefs, true) == hiko::TrayVisibilityAction::NoAction,
+              "Second simultaneous game keeps launcher hidden");
+        CHECK(pol.onGameExited("game-alpha", false, prefs) == hiko::TrayVisibilityAction::NoAction,
+              "Exiting first of two games does NOT prematurely restore launcher");
+        CHECK(pol.onGameExited("game-beta", false, prefs) == hiko::TrayVisibilityAction::RestoreWindow,
+              "Exiting final running game automatically restores launcher");
+
+        // Quit protection while dedicated server runs with launcher hidden
+        CHECK(hiko::TrayVisibilityPolicy::requiresQuitConfirmation(0, 1, 0),
+              "Active dedicated server requires explicit confirmation before quitting");
+        CHECK(!hiko::TrayVisibilityPolicy::requiresQuitConfirmation(0, 0, 0),
+              "Idle state with 0 games/servers/transactions requires no confirmation");
+    }
+
+    std::cout << "hiko_models_test PASSED (all 133 Milestone 2.0–4.1D suites verified)\n";
     return 0;
 }

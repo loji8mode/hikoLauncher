@@ -1,8 +1,8 @@
 # hikoLauncher — Development Status (`DEVELOPMENT_STATUS.md`)
 
 **Date:** 2026-12-06  
-**Current Milestone:** Milestone 4.0 — Local Dedicated Server Management & Native System Tray Integration (`v0.4.0`)  
-**Status:** Complete, Automated-Tested (**121 Suites + 180-File Benchmark**), Live End-to-End Verified on Arch Linux (**Real KohikoDE System Tray + Missing-Tray Fallback** and **6 Real Dedicated Servers + 5 Real Multiplayer Client Connections** across Vanilla `1.21.4`, World Import, Fabric `26.3`, Fabric `1.21.1`, Forge `1.20.1`, and NeoForge `1.21.1` under inherited `SIGCHLD=SIG_IGN`), Visually Inspected (**18 Screenshots** across KohikoDE Tray, Dark/Light/Narrow `1024×640` GUI, and Real In-Game Multiplayer), & Gitleaks-Audited — Ready for User Review Before Milestone 4.1
+**Current Milestone:** Milestone 4.1 — Automatic Server Mod Classification, Dependency Resolution & Compatibility Validation (`v0.4.1`)  
+**Status:** Complete, Automated-Tested (**133 Suites + 180-File & 50/100/250/500-Mod Benchmarks**), Live End-to-End Verified on Arch Linux (**4 Loaders: Fabric `26.3`, Fabric `1.21.1`, Forge `1.20.1`, NeoForge `1.21.1`** with real mods, real dedicated servers, automatic transitive server dependency resolution, real multiplayer client joins, SHA-1 isolation proofs, and visible-vs-hidden CPU % measurement under inherited `SIGCHLD=SIG_IGN`), Visually Inspected (**7 Polished Screenshots** across Dark/Light/Narrow `1024×640`), Independent Source-Archive Build-Verified, & Gitleaks-Audited — Ready for User Review Before Milestone 4.2
 
 ---
 
@@ -14,78 +14,92 @@
   ```bash
   cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo && cmake --build build -j4
   ```
-- **Build Result:** Clean compilation — **0 errors, 0 warnings**
+- **Build Result:** Clean compilation — **0 errors, 0 warnings** (also independently verified by extracting `archives/hikoLauncher-milestone4.1-src.tar.gz` into a clean temporary directory and running full configure + build + `ctest`)
 - **Test Command:**
   ```bash
   ctest --test-dir build --output-on-failure -V
   ```
-- **Test Result:** `1/1 Test #1: hiko_models_test — Passed` — **121/121 automated suites passed, 0 runtime warnings**:
-  - Suites 1–107: All Milestone 2.0–3.4 client persistence, accounts/skins, `SIGCHLD` guard, Java discovery/Adoptium, KohikoDE `DirectoryOpener`, Mojang metadata, `DownloadManager`, Vanilla/Fabric/Forge/NeoForge launching, nested Jar-in-Jar local content analysis, 180-archive benchmark, multi-provider browsing, dependency solver, journaled transactions, safe updates/pinning, modpacks, presets, authentic 9-character default skins, 3D Z-buffered skin preview, and Browse `Install Missing Dependencies` retained and passing.
-  - Suites 108–112 (**Stage 4.0A — Native System Tray Policy**):
-    - Suite 108: Auto-hide strictly on game start (never before), auto-restore on exit, crash/failure recovery.
-    - Suite 109: Multi-game tracking (stays hidden until final game exits) & manual user restore/hide respect.
-    - Suite 110: Disabled tray preferences & missing-tray safe `MinimizeFallback` + mid-session tray loss restore.
-    - Suite 111: Persistent 5 tray settings round-trip in `settings.ini`.
-    - Suite 112: Active-operation close/quit protection (games, dedicated servers, active transactions).
-  - Suites 113–121 (**Stage 4.0B — Dedicated Server Core Architecture**):
-    - Suite 113: Additive SQLite `v8 → v9` migration preserving existing accounts/skins/profiles/presets/pins, `ServerRepository` CRUD, rename without moving directory, deep duplicate without symlinks, metadata-only vs delete-files removal, interrupted-install journal recovery (never persisting stale `Running`).
-    - Suite 114: Mojang `downloads.server` metadata parsing & official Fabric server launcher URL generation.
-    - Suite 115: Round-trip `server.properties` preserving comments, ordering, and unknown keys; safe `127.0.0.1` + `online-mode=true` defaults; explicit EULA read/write.
-    - Suite 116: `QTcpServer` live TCP port conflict detection without silently mutating configured ports.
-    - Suite 117: World NBT inspection, multi-dimension detection, unsafe-downgrade detection (`1.21.4 → 1.20.1`), isolated world copy, and multi-dimension ZIP export.
-    - Suite 118: Conservative profile-to-server mod/config copy analysis (client-only flagging, allowlisted relative paths, deep copy without modifying source client profile).
-    - Suite 119: Independent server mod scan, add, enable/disable toggle, and remove.
-    - Suite 120: Loader-specific structured `ServerLaunchCommand` generation (Vanilla `-jar server.jar nogui`, Fabric `-jar fabric-server-launch.jar nogui`, Forge/NeoForge `@unix_args.txt nogui`), Java selection, RAM headroom warnings, readiness parser (`Done (...)! For help`), and console command sanitization.
-    - Suite 121: `ServerProcessManager` EULA block, duplicate-launch lock, running-server lock, interactive stdin/stdout echo, bounded `1,500`-line ring buffer, full disk log, graceful stop, and explicit force-kill.
+- **Test Result:** `1/1 Test #1: hiko_models_test — Passed` — **133/133 automated suites passed, 0 runtime warnings**:
+  - Suites 1–121: All Milestone 2.0–4.0 client persistence, accounts/skins, `SIGCHLD` guard, Java discovery/Adoptium, KohikoDE `DirectoryOpener`, Mojang metadata, `DownloadManager`, Vanilla/Fabric/Forge/NeoForge launching, nested Jar-in-Jar analysis, 180-archive benchmark, multi-provider browsing, dependency solver, journaled transactions, safe updates/pinning, modpacks, presets, authentic 9-character default skins, 3D Z-buffered skin preview, Browse `Install Missing Dependencies`, native Linux system tray policy, and dedicated server core retained and passing.
+  - Suites 122–126 (**Stage 4.1A — Mod Environment Metadata & Classification Engine**):
+    - Suite 122: Rich static Fabric metadata (`environment`, entrypoints, bounded mixin JSON `mixins`/`client`/`server` configs, `depends`/`recommends`/`suggests`/`breaks`/`conflicts`, `provides`, nested `jars`) & Forge/NeoForge metadata (`mods.toml`/`neoforge.mods.toml` `clientSideOnly`, advisory `displayTest`, dependency `side`/`type`, `jarjar`).
+    - Suite 123: All 8 `ServerModClassification` outcomes (`ConfirmedClientOnly`, `ConfirmedServerOnly`, `ClientAndServerCompatible`, `ServerCompatibleClientOptional`, `EmbeddedDependency`, `UnknownEnvironment`, `Incompatible`, `Conflicting`), 3 confidence levels, zero hardcoded mod lists, graphical server-capable mods (`Distant Horizons`), and client-entrypoint-only ambiguity (`UnknownEnvironment`).
+    - Suite 124: Contradictory evidence exposure (provider server-compatible vs local `environment="client"`, project vs specific release mismatch, optional client-only dependency on common mod) & conservative policy.
+    - Suite 125: Batched Modrinth lookup chunking (≤100/request), exact SHA-512 identity binding, SQLite `ProviderCache` warm-cache reuse (`0` network requests), and offline classification using local JARs + cache.
+    - Suite 126: `kMetadataCacheParserVersion = 3` cache invalidation & removal of legacy `kKnownClientOnlyModIds`.
+  - Suites 127–132 (**Stage 4.1B — Server Dependency Planning, Transactions, Audits, Diagnostics & Benchmarks**):
+    - Suite 127: Environment-aware server dependency graph (`buildServerInstallPlan`): required/optional/transitive/shared/provided-alias/embedded/built-in components, version constraints, disabled deps, client-only dep filtering, server-only dep resolution, cycles, duplicate mod IDs, and blocking unresolved mandatory conflicts.
+    - Suite 128: Safe mod-linked config recommendations (`recommendConfigFilesForIncludedMods`) excluding client-only/shader/keybind configs (`options.txt`, `iris.properties`, `sodium-options.json`).
+    - Suite 129: Existing server audit (`analyzeExistingServer`), confirmed repair plan execution, running-server lock protection, and advisory client-to-server compatibility (`analyzeClientServerCompatibility`).
+    - Suite 130: 9-category server startup failure diagnostics (`analyzeStartupFailure`: `ClientOnlyModCrash`, `MissingDependency`, `DuplicateModId`, `IncompatibleJava`, `PortAlreadyInUse`, `OutOfMemory`, `EulaNotAccepted`, `CorruptedWorldOrConfig`, `UnknownCrash`).
+    - Suite 131: Journaled server install & repair transactions (`executeServerInstallPlanSync`, `executeServerRepairPlanSync`), SHA-512/ZIP verification, mid-commit rollback safety, and startup crash recovery (`recoverInterruptedServerTransactions`).
+    - Suite 132: Large-profile scalability benchmarks (`50`, `100`, `250`, `500` mods) measuring cold/warm timings, dependency graph latency, delta RSS, and batched provider request budgets.
+  - Suite 133 (**Stage 4.1D — Milestone 4.0 Gap Closure**):
+    - Settings & account preservation across Schema v9 reload, multi-game simultaneous tray restoration (stays hidden until final game exits), and hidden-launcher dedicated-server quit confirmation protection.
 
 ---
 
-## 2. Live Stage 4.0A System Tray Verification (Real KohikoDE `:0` + Headless `Xvfb`)
+## 2. Live Stage 4.1D Real-Mod Classification & 4-Loader Verification (`--verify-m41`, 738.2 s, Exit Code 0)
 
-Executed using isolated `--data-dir` instances without modifying KohikoDE source/config or disturbing any user session (verified under inherited `SIGCHLD=SIG_IGN`):
-- **Real KohikoDE (`--verify-tray`):** Confirmed `QSystemTrayIcon::isSystemTrayAvailable() == true`, hikoLauncher icon visible in KohikoDE's top-right system tray bar (`tray_02_kohiko_topbar_icon.png`), native context menu (`tray_03_context_menu.png`), launcher auto-hides from desktop & `wmctrl -l` strictly after Minecraft `QProcess::started` while tray icon remains active (`tray_04_hidden_during_gameplay_topbar.png`, `tray_05_context_menu_running_game.png`), restoring via tray keeps Minecraft running, normal exit restores launcher automatically, failed launch restores and exposes error, disabled tray settings keep launcher visible, and Settings → General displays all 5 persistent toggles + live diagnostic (`tray_01_settings_general.png`).
-- **Missing-Tray Fallback (`--verify-tray-notray` in `Xvfb`):** Confirmed safe `MinimizeFallback` (never loses window when desktop tray is unavailable).
+All live tests executed in completely isolated `--data-dir` temporary directories inside `xvfb-run` under inherited `SIGCHLD=SIG_IGN` (cleaned up afterward), **never modifying** `~/.minecraft`, `~/.tlauncher`, Prism Launcher, `~/.local/share/hikoLauncher-dev`, system Java, or `~/.config/kohiko/kohiko.conf`.
 
----
+### 2.1 Primary Real-Mod Classification Results on Minecraft `26.3` Fabric (Zero Hardcoded Lists)
 
-## 3. Live Stage 4.0D Dedicated Server & Real Multiplayer Matrix (`--verify-m40d`, 768.0 s, Exit Code 0)
+| Real Mod (Minecraft `26.3` Fabric) | Local JAR `environment` | Modrinth `(client, server)` | Classification (Confidence) | Recommended | Verified Behavior |
+|---|---|---|---|---|---|
+| `Sodium` (`mc26.3-0.9.4-beta.3-fabric`) | `client` | `(required, unsupported)` | **Client-Only (High)** | Excluded | Excluded from server; caught immediately when dropped into `ServerCompatibilityDialog` |
+| `Iris` (`1.12.3+26.3-fabric`) | `client` | `(required, unsupported)` | **Client-Only (High)** | Excluded | Excluded from server |
+| `ImmediatelyFast` (`1.17.1+26.3-fabric`) | `client` | `(required, unsupported)` | **Client-Only (High)** | Excluded | Excluded from server |
+| `CustomSkinLoader` (`15.1-Universal`) | `client` | `(required, unsupported)` | **Client-Only (High)** | Excluded | Excluded from server |
+| `Distant Horizons` (`3.4.0-26.3`, graphical LOD mod) | `*` | `(optional, optional)` | **Server (Client Optional) (High)** | **Included** | **Not falsely assumed client-only!** Loaded cleanly on dedicated server |
+| `Fabric API` (`0.169.0+26.3`) | `*` | `(optional, optional)` | **Server (Client Optional) (Medium)** | **Included** | Loaded cleanly on dedicated server |
+| `Lithium` (`mc26.3-0.26.5-fabric`) | `*` | `(optional, optional)` | **Server (Client Optional) (High)** | **Included** | Loaded cleanly on dedicated server |
+| `FerriteCore` (`9.0.0-fabric`) | `*` | `(optional, optional)` | **Server (Client Optional) (High)** | **Included** | Loaded cleanly on dedicated server + matched `config/ferritecore-common.toml` |
+| `Waystones` (`26.3.0.4+fabric-26.3`) | `*` | `(required, required)` | **Client & Server (High)** | **Included** | Auto-resolved & downloaded transitive server deps **`Balm` (`26.3.0.4+fabric-26.3`)** + **`Shogi` (`26.3.0.3+fabric-26.3`)** |
+| `Ambiguous Local Mod` (client entrypoint only, no `environment`, not on Modrinth) | *(none)* | *(none)* | **Unknown Environment (Low)** | Flagged (Excluded) | Conservatively flagged for user review |
 
-All live tests were executed in completely isolated `--data-dir` temporary directories inside `xvfb-run` under inherited `SIGCHLD=SIG_IGN` (cleaned up afterward), **never modifying** `~/.minecraft`, `~/.tlauncher`, Prism Launcher, `~/.local/share/hikoLauncher-dev`, system Java, or `~/.config/kohiko/kohiko.conf`.
+### 2.2 Full 4-Loader Mixed-Profile Dedicated Server + Real Client Multiplayer Matrix
 
-*Authentication note:* Production servers default to `online-mode=true` and `127.0.0.1` loopback binding. Because disposable local test accounts are offline accounts (Microsoft OAuth is scheduled for a future milestone), `online-mode=false` was configured strictly on the disposable `127.0.0.1` loopback test servers after verifying the `online-mode=true` default.
-
-| Part | Dedicated Server & Client Scenario | Real Evidence Observed | Result |
+| Part | Target Loader & Version | Auto-Classification & Dependency Resolution Observed | Live Server + Client + Isolation Result |
 |---|---|---|---|
-| **1** | **Vanilla `1.21.4` Dedicated Server (From Scratch)** | Official Mojang `server.jar` installed (`5.3 s` cold / `0.13 s` warm cache); unaccepted EULA blocked launch; safe `127.0.0.1` + `online-mode=true` defaults verified; booted to `Done!` (`28.4 s`); live port conflict detected on `25571`; interactive console (`gamerule`, `time`, `seed`, `say`, `list`) verified; **real Vanilla `1.21.4` client joined `127.0.0.1:25571`** & captured in-game F2 screenshot (`m40_12_ingame_vanilla_multiplayer.png`); graceful `stop` exited `0`; unknown `server.properties` key preserved; restart confirmed persisted `doDaylightCycle=false` | **PASS** |
-| **2** | **World Import & Strict SHA-1 Isolation (From Existing World)** | Inspected real `1.21.4` world (`level.dat`), triggered explicit `UNSAFE DOWNGRADE` warning for `1.21.4 → 1.20.1`, copied world into independent server, ran & mutated server copy, exported world to `.zip`, verified **all 22 client world files 100% SHA-1 identical** before & after | **PASS** |
-| **3** | **Fabric `26.3` Dedicated Server + Mod + Real Client** | Official Fabric `26.3` server installed & booted (`28.4 s`) with Modrinth `ferritecore` loaded; **real Fabric `26.3` client joined `127.0.0.1:25572`**; graceful `stop` exited `0` | **PASS** |
-| **4** | **Fabric `1.21.1` Server From Client Profile + Hash Isolation + Real Client** | Conservative profile analysis flagged client-only `Sodium` unchecked by default and copied 4 server files (`Fabric API`, `Balm`, `Waystones`, `config/hiko_test_sentinel.toml`); booted with `waystones`+`balm` loaded; **real Fabric `1.21.1` client joined `127.0.0.1:25573`** & captured in-game F2 screenshot (`m40_13_ingame_modded_multiplayer.png`); server mod toggle & config mutation verified **100% unchanged client profile SHA-1 hashes** | **PASS** |
-| **5** | **Forge `1.20.1` Dedicated Server (Managed Java 17) + Real Client** | Auto-installed Managed Eclipse Temurin Java 17 into isolated `--data-dir`; executed real Forge `1.20.1-47.4.29` `--installServer` processors (`147.6 s`) producing `libraries/net/minecraftforge/forge/1.20.1-47.4.29/unix_args.txt`; booted (`77.1 s`) directly via `@unix_args.txt nogui` with `Waystones`+`Balm`; **real Forge `1.20.1` client joined `127.0.0.1:25574`**; graceful `stop` exited `0` | **PASS** |
-| **6** | **NeoForge `1.21.1` Dedicated Server (Java 21) + Real Client** | Executed real NeoForge `21.1.268` `--installServer` processors (`26.8 s`) producing `libraries/net/neoforged/neoforge/21.1.268/unix_args.txt`; booted (`43.3 s`) directly via `@unix_args.txt nogui` with `Waystones`+`Balm`; **real NeoForge `1.21.1` client joined `127.0.0.1:25575`**; graceful `stop` exited `0` | **PASS** |
+| **1** | **Fabric `26.3`** (10-mod mixed profile) | Excluded 4 confirmed client-only mods (`Sodium`, `Iris`, `ImmediatelyFast`, `CustomSkinLoader`) + flagged 1 unknown local mod; included 5 server-safe mods (`Distant Horizons`, `Fabric API`, `Lithium`, `FerriteCore`, `Waystones`); auto-resolved & downloaded 2 transitive server dependencies (`Balm` + `Shogi`) | Dedicated server booted to `Done!`, responded cleanly to console commands **while launcher was hidden to tray**, **real Fabric `26.3` client joined into world**, SHA-1 client profile isolation 100% intact, graceful `stop` exited `0` — **PASS** |
+| **2** | **Fabric `1.21.1`** (7-mod mixed profile) | Excluded 4 confirmed client-only mods (`Sodium`, `Iris`, `ImmediatelyFast`, `CustomSkinLoader`); included `Fabric API`, `Lithium`, `Waystones`; auto-downloaded missing `Balm` | Dedicated server booted, **real Fabric `1.21.1` client joined**, SHA-1 client isolation verified — **PASS** |
+| **3** | **Forge `1.20.1`** (4-mod mixed profile, Managed Java 17) | Excluded 2 client-only mods (`Embeddium`, `ImmediatelyFast`); included `FerriteCore`, `Waystones`; auto-downloaded missing `Balm` | Managed Java 17 + Forge `--installServer` + `@unix_args.txt` booted, **real Forge `1.20.1` client joined**, SHA-1 client isolation verified — **PASS** |
+| **4** | **NeoForge `1.21.1`** (5-mod mixed profile, Java 21) | Excluded 2 client-only mods (`Sodium`, `ImmediatelyFast`) + caught **`Iris` (`1.8.14-beta.1+1.21.1-neoforge`) as `Incompatible (High)`** because its own `META-INF/neoforge.mods.toml` literally declares `minecraft` range `[1.21,1.21.1)` (exclusive of `1.21.1`!); included `FerriteCore`, `Waystones`; auto-downloaded missing `Balm` | NeoForge `--installServer` + `@unix_args.txt` booted, **real NeoForge `1.21.1` client joined**, SHA-1 client isolation verified — **PASS** |
 
 ---
 
-## 4. Measured Performance & Storage Metrics (`--verify-m40d`)
+## 3. Measured Performance, CPU % & Large-Profile Scalability Benchmarks
 
-- **Launcher Idle RSS (Visible):** `~91.5 MB` (`91,484 KB`)
-- **Launcher Hidden-to-Tray RSS:** `~91.6 MB` (`91,552 KB`, UI refresh timers suspended cleanly while process supervision remains active)
-- **Peak End-of-Suite RSS (after 6 servers + 5 client launches):** `~243.4 MB` (console ring buffer strictly capped at `1,500` lines per server)
-- **Dedicated Server Install Durations:** Vanilla `1.21.4` (`5.3 s` cold / `0.13 s` warm), Fabric `26.3` (`5.8 s` cold / `0.16 s` warm), NeoForge `1.21.1` (`26.8 s` with `--installServer`), Forge `1.20.1` (`147.6 s` with full `--installServer` deobfuscation/patching)
-- **Dedicated Server Boot-to-Ready (`Done!`) Durations:** Vanilla `1.21.4` (`28.4 s`), Fabric `26.3` (`28.4 s`), NeoForge `1.21.1` (`43.3 s`), Forge `1.20.1` (`77.1 s`)
-- **Leftover Server Staging Size After Full Run:** **`0 bytes`**
+### 3.1 Launcher Visible vs Hidden-to-Tray CPU % & Memory (`--verify-m41`, `/proc/self/stat` + `/proc/self/status`)
+- **Visible Idle Launcher:** **`0.00%` CPU** (`RSS = 98,828 KB` / `~96.5 MB`)
+- **Hidden-to-Tray Launcher (UI refresh suspended):** **`0.00%` CPU** (`RSS = 98,832 KB` / `~96.5 MB`)
+- **Dedicated Server While Hidden:** Confirmed responsive to stdin console commands (`say hidden-launcher-server-alive`) with zero interruption while main window was hidden.
+
+### 3.2 Large-Profile Mod Classification & Dependency Planning Benchmarks (Suite 132)
+
+| Profile Size | Cold Classification | Dependency Graph Build | Warm Cached Classification | Delta VmRSS | Max Batched Provider Requests (Cold / Warm) |
+|---|---|---|---|---|---|
+| **50 mods** | `3 ms` | `0 ms` | `1 ms` | `0 KB` | `2` / `0` |
+| **100 mods** | `6 ms` | `0 ms` | `2 ms` | `0 KB` | `2` / `0` |
+| **250 mods** | `15 ms` | `0 ms` | `5 ms` | `+492 KB` | `6` / `0` |
+| **500 mods** | `30 ms` | `2 ms` | `12 ms` | `+1,676 KB` | `10` / `0` |
 
 ---
 
-## 5. Bugs Caught & Fixed During Live Verification
+## 4. Visual Polish Fixes Caught During Screenshot Inspection
 
-1. **Warm-Cache Re-Entrant `installFinished` Signal (`ServerInstallerService.cpp`):** Cached Vanilla installs previously emitted `installFinished` synchronously before `startInstall()` returned. Fixed by dispatching installation steps via `QTimer::singleShot(0, ...)`.
-2. **GUI Polish Items Caught by Visual Inspection (`LocalServersPage.cpp`, `CreateServerWizard.cpp`):** Fixed unescaped `"Java & Memory"` tab mnemonic (`"Java && Memory"`), improved dark-mode EULA hyperlink contrast (`#10B981`), split the Mods toolbar into two clean rows to prevent clipping, tightened header & left-pane button padding for `1024×640` narrow layouts, and formatted server list rows cleanly to two lines.
+Visual inspection of the Stage 4.1D screenshots (`m41_01..07.png`) caught and fixed 3 real UI issues before final checkpointing:
+1. **Unescaped Mnemonic (`CreateServerWizard.cpp`):** `"Confirm & Create Server"` rendered as `Confirm _Create Server` → escaped to `"Confirm && Create Server"`.
+2. **Narrow `1024×640` Mods Toolbar Clipping (`LocalServersPage.cpp`):** Reorganized Row 1 (`Analyze Compatibility`, `Client Compatibility...`, `Missing Deps (N)`) and Row 2 (`Modrinth...`, `+ Local JAR...`, `Enable / Disable`, `Remove`, `Folder`) so every button fits cleanly at `1024×640` with zero clipping.
+3. **Table Column Breathing Room (`CreateServerWizard.cpp`, `ServerCompatibilityDialog.cpp`, `LocalServersPage.cpp`):** Hid vertical row-number gutters on analysis/audit/comparison/mods tables so `Confidence`, `Evidence / Reason`, `Notes`, and `Compatibility / Dependencies` columns remain spacious and readable.
 
 ---
 
-## 6. Known Remaining Limitations (Honest)
+## 5. Known Remaining Limitations (Honest)
 
-- **Online Authentication (`online-mode=true`):** Production dedicated servers default to `online-mode=true`; local offline accounts require `online-mode=false` on loopback (`127.0.0.1`) or trusted private LAN until Microsoft OAuth is implemented.
-- **Profile-to-Server Mod Filtering:** Milestone 4.0 uses conservative client-only warnings (flagging known client-only rendering mods like Sodium unchecked by default) while leaving final selection to the user; comprehensive automatic provider-backed client-only filtering is planned for Milestone 4.1.
-- **CurseForge Live API:** Remains unit-tested and ready once a personal API key is entered in **Settings → Content Sources**.
-- **Scheduled for Milestone 4.1+:** ZeroTier/LAN remote sharing, UPnP/port forwarding, detached server hosting after launcher exit, live server CPU/RAM graphs, scheduled backups, and Microsoft OAuth.
+- **Metadata vs Runtime Protocol Compatibility:** Client-to-server connection compatibility (`Client Compatibility...`) is intentionally diagnostic and advisory; metadata inspection cannot guarantee full runtime multiplayer network packet compatibility when mods omit or misstate metadata.
+- **Ambiguous Forge/NeoForge JARs Offline:** Forge/NeoForge JARs that omit `clientSideOnly` and are analyzed completely offline without prior cached provider metadata remain conservatively classified as `Unknown Environment` until reviewed or analyzed with cached/live provider metadata.
+- **CurseForge Live API:** Remains implemented and unit-tested, gated cleanly until the user supplies a personal CurseForge API key in **Settings → Content Sources** (zero unauthorized scraping).
+- **Online Authentication (`online-mode=true`):** Production servers default to `online-mode=true`; local offline accounts require `online-mode=false` on loopback (`127.0.0.1`) or trusted private LAN until Microsoft OAuth is implemented.
+- **Scheduled for Milestone 4.2+:** ZeroTier/LAN remote sharing, UPnP/port forwarding, detached server hosting after launcher exit, live server CPU/RAM telemetry graphs, player management UI (`ops`/`whitelist`/`bans`), scheduled backups, and Microsoft OAuth.

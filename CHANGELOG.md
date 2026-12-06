@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.4.1] — 2026-12-06 — Milestone 4.1: Automatic Server Mod Classification, Dependency Resolution & Compatibility Validation
+
+### Added
+- **Evidence-Based Server Mod Classification Engine (`ServerModClassifier.h/.cpp`, `ContentMetadataParser.cpp`, `ModrinthProvider.h/.cpp`):**
+  - Replaced legacy hardcoded client-only mod ID list (`kKnownClientOnlyModIds`) with a strictly evidence-based, zero-hardcoded-list classifier supporting all **8 outcomes** (`ConfirmedClientOnly`, `ConfirmedServerOnly`, `ClientAndServerCompatible`, `ServerCompatibleClientOptional`, `EmbeddedDependency`, `UnknownEnvironment`, `Incompatible`, `Conflicting`), **3 confidence levels** (`High`, `Medium`, `Low`), structured `ClassificationEvidence` audit trails, and explicit contradictory-evidence exposure with conservative defaults.
+  - Upgraded static JAR metadata inspection (`parserVersion = 3`) for **Fabric** (`fabric.mod.json` `environment`, `entrypoints`, bounded mixin JSON config `mixins`/`client`/`server` inspection, `depends`/`recommends`/`suggests`/`breaks`/`conflicts`, `provides`, nested `jars`) and **Forge/NeoForge** (`mods.toml`/`neoforge.mods.toml` `clientSideOnly`, advisory `displayTest`, dependency `side`/`type`, `jarjar`, Maven ranges) without ever executing mod code.
+  - Added batched, SQLite `ProviderCache`-backed Modrinth lookups (`POST /v2/version_files` + `GET /v2/projects?ids=[...]`, chunked ≤100 per request, verified by exact SHA-512 hash, offline-capable with `0` network requests on cache hit).
+- **Environment-Aware Server Dependency Planning, Transactional Execution, Server Audit & Startup Diagnostics (`ServerCompatibilityService.h/.cpp`, `AppState.h/.cpp`):**
+  - Re-evaluates dependencies strictly against the **planned server mod set**, ignoring client-only dependency edges and built-in loader components, honoring embedded JARs & Fabric `provides`, auto-resolving transitive server-only dependencies (e.g., `Balm` + `Shogi` for `Waystones` on Fabric `26.3`), blocking unresolved mandatory conflicts, and recommending only safe mod-linked server/common config files.
+  - Implemented `QSaveFile`-journaled server install & repair transactions (`executeServerInstallPlanSync`, `executeServerRepairPlanSync`) with SHA-512/SHA-1 & ZIP/JAR checks, backup-before-replace rollback, and startup crash recovery (`recoverInterruptedServerTransactions`).
+  - Implemented existing server compatibility audit (`analyzeExistingServer`) with confirmed repair plans (blocked on running servers), advisory client-to-server connection comparison (`analyzeClientServerCompatibility`), and 9-category server startup failure diagnostics (`analyzeStartupFailure`).
+- **Upgraded Server Creation Wizard & Compatibility UI (`CreateServerWizard.*`, `ServerCompatibilityDialog.*`, `LocalServersPage.*`):**
+  - Upgraded **Create from Existing Client Profile** with a live 7-column automatic analysis table, 7 filters, quick actions (`Select Recommended`, `Exclude Client-Only`, `Review Unknown`, `Resolve Missing Deps`, `Re-Analyze`), manual override warnings, safe config recommendations, and complete **Step 3 Installation Plan Confirmation** (copied mods, provider downloads, excluded client-only mods, configs, conflicts, estimated download & storage usage).
+  - Added **`Analyze Compatibility`** (`ServerCompatibilityDialog`), **`Client Compatibility...`** (`ClientServerCompatDialog`), and the actionable **`ServerStartupDiagnostic`** banner in **Local Servers** without changing the approved 4-tab layout.
+- **Automated Tests, Benchmarks & Verification Harness (`tests/test_models.cpp`, `src/VerifyM41.h/.cpp`):**
+  - Expanded automated suite from 121 to **133 suites** (`0` compiler warnings, `0` runtime warnings), including large-profile benchmarks (**50 / 100 / 250 / 500 mods** — `30 ms` cold / `12 ms` warm at 500 mods) and Milestone 4.0 verification gap closures (Suite 133).
+  - Added `--verify-m41` and `--verify-m41-gui` verification runners.
+
+### Fixed
+- Fixed UI polish items caught by visual inspection across Dark, Light, and `1024×640` layouts (`Confirm && Create Server` mnemonic escaping in `CreateServerWizard`, non-clipping two-row Mods toolbar in `LocalServersPage`, and hidden row-number gutters on analysis/audit/comparison tables).
+
+### Verified Live (Arch Linux / KohikoDE — 7 Visually Inspected Screenshots)
+- Verified actual visible vs hidden-to-tray launcher CPU (`0.00%` / `0.00%`, RSS `~96.5 MB`) and confirmed dedicated servers keep operating and answering console commands while hidden.
+- Verified real-mod classification (zero hardcoded lists), automatic transitive dependency resolution, strict SHA-1 client profile isolation, server boot, and real Minecraft client multiplayer connections across **Fabric `26.3`** (10-mod mixed profile including `Distant Horizons` classified Server Client-Optional + `Waystones` auto-downloading `Balm` & `Shogi` + 4 client-only mods excluded + 1 unknown local mod flagged), **Fabric `1.21.1`**, **Forge `1.20.1`** (Managed Java 17), and **NeoForge `1.21.1`** (where real `Iris 1.8.14-beta.1+1.21.1-neoforge`'s own `[1.21,1.21.1)` `neoforge.mods.toml` typo was accurately caught as `Incompatible (High)`).
+- Independently extracted `archives/hikoLauncher-milestone4.1-src.tar.gz` into a clean directory and verified full clean CMake/Ninja build (0 warnings) and `133/133` passing automated tests.
+- Archived all 7 verified screenshots in `archives/screenshots-m4.1/`.
+
 ## [0.4.0] — 2026-12-06 — Milestone 4.0: Local Dedicated Server Management & Native System Tray Integration
 
 ### Added

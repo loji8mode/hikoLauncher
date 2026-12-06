@@ -1,8 +1,8 @@
 # hikoLauncher — Architecture Document
 
-## 1. Current Architecture Overview (`v0.4.0`, Milestone 4.0)
+## 1. Current Architecture Overview (`v0.4.1`, Milestone 4.1)
 
-`hikoLauncher` separates all non-UI business logic, persistence, networking, archive inspection, dependency solving, modpack/preset engines, process launching, skin geometry/management, tray visibility policy, and dedicated server management into a strictly widget-free **`hiko_core`** static library (`Qt6::Core + Qt6::Sql + Qt6::Network + zlib + minizip`; **zero `Qt6::Widgets` and zero `Qt6::Gui`**), consumed by a native **Qt 6 Widgets** frontend (`hikoLauncher`) with **4 permanent top-level tabs**, **native Linux system tray integration**, **zero web views**, and **zero AI heuristics**.
+`hikoLauncher` separates all non-UI business logic, persistence, networking, archive inspection, dependency solving, evidence-based server mod classification, server compatibility planning & startup failure diagnostics, modpack/preset engines, process launching, skin geometry/management, tray visibility policy, and dedicated server management into a strictly widget-free **`hiko_core`** static library (`Qt6::Core + Qt6::Sql + Qt6::Network + zlib + minizip`; **zero `Qt6::Widgets` and zero `Qt6::Gui`**), consumed by a native **Qt 6 Widgets** frontend (`hikoLauncher`) with **4 permanent top-level tabs**, **native Linux system tray integration**, **zero web views**, and **zero AI heuristics**.
 
 ```text
 hikoLauncher/
@@ -16,23 +16,26 @@ hikoLauncher/
 │   └── install-desktop-entry.sh          # No-sudo user-local desktop entry & icon installer
 ├── src/
 │   ├── main.cpp                          # Early SIGCHLD normalization BEFORE QApplication, CLI verification flags
+│   ├── VerifyM41.h / .cpp                # Stage 4.1D real-mod classification, 4-loader server/client, CPU % & GUI harness (--verify-m41 / --verify-m41-gui)
 │   ├── VerifyM40D.h / .cpp               # Stage 4.0D multi-loader dedicated server, real multiplayer & isolation harness (--verify-m40d)
 │   ├── VerifyM40A.h / .cpp               # Stage 4.0A native KohikoDE system tray & no-tray fallback harness (--verify-tray / --verify-tray-notray)
 │   ├── VerifyM34.h / .cpp                # Milestone 3.4 live verification harness (--verify-m34)
 │   ├── VerifyM33.h / .cpp                # Milestone 3.3 live verification harness (--verify-m33)
 │   ├── core/                             # hiko_core (ZERO Qt6::Widgets / Qt6::Gui)
+│   │   ├── ServerModClassifier.h / .cpp  # Evidence-based server mod classifier (8 outcomes, 3 confidence levels, contradiction exposure, zero hardcoded lists) + async batched ServerModClassificationCoordinator
+│   │   ├── ServerCompatibilityService.*  # Environment-aware server dependency planner, safe config recommender, existing server audit/repair, advisory client-server compatibility, 9-category startup diagnostics, journaled transactional executor & startup recovery
 │   │   ├── TrayVisibilityPolicy.h        # Pure widget-free state machine for gameplay auto-hide, multi-game tracking, manual restore respect, no-tray fallback & active-op close protection
 │   │   ├── ServerModels.h                # DedicatedServerRecord (Schema v9), ServerPropertiesDocument, ServerWorldInspection, ProfileModCopyCandidate, ServerConsoleLine, ServerLaunchCommand
 │   │   ├── ServerRepository.h / .cpp     # SQLite dedicated_servers CRUD, rename without moving dir, deep duplicate, metadata-only vs delete-files removal, interrupted-install recovery
-│   │   ├── ServerConfigService.h / .cpp  # Round-trip server.properties (comments + unknown keys), explicit EULA read/write, QTcpServer port check, world inspect/downgrade guard/copy/ZIP export, profile-to-server copy analysis, server mod management
+│   │   ├── ServerConfigService.h / .cpp  # Round-trip server.properties (comments + unknown keys), explicit EULA read/write, QTcpServer port check, world inspect/downgrade guard/copy/ZIP export, safe profile config listing, server mod management
 │   │   ├── ServerInstallerService.*      # Official Vanilla server.jar, Fabric server launcher, Forge & NeoForge --installServer processor runner + unix_args.txt verification, rollback preserving worlds/configs
 │   │   ├── ServerProcessManager.*        # Multi-server QProcess lifecycle, structured @unix_args.txt launch, Done! readiness detection, stdin console (1,500-line ring buffer + full disk logs), graceful stop & single-PID force-kill
 │   │   ├── ProcessSignalGuard.h / .cpp   # POSIX SIGCHLD normalization (SIG_IGN/SA_NOCLDWAIT/blocked -> SIG_DFL unblocked) & QProcess failure diagnostics
-│   │   ├── Models.h                      # Core domain models (profiles, local content, skins/SkinSource, accounts, tasks)
+│   │   ├── Models.h                      # Core domain models (profiles, local content + LocalModEnvironmentMetadata, skins/SkinSource, accounts, tasks)
 │   │   ├── SkinModelGeometry.h           # Widget-free exact Minecraft Java Edition PlayerModel geometry (32u tall) & ModelPart$Cube 6-face UV mapping
 │   │   ├── LocalSkinService.h / .cpp     # Pure-zlib PNG validator, 64x32->64x64 Mojang UV converter, 9-character official default skin extraction from local/Mojang client JARs, Mojang DefaultPlayerSkin UUID hash, atomic skins/ storage, CustomSkinLoader sync
 │   │   ├── ContentArchiveReader.h / .cpp # Bounded minizip ZIP reader/writer + in-memory nested ZIP reader (unzOpen2_64) + zlib GZip + Minecraft level.dat NBT parser
-│   │   ├── ContentMetadataParser.h/.cpp  # Local Fabric/Forge/NeoForge/mcmod.info/pack.mcmeta parser (parserVersion=2), nested jars/jarjar, Fabric provides, built-in loader libs, MC 26.x constraints
+│   │   ├── ContentMetadataParser.h/.cpp  # Local Fabric/Forge/NeoForge/mcmod.info/pack.mcmeta parser (parserVersion=3): environment, entrypoints, mixin configs, clientSideOnly, displayTest, dependency sides, nested jars/jarjar, Fabric provides, built-in loader libs, MC 26.x constraints
 │   │   ├── DependencyModels.h            # ReleaseChannelFlag/Mask, ContentPinRecord, NormalizedDependencyEdge, PlannedContentAction, DependencyConflict, DependentModWarning
 │   │   ├── DependencyResolver.h / .cpp   # Pure deterministic backtracking solver + SemVer/Maven/26.x/MC-prefixed constraint matcher + async BFS DependencyResolutionCoordinator
 │   │   ├── MissingDependencyService.*    # Profile-wide & per-mod missing dependency analyzer, authoritative 3-tier provider identity resolver, and MissingDependencyCoordinator delegating to DependencyResolver
@@ -42,20 +45,20 @@ hikoLauncher/
 │   │   ├── PresetModels.h / PresetService.* / PresetApplicationCoordinator.*  # Persistent reusable presets, .hikopreset.zip, cross-version/cross-loader application
 │   │   ├── ContentProviderModels.h / ContentProvider.* / ProviderCache.* / RemoteMediaCache.*
 │   │   ├── ModrinthProvider.* / CurseForgeProvider.* / RepoDirectProvider.* / ContentInstallService.* / ContentBrowserManager.*
-│   │   ├── InstalledContentService.*     # Unified async QThreadPool scanner, SQLite metadata cache, QFileSystemWatcher, live running-profile lock
+│   │   ├── InstalledContentService.*     # Unified async QThreadPool scanner, SQLite metadata cache (parserVersion=3), QFileSystemWatcher, live running-profile lock
 │   │   ├── DownloadManager.h / .cpp      # Bounded-concurrency async downloader (streaming SHA-1 + SHA-512, custom headers, safe destructor cleanup)
 │   │   ├── MinecraftVersionService / LoaderMetadataService / ForgeInstallerProcessor / MinecraftLaunchBuilder / MinecraftLauncherService
 │   │   ├── JavaRuntimeService / JavaInstallerService / ArchiveExtractor / ProfileRepository / AccountRepository / LaunchConfig / DirectoryOpener
 │   │   ├── DataPaths.h / .cpp            # Isolated XDG layout including serversDir(), serverRootDir(), serverRuntimeDir(), serverStagingDir(), sharedVersionServerJarPath(), skinsDir(), defaultSkinsDir(), modpackStagingDir(), contentStagingDir(), contentJournalsDir()
 │   │   ├── Database.h / .cpp             # Versioned SQLite engine (schema v9), WAL, PRAGMA quick_check, additive v1->v9 migrations
-│   │   └── AppState.h / .cpp             # Reactive central state coordinator (clients + servers + UI tray suspension)
+│   │   └── AppState.h / .cpp             # Reactive central state coordinator (clients + servers + ServerCompatibilityService + startup journal recovery + UI tray suspension)
 │   ├── theme/                            # Dark (default), Light, System themes + QSS
 │   ├── widgets/                          # TrayManager (native QSystemTrayIcon), SkinPreviewWidget, IconFactory, ProfileMediaManager, Badge, LogViewerWidget, etc.
-│   ├── dialogs/                          # CreateServerWizard (3-mode), AccountSkinDialog, MissingDependenciesDialog, DependencyDialog, ContentUpdateDialog, ContentDetailDialog, ModpackInstallDialog, ProfileExportDialog, TemplateEditorDialog, InstanceVersionEditorDialog, etc.
+│   ├── dialogs/                          # CreateServerWizard (3-mode + auto mod classification & plan confirmation), ServerCompatibilityDialog, ClientServerCompatDialog, AccountSkinDialog, MissingDependenciesDialog, DependencyDialog, ContentUpdateDialog, ContentDetailDialog, ModpackInstallDialog, ProfileExportDialog, TemplateEditorDialog, InstanceVersionEditorDialog, etc.
 │   ├── pages/                            # ONLY 4 permanent top-level pages (HomePlayPage, ContentBrowserPage, LocalServersPage, SettingsPage)
 │   └── mainwindow/                       # 4-tab sidebar + persistent bottom launch panel + native tray lifecycle wiring
 └── tests/
-    └── test_models.cpp                   # 121-suite automated test suite + 180-file performance benchmark
+    └── test_models.cpp                   # 133-suite automated test suite + 180-file & 50/100/250/500-mod benchmarks
 ```
 
 ---
@@ -168,13 +171,33 @@ hikoLauncher/
 
 ---
 
-## 8. Upstream Technical References & Attribution
+## 8. Evidence-Based Server Mod Classification & Compatibility Subsystem (`ServerModClassifier`, `ServerCompatibilityService`, `v0.4.1`)
+
+- **Zero Hardcoded Mod Lists:** The legacy `kKnownClientOnlyModIds` heuristic was completely removed. Every classification derives strictly from static JAR metadata and verified, hash-matched provider metadata.
+- **Static Local JAR Metadata Inspection (`ContentMetadataParser`, `parserVersion = 3`):**
+  - **Fabric (`fabric.mod.json`):** Extracts explicit `environment` (`"client"` / `"server"` / `"*"`), `entrypoints` (`main`, `server`, `client`, `preLaunch`, custom), `mixins` declarations + bounded static inspection of referenced mixin JSON configs (`mixins` common vs `client` vs `server` lists), `depends`/`recommends`/`suggests`/`breaks`/`conflicts`, `provides`, nested `jars`, and Minecraft/Fabric Loader constraints. Client-only entrypoints or mixins *without* explicit `environment: "client"` are treated as advisory/weak signals (yielding `UnknownEnvironment` rather than falsely claiming `ConfirmedClientOnly`).
+  - **Forge / NeoForge (`META-INF/mods.toml`, `META-INF/neoforge.mods.toml`):** Extracts `clientSideOnly`, advisory `displayTest` (`IGNORE_ALL_VERSION` / `IGNORE_SERVER_VERSION` — explicitly never treated as definitive physical-side proof alone), dependency `side` (`CLIENT` / `SERVER` / `BOTH`) and `type` (`required`/`optional`/`incompatible`/`discouraged`), `jarjar` metadata, and Maven version ranges. Never executes mod bytecode.
+- **Batched Cached Provider Lookups (`ModrinthProvider`, `ProviderCache`):**
+  - `fetchVersionFilesBySha512Batch` (`POST /v2/version_files`) and `fetchProjectsBatch` (`GET /v2/projects?ids=[...]`) chunk hashes/IDs in batches of ≤100, verify exact SHA-512 artifact identity (never matching solely by similar name), cache results in SQLite `ProviderCache`, respect rate limits, and perform `0` network requests when cached or offline. CurseForge live API remains gated on user-supplied API key (zero scraping).
+- **8 Classification Outcomes, Confidence & Conservative Contradiction Policy (`ServerModClassifier`):**
+  - Outcomes: `ConfirmedClientOnly`, `ConfirmedServerOnly`, `ClientAndServerCompatible`, `ServerCompatibleClientOptional`, `EmbeddedDependency`, `UnknownEnvironment`, `Incompatible`, `Conflicting`.
+  - Confidence: `High` (agreeing authoritative local + provider evidence, or explicit local loader/version incompatibility), `Medium` (single authoritative source without conflict), `Low` (incomplete/ambiguous/conflicting evidence).
+  - Contradictions (e.g., Modrinth says server-compatible while local `fabric.mod.json` says `environment: "client"`, or a project supports servers while a specific release JAR does not) are never silently discarded; they are surfaced as `Conflicting` (excluded by default) with full structured `ClassificationEvidence` items.
+- **Environment-Aware Server Dependency Planning, Journaled Execution & Diagnostics (`ServerCompatibilityService`):**
+  - `buildServerInstallPlan` re-evaluates dependencies strictly against the **planned server mod set** (filtering out client-only `side=CLIENT` edges, built-in loader components, embedded JARs, and Fabric `provides` aliases), surfaces disabled deps, conflicts, and unresolved mandatory deps, and merges auto-resolved provider downloads from `MissingDependencyCoordinator` + `DependencyResolver`.
+  - `recommendConfigFilesForIncludedMods` pairs safe server/common configs with included server mod IDs while excluding client-only/shader/keybind configs (`options.txt`, `iris.properties`, `sodium-options.json`, etc.).
+  - `executeServerInstallPlanSync` and `executeServerRepairPlanSync` write `QSaveFile` transaction journals under `cache/journals/srv-txn-*.json`, verify SHA-512/SHA-1 and ZIP/JAR integrity, back up replaced files, roll back atomically on mid-commit failure, and recover interrupted journals cleanly on startup (`AppState::recoverInterruptedServerTransactions`).
+  - `analyzeExistingServer` audits existing server `mods/` directories and builds checkbox-confirmed repair plans; `analyzeClientServerCompatibility` provides read-only advisory multiplayer diagnostics; and `analyzeStartupFailure` classifies server startup logs into 9 actionable categories (`ClientOnlyModCrash`, `MissingDependency`, `DuplicateModId`, `IncompatibleJava`, `PortAlreadyInUse`, `OutOfMemory`, `EulaNotAccepted`, `CorruptedWorldOrConfig`, `UnknownCrash`).
+
+---
+
+## 9. Upstream Technical References & Attribution
 
 Official **Prism Launcher** (`https://github.com/PrismLauncher/PrismLauncher`, GPL-3.0-only, with MultiMC Apache-2.0 heritage) commits `5c7ad67daa624687dc9a2e798f498af0082216fb`, `19b7e82232d4993633a6075bd77506efec4cf298`, and `da6a4bb22b831e35ef7290f608e6a38c40039c4c` were studied in read-only checkouts (removed after study). Zero Prism credentials, API secrets, or verbatim upstream source files were copied into `hikoLauncher`. Optional in-game local skin rendering integrates with **CustomSkinLoader** (`https://github.com/xfl03/MCCustomSkinLoader`, GPL-3.0-only).
 
 ---
 
-## 9. Next Milestones (Milestone 4.1+)
+## 10. Next Milestones (Milestone 4.2+)
 
-- **Milestone 4.1:** Automatic client-only mod filtering, ZeroTier/LAN remote hosting helpers, real-time server CPU/RAM telemetry graphs, player management UI (`ops`/`whitelist`/`bans`), scheduled backups, and optional detached hosting.
+- **Milestone 4.2:** ZeroTier/LAN remote hosting helpers, real-time server CPU/RAM telemetry graphs, player management UI (`ops`/`whitelist`/`bans`), scheduled backups, and optional detached hosting.
 - **Future:** Microsoft OAuth device-code authentication and CurseForge live API verification once official API access is granted.

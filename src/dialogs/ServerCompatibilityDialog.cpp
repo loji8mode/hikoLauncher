@@ -56,6 +56,7 @@ ServerCompatibilityDialog::ServerCompatibilityDialog(AppState* state,
 
     m_modsTable = new QTableWidget(0, 6, this);
     m_modsTable->setHorizontalHeaderLabels({"Mod", "Version", "Classification", "Confidence", "Status", "Evidence / Reason"});
+    m_modsTable->verticalHeader()->setVisible(false);
     m_modsTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     m_modsTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
     m_modsTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
@@ -320,6 +321,7 @@ ClientServerCompatDialog::ClientServerCompatDialog(AppState* state,
 
     m_table = new QTableWidget(0, 5, this);
     m_table->setHorizontalHeaderLabels({"Mod", "Client Version", "Server Version", "Compatibility Relation", "Notes"});
+    m_table->verticalHeader()->setVisible(false);
     m_table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     m_table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
     m_table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
