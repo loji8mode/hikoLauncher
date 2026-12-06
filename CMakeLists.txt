@@ -178,6 +178,7 @@ add_executable(hikoLauncher
     src/main.cpp
     src/VerifyM32.cpp
     src/VerifyM33.cpp
+    src/VerifyM34.cpp
     ${HIKO_GUI_SOURCES}
 )
 target_link_libraries(hikoLauncher PRIVATE hiko_core Qt6::Widgets Qt6::Gui Qt6::Svg)

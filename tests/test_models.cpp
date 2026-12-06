@@ -5742,6 +5742,14 @@ versionRange="*"
         }
         CHECK(pickedShared15 && includedTransitiveC && !autoInstalledOpt && res.optionalChoices.size() == 1,
               "Selected SharedLib 1.5.0 satisfying both ranges, recursively resolved TransitiveLibC, and kept OptionalAddon unchecked");
+
+        // Regression test: MC-prefixed & loader-suffixed Modrinth version strings (Sodium "mc26.3-0.9.3-fabric", "mc1.21.1-0.8.13-fabric")
+        CHECK(hiko::DependencyResolver::satisfiesVersionConstraint("mc26.3-0.9.3-fabric", ">=0.9.3-", hiko::LoaderType::Fabric)
+                  && !hiko::DependencyResolver::satisfiesVersionConstraint("mc26.3-0.9.2-fabric", ">=0.9.3-", hiko::LoaderType::Fabric)
+                  && hiko::DependencyResolver::satisfiesVersionConstraint("mc1.21.1-0.8.13-fabric", "=0.8.13+mc1.21.1", hiko::LoaderType::Fabric)
+                  && hiko::DependencyResolver::satisfiesVersionConstraint("mc1.21.1-0.8.13-fabric", "0.8.x", hiko::LoaderType::Fabric)
+                  && hiko::DependencyResolver::satisfiesVersionConstraint("mc1.21.1-0.6.13-fabric", ">=0.6.0 <0.7.0", hiko::LoaderType::Fabric),
+              "MC-prefixed & loader-suffixed Modrinth version numbers accurately evaluate against mod semver constraints");
     }
 
     // 104. Already Satisfied, Embedded JARs, Fabric Provides, Built-In Loader Components & Optional Deps Excluded

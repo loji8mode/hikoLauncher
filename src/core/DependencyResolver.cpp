@@ -1,6 +1,7 @@
 #include "DependencyResolver.h"
 #include "ContentMetadataParser.h"
 
+#include <QRegularExpression>
 #include <QSet>
 #include <algorithm>
 
@@ -631,16 +632,57 @@ bool DependencyResolver::satisfiesVersionConstraint(const QString& actualVersion
     const QString actual = actualVersion.trimmed();
     if (actual.isEmpty()) return false;
 
-    if (expr.startsWith('[') || expr.startsWith('(')) {
-        return ContentMetadataParser::matchesMavenVersionRange(actual, expr);
-    }
-    if (loaderHint == LoaderType::Forge || loaderHint == LoaderType::NeoForge) {
-        // Support both Maven ranges and Fabric-style >=/<=/^/~ expressions defensively
-        if (expr.contains('[') || expr.contains('(')) {
-            return ContentMetadataParser::matchesMavenVersionRange(actual, expr);
+    auto evalOne = [&](const QString& verCandidate) -> bool {
+        if (verCandidate.isEmpty()) return false;
+        if (expr.startsWith('[') || expr.startsWith('(')) {
+            return ContentMetadataParser::matchesMavenVersionRange(verCandidate, expr);
         }
+        if (loaderHint == LoaderType::Forge || loaderHint == LoaderType::NeoForge) {
+            if (expr.contains('[') || expr.contains('(')) {
+                return ContentMetadataParser::matchesMavenVersionRange(verCandidate, expr);
+            }
+        }
+        return ContentMetadataParser::matchesFabricVersionRange(verCandidate, expr);
+    };
+
+    if (evalOne(actual)) return true;
+
+    // Normalize common Modrinth / CurseForge prefixed & loader-suffixed version strings such as:
+    //   "mc26.3-0.9.3-fabric"    -> "0.9.3-fabric" -> "0.9.3"
+    //   "mc1.21.1-0.8.13-fabric" -> "0.8.13-fabric" -> "0.8.13"
+    //   "fabric-1.2.3+1.21.1"    -> "1.2.3+1.21.1" -> "1.2.3"
+    //   "v2.1.0"                 -> "2.1.0"
+    static const QRegularExpression rxMcPrefix(QStringLiteral("^(?:mc)?\\d+(?:\\.\\d+)+[-+_](.+)$"),
+                                               QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression rxLoaderPrefix(QStringLiteral("^(?:fabric|forge|neoforge|quilt|v)[-_+]?(\\d+.*)$"),
+                                                   QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression rxLoaderSuffix(QStringLiteral("^(.+?)[-+_](?:fabric|forge|neoforge|quilt)(?:[-+_].*)?$"),
+                                                   QRegularExpression::CaseInsensitiveOption);
+
+    auto tryWithSuffixStrip = [&](const QString& cand) -> bool {
+        if (evalOne(cand)) return true;
+        const auto mSuf = rxLoaderSuffix.match(cand);
+        if (mSuf.hasMatch() && evalOne(mSuf.captured(1).trimmed())) return true;
+        return false;
+    };
+
+    if (tryWithSuffixStrip(actual)) return true;
+
+    const auto mMc = rxMcPrefix.match(actual);
+    if (mMc.hasMatch()) {
+        const QString stripped = mMc.captured(1).trimmed();
+        if (tryWithSuffixStrip(stripped)) return true;
+        const auto mInner = rxLoaderPrefix.match(stripped);
+        if (mInner.hasMatch() && tryWithSuffixStrip(mInner.captured(1).trimmed())) return true;
     }
-    return ContentMetadataParser::matchesFabricVersionRange(actual, expr);
+    const auto mLd = rxLoaderPrefix.match(actual);
+    if (mLd.hasMatch()) {
+        const QString stripped = mLd.captured(1).trimmed();
+        if (tryWithSuffixStrip(stripped)) return true;
+        const auto mInner = rxMcPrefix.match(stripped);
+        if (mInner.hasMatch() && tryWithSuffixStrip(mInner.captured(1).trimmed())) return true;
+    }
+    return false;
 }
 
 bool DependencyResolver::isVersionCompatibleWithProfile(const DependencyCatalogEntry* entry,

@@ -1,5 +1,39 @@
 # Changelog
 
+## [0.3.4] — 2026-12-06 — Milestone 3.4: Accurate Minecraft Skin Rendering and Missing Dependency Installation
+
+### Fixed
+- **Replaced Inaccurate Skin Preview & Synthetic Fallback Steve (`SkinModelGeometry.h`, `SkinPreviewWidget.h/.cpp`, `LocalSkinService.h/.cpp`):**
+  - Removed the synthetic generated Steve fallback texture entirely; default skins are now genuine official Minecraft textures extracted from locally installed or officially downloaded Minecraft client JARs (never redistributed in the GPL repository or source archives).
+  - Replaced approximate `QPainter` projective quad drawing with a pure-C++20 **perspective-correct software Z-buffered 3D triangle rasterizer** (zero Qt WebEngine / OpenGL driver fragility).
+  - Implemented exact Minecraft Java Edition `PlayerModel` geometry verified against official client bytecode: `Head 8×8×8`, `Torso 8×12×4`, `Classic arms 4×12×4` (`x = ±6`), `Slim arms 3×12×4` (`x = ±5.5`), `Legs 4×12×4` (`x = ±2`), base height = exact `32` units, `Hat +0.5/side`, `Jacket/Sleeves/Pants +0.25/side`, exact `ModelPart$Cube` 6-face UVs (including flipped Bottom V), 1:1 non-stretching perspective, nearest-neighbor sampling, and double-sided hollow outer layers.
+- **Real Modrinth Version Constraint Matching (`DependencyResolver.cpp`):**
+  - Normalized MC-prefixed and loader-suffixed Modrinth/CurseForge version strings (e.g., `mc26.3-0.9.3-fabric` → `0.9.3`, `mc1.21.1-0.8.13-fabric` → `0.8.13`) so real mods like Iris (`>=0.9.3-`) and Reese's Sodium Options (`=0.8.13+mc1.21.1`) match official Sodium releases accurately.
+- **`AccountSkinDialog` Layout Polish:**
+  - Widened dialog to `820×560`, tightened skin action button labels (`Import PNG...`, `Import URL...`, `Reset Default`), and simplified preview caption to prevent button clipping across narrow and HiDPI layouts.
+
+### Added
+- **Authentic 9-Character Official Default Minecraft Skins & Selection (`LocalSkinService`, `AccountSkinDialog`, SQLite Schema v8):**
+  - Additive transactional SQLite **schema v7 → v8** migration adding `accounts.skin_source` (`auto_default` | `standard_default` | `custom`) and `accounts.default_skin_id`, migrating existing custom skins cleanly to `custom`.
+  - Supports all 9 modern Minecraft default characters (`Steve`, `Alex`, `Ari`, `Efe`, `Kai`, `Makena`, `Noor`, `Sunny`, `Zuri`) in both `wide` (Classic 4px) and `slim` (Slim 3px) variants (18 total), extracted locally from official Minecraft client JARs into `<dataRoot>/skins/defaults/` (with on-demand acquisition via official Mojang manifest + `DownloadManager` when no local JAR is present).
+  - Implemented Mojang's exact `DefaultPlayerSkin` UUID hash algorithm (`Math.floorMod(UUID.hashCode(), 18)` for `1.19.3+`/`26.x`, `hashCode & 1` for `<=1.19.2`).
+  - Upgraded `AccountSkinDialog` with compact Skin Source selector (`Automatic Default (UUID)`, `Standard Minecraft Character`, `Custom PNG Skin`), 9-character selector, Classic/Slim Arm Model selector, `Fetch Official Minecraft Default Skins`, and `Front` / `3/4` / `Back` + `Show Outer Layers` controls.
+  - Extended `CustomSkinLoader` offline `LocalSkin` sync to render explicitly chosen standard default characters as well as imported custom skins in supported modded profiles.
+- **Browse `Install Missing Dependencies` (`MissingDependencyService.h/.cpp`, `MissingDependenciesDialog.h/.cpp`, `ContentBrowserPage.h/.cpp`):**
+  - Reuses the existing `DependencyResolver`, `DependencyResolutionCoordinator`, `ContentMetadataParser`, and `ContentTransactionService` (no competing resolver).
+  - Added profile-wide **`Install Missing Dependencies (N)`** button targeting the selected **Browse** profile, Bulk menu integration, per-mod context menu **`Install Missing Dependencies...`**, and rich multi-line dependency tooltips on `Missing Dep` / `Disabled Dep` items.
+  - Skips built-in components (`minecraft`, `java`, `fabricloader`, `forge`, `neoforge`, `mixinextras`, `fmlcore`, `javafmllanguage`, `lowcodelanguage`, `mclanguage`), embedded JARs, Fabric `provides`, already-satisfied deps, and optional deps (unless explicitly selected).
+  - Offers to re-enable compatible disabled installed dependencies (`EnableDisabledDependency`) without re-downloading, proposes compatible updates for outdated installed dependencies while respecting version pins (including path-based pins on manually imported mods), resolves identities authoritatively (never guessing by display name), reports unresolved items honestly, and executes atomically with rollback safety.
+- **Verification Harness & Test Coverage:**
+  - Expanded automated test suite from 98 to **107 suites** (`0` compiler warnings, `0` runtime warnings).
+  - Added `--verify-m34 <dir>` (`src/VerifyM34.h/.cpp`) live verification runner.
+
+### Verified Live (Arch Linux — 5 Real Minecraft Launches, Visually Inspected 10 Screenshots)
+- Extracted all `18/18` authentic official Minecraft default skins into isolated managed storage and visually verified authentic Steve, Alex, Ari, Kai, Noor, Zuri + asymmetric Classic & Slim 4-view sheets (`skin_01..05`).
+- Verified pixel-for-pixel agreement between `hikoLauncher`'s 3D `SkinPreviewWidget` and real Minecraft `1.21.1` in-game third-person F5/F2 screenshots for both Asymmetric Classic (`4px` arms) and Asymmetric Slim (`3px` arms) skins (`in_game_01..02`).
+- Verified Browse **`Install Missing Dependencies`** end-to-end across **Fabric `26.3`** (Iris → Sodium, `browse_01..03`, real launch), **Fabric `1.21.1`** (shared Iris + Reese's → single Sodium + conflict protection preserving existing mods & configs + real launch), **Forge `1.20.1`** (Waystones → Balm + real launch), and **NeoForge `1.21.1`** (Waystones → Balm + real launch).
+- Archived all 10 verified screenshots in `archives/screenshots-m3.4/`.
+
 ## [0.3.3] — 2026-12-06 — Milestone 3.3: Client Stabilization, Bug Fixes and Custom Local Account Skins
 
 ### Fixed

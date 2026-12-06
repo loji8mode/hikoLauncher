@@ -17,8 +17,8 @@ AccountSkinDialog::AccountSkinDialog(AppState* state,
                                      QWidget* parent)
     : QDialog(parent), m_state(state), m_isEdit(existingAccount != nullptr) {
     setWindowTitle(m_isEdit ? "Edit Local Account & Skin" : "Add Local Account & Skin");
-    setMinimumSize(720, 515);
-    resize(780, 560);
+    setMinimumSize(760, 520);
+    resize(820, 560);
 
     if (m_state) {
         m_state->localSkinService().ensureDefaultSkinsCachedFromLocalJars();
@@ -166,10 +166,13 @@ AccountSkinDialog::AccountSkinDialog(AppState* state,
 
     auto* skinBtns = new QHBoxLayout();
     skinBtns->setSpacing(6);
-    m_importPngBtn = new QPushButton("Import Skin PNG...", skinCard);
+    m_importPngBtn = new QPushButton("Import PNG...", skinCard);
     m_importPngBtn->setObjectName("PrimaryBtn");
-    m_importUrlBtn = new QPushButton("Import from URL...", skinCard);
-    m_resetSkinBtn = new QPushButton("Reset to Auto Default", skinCard);
+    m_importPngBtn->setToolTip("Import a local 64×64 modern or 64×32 legacy Minecraft skin PNG file");
+    m_importUrlBtn = new QPushButton("Import URL...", skinCard);
+    m_importUrlBtn->setToolTip("Download and validate a Minecraft skin PNG from a direct https:// URL");
+    m_resetSkinBtn = new QPushButton("Reset Default", skinCard);
+    m_resetSkinBtn->setToolTip("Reset to Minecraft's automatic UUID default skin");
     skinBtns->addWidget(m_importPngBtn);
     skinBtns->addWidget(m_importUrlBtn);
     skinBtns->addWidget(m_resetSkinBtn);
@@ -332,13 +335,16 @@ void AccountSkinDialog::refreshPreviewAndStatus() {
     }
 
     m_preview->setSkinModel(eff.model);
+    const QString cleanCap = isAuto
+                                 ? QString("Auto: %1").arg(LocalSkinService::defaultCharacterDisplayName(eff.characterId))
+                                 : LocalSkinService::defaultCharacterDisplayName(eff.characterId);
     if (eff.hasTextureFile) {
-        m_preview->setSkinFromFile(eff.pngFilePath, eff.displayLabel);
+        m_preview->setSkinFromFile(eff.pngFilePath, cleanCap);
     } else {
         m_preview->setUnavailableTexture(
             "Authentic Minecraft default textures are not cached locally yet.\n"
             "Click 'Fetch Official Minecraft Default Skins' or install any Minecraft version.",
-            eff.displayLabel);
+            cleanCap);
     }
 
     if (isAuto) {

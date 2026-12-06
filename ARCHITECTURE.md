@@ -1,8 +1,8 @@
 # hikoLauncher — Architecture Document
 
-## 1. Current Architecture Overview (`v0.3.3`, Milestone 3.3)
+## 1. Current Architecture Overview (`v0.3.4`, Milestone 3.4)
 
-`hikoLauncher` separates all non-UI business logic, persistence, networking, archive inspection, dependency solving, modpack/preset engines, process launching, and skin management into a strictly widget-free **`hiko_core`** static library (`Qt6::Core + Qt6::Sql + Qt6::Network + zlib + minizip`; **zero `Qt6::Widgets` and zero `Qt6::Gui`**), consumed by a native **Qt 6 Widgets** frontend (`hikoLauncher`) with **4 permanent top-level tabs**, **zero web views**, and **zero AI heuristics**.
+`hikoLauncher` separates all non-UI business logic, persistence, networking, archive inspection, dependency solving, modpack/preset engines, process launching, and skin geometry/management into a strictly widget-free **`hiko_core`** static library (`Qt6::Core + Qt6::Sql + Qt6::Network + zlib + minizip`; **zero `Qt6::Widgets` and zero `Qt6::Gui`**), consumed by a native **Qt 6 Widgets** frontend (`hikoLauncher`) with **4 permanent top-level tabs**, **zero web views**, and **zero AI heuristics**.
 
 ```text
 hikoLauncher/
@@ -16,16 +16,19 @@ hikoLauncher/
 │   └── install-desktop-entry.sh          # No-sudo user-local desktop entry & icon installer
 ├── src/
 │   ├── main.cpp                          # Early SIGCHLD normalization BEFORE QApplication, CLI verification flags
+│   ├── VerifyM34.h / .cpp                # Milestone 3.4 live verification harness (--verify-m34)
 │   ├── VerifyM33.h / .cpp                # Milestone 3.3 live verification harness (--verify-m33)
 │   ├── core/                             # hiko_core (ZERO Qt6::Widgets / Qt6::Gui)
 │   │   ├── ProcessSignalGuard.h / .cpp   # POSIX SIGCHLD normalization (SIG_IGN/SA_NOCLDWAIT/blocked -> SIG_DFL unblocked) & QProcess failure diagnostics
-│   │   ├── Models.h                      # Core domain models (profiles, local content, skins, accounts, tasks)
-│   │   ├── LocalSkinService.h / .cpp     # Pure-zlib PNG validator, 64x32->64x64 Mojang UV converter, atomic skins/<id>.png storage, HTTPS import, CustomSkinLoader offline LocalSkin sync
+│   │   ├── Models.h                      # Core domain models (profiles, local content, skins/SkinSource, accounts, tasks)
+│   │   ├── SkinModelGeometry.h           # Widget-free exact Minecraft Java Edition PlayerModel geometry (32u tall) & ModelPart$Cube 6-face UV mapping
+│   │   ├── LocalSkinService.h / .cpp     # Pure-zlib PNG validator, 64x32->64x64 Mojang UV converter, 9-character official default skin extraction from local/Mojang client JARs, Mojang DefaultPlayerSkin UUID hash, atomic skins/ storage, CustomSkinLoader sync
 │   │   ├── ContentArchiveReader.h / .cpp # Bounded minizip ZIP reader/writer + in-memory nested ZIP reader (unzOpen2_64) + zlib GZip + Minecraft level.dat NBT parser
 │   │   ├── ContentMetadataParser.h/.cpp  # Local Fabric/Forge/NeoForge/mcmod.info/pack.mcmeta parser (parserVersion=2), nested jars/jarjar, Fabric provides, built-in loader libs, MC 26.x constraints
 │   │   ├── DependencyModels.h            # ReleaseChannelFlag/Mask, ContentPinRecord, NormalizedDependencyEdge, PlannedContentAction, DependencyConflict, DependentModWarning
-│   │   ├── DependencyResolver.h / .cpp   # Pure deterministic backtracking solver + SemVer/Maven/26.x constraint matcher + async BFS DependencyResolutionCoordinator
-│   │   ├── ContentTransactionService.*   # Staged, QSaveFile-journaled multi-file install/update engine with backup-before-replace, .disabled preservation, rollback & startup crash recovery
+│   │   ├── DependencyResolver.h / .cpp   # Pure deterministic backtracking solver + SemVer/Maven/26.x/MC-prefixed constraint matcher + async BFS DependencyResolutionCoordinator
+│   │   ├── MissingDependencyService.*    # Profile-wide & per-mod missing dependency analyzer, authoritative 3-tier provider identity resolver, and MissingDependencyCoordinator delegating to DependencyResolver
+│   │   ├── ContentTransactionService.*   # Staged, QSaveFile-journaled multi-file install/update engine with EnableDisabledDependency, backup-before-replace, .disabled preservation, rollback & crash recovery
 │   │   ├── ContentUpdateService.h / .cpp # Compatible update evaluator, SQLite content_pins & content_update_cache, individual & bulk Update All graph builder
 │   │   ├── ModpackModels.h / ModpackManifestParser.* / ModpackService.*  # .mrpack, CurseForge .zip, .hikoprofile.zip install/export, staging cleanup & journaled rollback
 │   │   ├── PresetModels.h / PresetService.* / PresetApplicationCoordinator.*  # Persistent reusable presets, .hikopreset.zip, cross-version/cross-loader application
@@ -35,16 +38,16 @@ hikoLauncher/
 │   │   ├── DownloadManager.h / .cpp      # Bounded-concurrency async downloader (streaming SHA-1 + SHA-512, custom headers, safe destructor cleanup)
 │   │   ├── MinecraftVersionService / LoaderMetadataService / ForgeInstallerProcessor / MinecraftLaunchBuilder / MinecraftLauncherService
 │   │   ├── JavaRuntimeService / JavaInstallerService / ArchiveExtractor / ProfileRepository / AccountRepository / LaunchConfig / DirectoryOpener
-│   │   ├── DataPaths.h / .cpp            # Isolated XDG layout including skinsDir(), modpackStagingDir(), contentStagingDir(), contentJournalsDir()
-│   │   ├── Database.h / .cpp             # Versioned SQLite engine (schema v7), WAL, PRAGMA quick_check, additive v1->v7 migrations
+│   │   ├── DataPaths.h / .cpp            # Isolated XDG layout including skinsDir(), defaultSkinsDir(), modpackStagingDir(), contentStagingDir(), contentJournalsDir()
+│   │   ├── Database.h / .cpp             # Versioned SQLite engine (schema v8), WAL, PRAGMA quick_check, additive v1->v8 migrations
 │   │   └── AppState.h / .cpp             # Reactive central state coordinator
 │   ├── theme/                            # Dark (default), Light, System themes + QSS
-│   ├── widgets/                          # SkinPreviewWidget (pure-QPainter 3D skin viewer + head avatar extractor), IconFactory, ProfileMediaManager, Badge, LogViewerWidget, etc.
-│   ├── dialogs/                          # AccountSkinDialog, DependencyDialog, ContentUpdateDialog, ContentDetailDialog, ModpackInstallDialog, ProfileExportDialog, TemplateEditorDialog, ApplyTemplatePreviewDialog, InstanceVersionEditorDialog, etc.
+│   ├── widgets/                          # SkinPreviewWidget (pure-C++20 perspective-correct Z-buffered 3D Minecraft renderer + head avatar extractor), IconFactory, ProfileMediaManager, Badge, LogViewerWidget, etc.
+│   ├── dialogs/                          # AccountSkinDialog, MissingDependenciesDialog, DependencyDialog, ContentUpdateDialog, ContentDetailDialog, ModpackInstallDialog, ProfileExportDialog, TemplateEditorDialog, ApplyTemplatePreviewDialog, InstanceVersionEditorDialog, etc.
 │   ├── pages/                            # ONLY 4 permanent top-level pages (HomePlayPage, ContentBrowserPage, LocalServersPage, SettingsPage)
-│   └── mainwindow/                       # 4-tab sidebar + persistent bottom launch panel (with active account skin avatar)
+│   └── mainwindow/                       # 4-tab sidebar + persistent bottom launch panel (with authentic default/custom active account skin avatar)
 └── tests/
-    └── test_models.cpp                   # 98-suite automated test suite + 180-file performance benchmark
+    └── test_models.cpp                   # 107-suite automated test suite + 180-file performance benchmark
 ```
 
 ---
@@ -84,42 +87,46 @@ hikoLauncher/
 
 ---
 
-## 4. Custom Local Account Skins Architecture (`LocalSkinService`, Schema v7)
+## 4. Accurate Minecraft Skin Rendering & Authentic Default Skins (`SkinModelGeometry`, `LocalSkinService`, Schema v8)
 
 ### Persistence & Managed Storage
-- Additive transactional SQLite migration **`v6 → v7`**:
-  - `accounts`: adds `skin_path TEXT NOT NULL DEFAULT ''`, `skin_model TEXT NOT NULL DEFAULT 'classic'`, `skin_sha256 TEXT NOT NULL DEFAULT ''`, `skin_updated_at INTEGER NOT NULL DEFAULT 0`.
+- Additive transactional SQLite migrations **`v6 → v7 → v8`**:
+  - `accounts`: adds `skin_path`, `skin_model`, `skin_sha256`, `skin_updated_at`, `skin_source` (`auto_default` | `standard_default` | `custom`), and `default_skin_id` (`steve`, `alex`, `ari`, `efe`, `kai`, `makena`, `noor`, `sunny`, `zuri`). Existing accounts with custom skins migrate cleanly to `custom`; accounts without custom skins migrate to `auto_default`.
   - `profiles`: adds `custom_skin_mode TEXT NOT NULL DEFAULT 'inherit'` (`inherit` | `enabled` | `disabled`).
-- Validated skins are stored atomically (`QSaveFile`) under `<dataRoot>/skins/<accountId>.png` (never referencing fragile external paths; renaming an account preserves its skin; deleting an account removes its managed skin file; DB errors roll back the written PNG file).
+- Validated custom skins are stored atomically (`QSaveFile`) under `<dataRoot>/skins/<accountId>.png`. Authentic official Minecraft default textures extracted from official client JARs are stored under `<dataRoot>/skins/defaults/{wide,slim}/{character}.png` and are **never redistributed inside the public GPL repository or source archives**.
 
-### Widget-Free PNG Validation & Legacy `64×32 → 64×64` Conversion
-- `LocalSkinService::validateAndNormalizePng()` decodes PNG chunks (`IHDR`, `IDAT`, `IEND`) and zlib scanlines (`zlib`, supporting all 5 PNG filter types, RGB/RGBA/Indexed/Grayscale/GrayAlpha, up to 2 MiB) directly inside `hiko_core` without `Qt6::Gui`:
-  - Accepts `64×64` modern skins directly.
-  - Automatically converts legacy `64×32` skins to `64×64` using Mojang's exact mirrored leg/arm UV coordinates.
-  - Rejects corrupt files, non-PNG formats, invalid dimensions, oversized files, and non-HTTPS URLs.
-- `importSkinFromUrl()` validates `https://` URLs with strict size limits (`2 MiB`), timeout protection, and full PNG validation before saving.
+### Authentic Default Minecraft Skin Acquisition & Selection
+- Supports all **9 official modern Minecraft default characters** (`Steve`, `Alex`, `Ari`, `Efe`, `Kai`, `Makena`, `Noor`, `Sunny`, `Zuri`) in both `wide` (Classic 4px) and `slim` (Slim 3px) variants (18 textures total).
+- `LocalSkinService::extractDefaultSkinsFromClientJar()` and `ensureDefaultSkinsCachedFromLocalJars()` extract authentic PNGs (`assets/minecraft/textures/entity/player/{wide,slim}/*.png`) directly in memory from locally installed official Minecraft client JARs (`shared/versions/<ver>/<ver>.jar`).
+- If no local Minecraft client JAR contains the 18 default skins yet, `acquireDefaultSkinsFromOfficialMinecraft()` downloads an official modern Minecraft release JAR via the existing `MinecraftVersionService` + `DownloadManager` (with SHA-1 verification) and extracts the textures locally.
+- Implements Mojang's exact `DefaultPlayerSkin` selection algorithm (`selectAutomaticDefaultSkin(username, mcVersion)`):
+  - Computes Java's exact offline `UUID.nameUUIDFromBytes("OfflinePlayer:" + username)` (UUIDv3) and Java's exact `UUID.hashCode()` (`(int)((msb ^ lsb) >> 32) ^ (int)(msb ^ lsb)`).
+  - For Minecraft `1.19.3+` and `26.x+`: indexes Mojang's exact 18-entry `DEFAULT_SKINS` table (`0..8` slim `alex..zuri`, `9..17` wide `alex..zuri`) using `Math.floorMod(hashCode, 18)`.
+  - For Minecraft `<= 1.19.2`: selects `Alex (Slim)` when `(hashCode & 1) != 0` and `Steve (Classic)` otherwise.
 
-### Lightweight Pure-`QPainter` 3D Preview (`SkinPreviewWidget`)
-- Renders an interactive, mouse-draggable rotatable 3D Minecraft player model (Head, Torso, Right/Left Arms in both **Classic 4px** and **Slim 3px** geometry, Right/Left Legs, plus outer Hat/Jacket/Sleeve/Pants overlay layers) using pure software `QPainter` polygon rasterization with depth sorting — zero `QtWebEngine` and zero OpenGL driver fragility.
-- Provides `extractSkinHeadAvatar(path, size)` for crisp nearest-neighbor pixel-art head+hat avatars in Settings → Accounts and the persistent Bottom Launch Panel.
+### Exact Minecraft Java Edition Player Geometry & Perspective-Correct Z-Buffered 3D Renderer (`SkinModelGeometry.h`, `SkinPreviewWidget`)
+- **`SkinModelGeometry.h` (widget-free in `hiko_core`):** Defines exact Minecraft Java Edition `PlayerModel` geometry verified against official client bytecode:
+  - Base height = exactly **32 model units** (`Head 8×8×8`, `Torso 8×12×4`, `Classic arms 4×12×4` at `x = ±6`, `Slim arms 3×12×4` at `x = ±5.5`, `Legs 4×12×4` at `x = ±2`).
+  - Outer layer `CubeDeformation` inflation: `Hat +0.5/side` (`9×9×9`), `Jacket / Sleeves / Trouser layers +0.25/side`.
+  - Exact `ModelPart$Cube` 6-face UV layout on `64×64` textures, including Mojang's flipped Bottom (`UP` in MC Y-down) face V-coordinate and distinct left/right asymmetric limb coordinates.
+- **`SkinPreviewWidget` (pure C++20 software 3D rasterizer, zero WebEngine/OpenGL bloat):**
+  - Renders true 1:1 non-stretching pinhole perspective (`aspect = w / h`) with exact rotation around the model center, per-pixel Z-buffering (`std::vector<float>`), perspective-correct `1/w` barycentric interpolation, nearest-neighbor pixel-perfect texel sampling, subtle directional face shading, and two-pass rendering (solid inner base pass with backface culling, followed by double-sided alpha-tested outer overlay pass so hollow hats/sleeves render cleanly from all angles).
+  - Exposes deterministic `renderSkinToImage(...)` for automated pixel verification and `extractSkinHeadAvatar(...)` for crisp head+hat avatars in Settings → Accounts and the persistent Bottom Launch Panel.
 
-### Real Offline-Capable In-Game Rendering (`CustomSkinLoader` Integration)
-- Uses **CustomSkinLoader** (Modrinth `idMHQ4n2`, **GPL-3.0-only**, zero external dependencies) configured exclusively with a local offline `LocalSkin` entry in `<profile>/game/CustomSkinLoader/CustomSkinLoader.json`:
-  - Copies the active local account's managed PNG before launch into `<profile>/game/CustomSkinLoader/LocalSkin/skins/classic/{USERNAME}.png` (`model: "default"`) or `slim/{USERNAME}.png` (`model: "slim"`), removing any stale opposite-model file for that username so Classic ↔ Slim switches work reliably.
-  - Works completely **offline** with zero network calls during gameplay.
-  - **Explicit Opt-In:** Never silently installs mods without user approval; prompts the user on first launch when an active local account has a custom skin on a modded profile and `CustomSkinLoader` is not yet installed.
-  - **Loader-Verified Version Selection (`recommendedCustomSkinLoaderVersionId`):**
-    - Fabric `1.21.1` / `26.3`+: latest `15.1-Universal`
-    - Forge `1.20.x`: `14.28-ForgeV2` (`Rcbx2QhV`) — avoids upstream `15.1-Universal` Java module split-package crash on Forge 1.20.1
-    - NeoForge `1.21.x`: `14.27-ForgeV3` (`w01oabna`) — avoids upstream `15.1-Universal` `skin-manager-patch` bytecode crash on NeoForge 1.21.1
-  - **Honest Limitations:** Vanilla profiles without a mod loader cannot render custom local skins (clearly communicated in UI and Profile Editor). Custom local skins are rendered locally by the client and are not guaranteed to be visible to other players on external multiplayer servers.
+### Widget-Free PNG Validation, Legacy Conversion & `CustomSkinLoader` Integration
+- `LocalSkinService::validateAndNormalizePng()` decodes PNG chunks and zlib scanlines inside `hiko_core` without `Qt6::Gui`, accepting `64×64` modern skins and converting legacy `64×32` skins to `64×64` using Mojang's exact mirrored leg/arm UV coordinates.
+- Offline-capable in-game rendering on Fabric, Forge, and NeoForge via opt-in **CustomSkinLoader** (Modrinth `idMHQ4n2`, **GPL-3.0-only**, `LocalSkin` offline mode) supports **both imported custom skins and explicitly selected standard default characters**, with loader-verified versions (`15.1-Universal` on Fabric `1.21.1`/`26.3`, `14.28-ForgeV2` on Forge `1.20.x`, `14.27-ForgeV3` on NeoForge `1.21.x`).
 
 ---
 
-## 5. Dependency Solver, Transactions, Updates, Modpacks & Presets
+## 5. Dependency Solver, Missing Dependency Installation, Transactions, Updates, Modpacks & Presets
 
-- **Deterministic Backtracking Dependency Resolver (`DependencyResolver` / `DependencyResolutionCoordinator`):** Handles transitive chains, diamond deduplication, consistent cycles, SemVer/Maven/`26.x` constraints, pins, incompatibilities, already-installed reuse, explicit disabled-dependency confirmation, topological ordering, and dependent-mod removal/disable warnings.
-- **Journaled Multi-File Transaction Engine (`ContentTransactionService`):** Per-profile lock + live running-profile lock, staging under `cache/staging/`, SHA-512/SHA-1 & ZIP/JAR checks, `QSaveFile` journals (`cache/journals/txn-*.json`), backup-before-replace preserving `.jar.disabled`, full rollback, startup crash recovery, and post-commit verified SQLite attribution.
+- **Deterministic Backtracking Dependency Resolver (`DependencyResolver` / `DependencyResolutionCoordinator`):** Handles transitive chains, diamond deduplication, consistent cycles, SemVer/Maven/`26.x` and MC-prefixed/loader-suffixed version strings (e.g. `mc26.3-0.9.3-fabric`, `mc1.21.1-0.8.13-fabric`), pins (including path-based pins for manually imported mods), incompatibilities, already-installed reuse, explicit disabled-dependency confirmation, topological ordering, and dependent-mod removal/disable warnings.
+- **Browse `Install Missing Dependencies` (`MissingDependencyService` / `MissingDependenciesDialog`):**
+  - Reuses `ContentMetadataParser`, `InstalledContentService`, `DependencyResolutionCoordinator`, `DependencyResolver`, and `ContentTransactionService` without introducing a competing solver.
+  - Analyzes enabled installed mods (profile-wide or single-mod scope), skips built-in components (`minecraft`, `java`, `fabricloader`, `forge`, `neoforge`, `mixinextras`, `fmlcore`, `javafmllanguage`, `lowcodelanguage`, `mclanguage`), embedded JARs, Fabric `provides`, already-satisfied deps, and optional deps; detects compatible disabled installed mods (offering `EnableDisabledDependency` without re-downloading) and incompatible installed versions (proposing safe updates while respecting pins).
+  - Resolves missing mod IDs authoritatively (local provider attribution → SHA-512 hash + provider version required edges → audited canonical library ModID-to-Modrinth-ID map) and reports unknown mod IDs honestly as **Unresolved** rather than guessing by display name.
+- **Journaled Multi-File Transaction Engine (`ContentTransactionService`):** Per-profile lock + live running-profile lock, unified execution of `InstallNew` / `InstallDependency` / `UpdateExisting` / `EnableDisabledDependency`, staging under `cache/staging/`, SHA-512/SHA-1 & ZIP/JAR checks, `QSaveFile` journals (`cache/journals/txn-*.json`), backup-before-replace preserving `.jar.disabled`, full rollback, startup crash recovery, and post-commit verified SQLite attribution.
 - **Safe Compatible Updates (`ContentUpdateService`):** Respects profile MC version, loader, and global/per-item Release/Beta/Alpha channels, orders by ISO-8601 `publishedAt`, honors persistent version pins, and honestly classifies `UnknownSource`/`ManualOnly`/`DistributionRestricted`/`UnavailableOffline`.
 - **Modpacks (`ModpackManifestParser` / `ModpackService`):** Supports `.mrpack`, CurseForge `.zip` (requires user API key), and `.hikoprofile.zip`, with `modpack_provenance`, staged install/export, journaled rollback, and automatic + on-demand `cache/modpack_staging` cleanup (`purgeAbandonedStaging`).
 - **Presets (`PresetService` / `PresetApplicationCoordinator`):** Persistent `presets`/`preset_entries`, managed local files under `presets/<id>/files/`, `.hikopreset.zip` import/export, cross-version/cross-loader deterministic resolution, and live running-profile lock enforcement.

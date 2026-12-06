@@ -19,6 +19,7 @@
 #include "theme/ThemeManager.h"
 #include "VerifyM32.h"
 #include "VerifyM33.h"
+#include "VerifyM34.h"
 #include "widgets/ProfileMediaManager.h"
 
 #include <QApplication>
@@ -53,12 +54,12 @@ int main(int argc, char* argv[]) {
 
     QApplication app(argc, argv);
     app.setApplicationName("hikoLauncher");
-    app.setApplicationVersion("0.3.3");
+    app.setApplicationVersion("0.3.4");
     app.setOrganizationName("hikoLauncher-dev");
     app.setDesktopFileName("org.hikolauncher.hikoLauncher");
 
     QCommandLineParser parser;
-    parser.setApplicationDescription("hikoLauncher — Native Linux-first Minecraft Launcher (v0.3.3)");
+    parser.setApplicationDescription("hikoLauncher — Native Linux-first Minecraft Launcher (v0.3.4)");
     parser.addHelpOption();
     parser.addVersionOption();
 
@@ -97,12 +98,16 @@ int main(int argc, char* argv[]) {
     QCommandLineOption verifyM33Opt("verify-m33",
                                     "Run real Milestone 3.3 live verification (custom local skins in-game, real worlds, RP/shader/datapack, mrpack export->launch, MC 26.3, Forge/NeoForge/Vanilla, running lock & GUI screenshots).",
                                     "dir");
+    QCommandLineOption verifyM34Opt("verify-m34",
+                                    "Run real v0.3.4 live verification (authentic 9-character default skins, pixel-perfect 3D preview vs in-game asymmetric skins, Browse missing-dependency install across Fabric 26.3, Fabric 1.21.1, Forge 1.20.1 & NeoForge 1.21.1).",
+                                    "dir");
     QCommandLineOption verifySigchldOpt("verify-sigchld",
                                         "Verify inherited SIGCHLD normalization, Java 21/25/27 detection, and optional isolated managed Java 25 installation.");
     QCommandLineOption testManagedJava25Opt("test-managed-java25",
                                             "When paired with --verify-sigchld and --data-dir, also run a real isolated Eclipse Temurin Java 25 install.");
     parser.addOption(verifyM32Opt);
     parser.addOption(verifyM33Opt);
+    parser.addOption(verifyM34Opt);
     parser.addOption(verifySigchldOpt);
     parser.addOption(testManagedJava25Opt);
     parser.addOption(dataDirOpt);
@@ -4069,6 +4074,12 @@ int main(int argc, char* argv[]) {
         const QString outDir33 = parser.value(verifyM33Opt);
         QDir().mkpath(outDir33);
         QTimer::singleShot(450, [&, outDir33]() { runVerifyM33(app, state, win, themeManager, outDir33); });
+    }
+
+    if (parser.isSet(verifyM34Opt)) {
+        const QString outDir34 = parser.value(verifyM34Opt);
+        QDir().mkpath(outDir34);
+        QTimer::singleShot(450, [&, outDir34]() { runVerifyM34(app, state, win, themeManager, outDir34); });
     }
 
     return app.exec();
