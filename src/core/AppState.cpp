@@ -228,8 +228,18 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
 
     m_skinService = std::make_unique<LocalSkinService>(&m_paths, &m_accountRepo, this);
     connect(m_skinService.get(), &LocalSkinService::logMessage, this, &AppState::addLog);
+    connect(m_skinService.get(), &LocalSkinService::defaultSkinsUpdated, this, [this](int) {
+        emit accountsChanged();
+    });
+    connect(&m_launcherService, &MinecraftLauncherService::progressChanged, this, [this](const LaunchProgressInfo& info) {
+        if ((info.phase == LaunchWorkflowPhase::Launching || info.phase == LaunchWorkflowPhase::Running)
+            && m_skinService && m_skinService->availableDefaultSkinCount() < 18) {
+            m_skinService->ensureDefaultSkinsCachedFromLocalJars();
+        }
+    });
     m_launcherService.setLocalSkinIntegration(m_skinService.get(), &m_contentService);
     m_skinService->cleanupOrphanedSkins();
+    m_skinService->ensureDefaultSkinsCachedFromLocalJars();
     connect(m_modpackService.get(), &ModpackService::modpackInstallProgress, this,
             [this](const QString& statusText, int percent, const DownloadBatchProgress& prog) {
                 TaskItem* existing = nullptr;

@@ -47,6 +47,13 @@ public:
                            SkinModel model,
                            const QString& sha256,
                            QString* errorOut = nullptr);
+    bool updateAccountSkinSelection(const QString& id,
+                                    AccountSkinSource source,
+                                    const QString& defaultSkinId,
+                                    const QString& managedSkinAbsPath,
+                                    SkinModel model,
+                                    const QString& sha256,
+                                    QString* errorOut = nullptr);
     bool setDefaultAccount(const QString& id, QString* errorOut = nullptr);
     bool setActiveAccount(const QString& id);
     bool deleteAccount(const QString& id, QString* errorOut = nullptr);

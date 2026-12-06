@@ -51,6 +51,7 @@ public:
     QString modpackStagingDir() const;
     QString presetsStorageDir() const;
     QString skinsDir() const;
+    QString defaultSkinsDir() const;
     QString providerSecretsFilePath() const;
     QString manifestCacheFilePath() const;
     QString logsDir() const;

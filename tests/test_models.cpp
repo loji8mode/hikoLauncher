@@ -25,6 +25,7 @@
 #include "core/LaunchConfig.h"
 #include "core/LoaderMetadataService.h"
 #include "core/LocalSkinService.h"
+#include "core/SkinModelGeometry.h"
 #include "core/MinecraftLaunchBuilder.h"
 #include "core/MinecraftLauncherService.h"
 #include "core/MinecraftMetadata.h"
@@ -32,6 +33,7 @@
 #include "core/ProcessSignalGuard.h"
 #include "core/ProfileRepository.h"
 #include "widgets/ProfileMediaManager.h"
+#include "widgets/SkinPreviewWidget.h"
 
 #include <csignal>
 
@@ -5164,8 +5166,8 @@ versionRange="*"
         QTemporaryDir v7Dir;
         hiko::Database db;
         QString err;
-        CHECK(db.open(v7Dir.path() + "/v7.sqlite", &err) && db.schemaVersion() == 7,
-              "Database opens cleanly at schema v7");
+        CHECK(db.open(v7Dir.path() + "/v7.sqlite", &err) && db.schemaVersion() >= 7,
+              "Database opens cleanly at schema >= v7");
         QSqlQuery q(db.connection());
         CHECK(q.exec("PRAGMA table_info(accounts)"), "Inspect accounts columns");
         QStringList accCols;
@@ -5388,6 +5390,260 @@ versionRange="*"
               "Default skin launch removed previous custom skin override cleanly");
     }
 
-    std::cout << "hiko_models_test PASSED (all 98 Milestone 2.0–3.3C persistence, resolver, transaction, update, modpack, preset, SIGCHLD, Java, nested-JAR deps, staging & local-skin suites verified)\n";
+    // ================= MILESTONE 3.4A: ACCURATE MINECRAFT SKIN GEOMETRY, RENDERING & DEFAULT SKINS =================
+
+    // 99. Exact Minecraft Java Edition Player Geometry & UV Specification (Classic 4px vs Slim 3px)
+    {
+        const auto classicParts = hiko::SkinModelGeometry::buildParts(hiko::SkinModel::Classic, true);
+        const auto slimParts = hiko::SkinModelGeometry::buildParts(hiko::SkinModel::Slim, true);
+        CHECK(classicParts.size() == 12 && slimParts.size() == 12, "Player model has 6 base + 6 outer overlay parts");
+
+        auto findPart = [](const QVector<hiko::SkinBoxPart>& parts, const char* id) -> const hiko::SkinBoxPart* {
+            for (const auto& p : parts) if (std::strcmp(p.id, id) == 0) return &p;
+            return nullptr;
+        };
+
+        const auto* head = findPart(classicParts, "head");
+        const auto* torso = findPart(classicParts, "torso");
+        const auto* rArmC = findPart(classicParts, "right_arm");
+        const auto* lArmC = findPart(classicParts, "left_arm");
+        const auto* rLeg = findPart(classicParts, "right_leg");
+        const auto* lLeg = findPart(classicParts, "left_leg");
+        const auto* hat = findPart(classicParts, "hat");
+        const auto* jacket = findPart(classicParts, "jacket");
+        const auto* rArmS = findPart(slimParts, "right_arm");
+        const auto* lArmS = findPart(slimParts, "left_arm");
+
+        CHECK(head && head->w == 8.0 && head->h == 8.0 && head->d == 8.0, "Head is 8x8x8");
+        CHECK(torso && torso->w == 8.0 && torso->h == 12.0 && torso->d == 4.0, "Torso is 8x12x4");
+        CHECK(rArmC && rArmC->w == 4.0 && rArmC->h == 12.0 && rArmC->d == 4.0 && rArmC->cx == -6.0, "Classic Right Arm is 4x12x4 at -6");
+        CHECK(lArmC && lArmC->w == 4.0 && lArmC->h == 12.0 && lArmC->d == 4.0 && lArmC->cx == +6.0, "Classic Left Arm is 4x12x4 at +6");
+        CHECK(rArmS && rArmS->w == 3.0 && rArmS->h == 12.0 && rArmS->d == 4.0 && rArmS->cx == -5.5, "Slim Right Arm is 3x12x4 at -5.5");
+        CHECK(lArmS && lArmS->w == 3.0 && lArmS->h == 12.0 && lArmS->d == 4.0 && lArmS->cx == +5.5, "Slim Left Arm is 3x12x4 at +5.5");
+        CHECK(rLeg && rLeg->w == 4.0 && rLeg->h == 12.0 && rLeg->d == 4.0 && rLeg->cx == -2.0, "Right Leg is 4x12x4 at -2");
+        CHECK(lLeg && lLeg->w == 4.0 && lLeg->h == 12.0 && lLeg->d == 4.0 && lLeg->cx == +2.0, "Left Leg is 4x12x4 at +2");
+
+        // Exact 32-unit base height: top of head (+16) minus bottom of legs (-16) = 32.0
+        const double topY = head->cy + head->h * 0.5;
+        const double botY = rLeg->cy - rLeg->h * 0.5;
+        CHECK(std::abs((topY - botY) - 32.0) < 1e-6, "Base player model is exactly 32 model units tall");
+
+        // Exact Mojang CubeDeformation offsets: Hat +0.5/side (9x9x9), Jacket +0.25/side (8.5x12.5x4.5)
+        CHECK(hat && hat->w == 9.0 && hat->h == 9.0 && hat->d == 9.0, "Hat deformation is +0.5 per side (9x9x9)");
+        CHECK(jacket && jacket->w == 8.5 && jacket->h == 12.5 && jacket->d == 4.5, "Jacket deformation is +0.25 per side (8.5x12.5x4.5)");
+
+        // Verify Slim arm UV widths (3px front/back, 4px sides) & Bottom face V-flip per ModelPart$Cube
+        const auto slimFaces = hiko::SkinModelGeometry::buildFacesForBox(*rArmS);
+        CHECK(slimFaces.size() == 6, "Box produces 6 faces");
+        CHECK(slimFaces[0].u0 == 44 && slimFaces[0].u1 == 47 && slimFaces[0].v0 == 20 && slimFaces[0].v1 == 32,
+              "Slim Right Arm front UV is (44,20)->(47,32) [3x12]");
+        CHECK(slimFaces[1].u0 == 51 && slimFaces[1].u1 == 54, "Slim Right Arm back UV is [51..54) [3x12]");
+        CHECK(slimFaces[5].v0 == 20 && slimFaces[5].v1 == 16, "Bottom face V-coordinate follows ModelPart$Cube flipped V");
+    }
+
+    // 100. Software Z-Buffered 3D Skin Renderer: Asymmetric Orientation, Classic vs Slim Silhouette, Overlays & Aspect Ratio
+    {
+        QImage asym(64, 64, QImage::Format_RGBA8888);
+        asym.fill(Qt::transparent);
+        auto fillUv = [&](int x, int y, int w, int h, QColor c) {
+            for (int yy = y; yy < y + h; ++yy)
+                for (int xx = x; xx < x + w; ++xx)
+                    asym.setPixelColor(xx, yy, c);
+        };
+        // Distinct face colors on Head, Torso, Right Arm, Left Arm, Right Leg, Left Leg
+        fillUv(8, 8, 8, 8, QColor(240, 60, 60));     // Head Front = Red
+        fillUv(24, 8, 8, 8, QColor(40, 120, 240));   // Head Back = Blue
+        fillUv(0, 8, 8, 8, QColor(240, 220, 40));    // Head Right (-X) = Yellow
+        fillUv(16, 8, 8, 8, QColor(40, 220, 220));   // Head Left (+X) = Cyan
+        fillUv(8, 0, 8, 8, QColor(240, 240, 240));   // Head Top = White
+        fillUv(16, 0, 8, 8, QColor(80, 80, 80));     // Head Bottom = Gray
+        fillUv(20, 20, 8, 12, QColor(50, 180, 70));  // Torso Front = Green
+        fillUv(32, 20, 8, 12, QColor(180, 50, 180)); // Torso Back = Purple
+        fillUv(44, 20, 4, 12, QColor(255, 140, 0));  // Right Arm Front (-X, viewer LEFT) = Orange
+        fillUv(36, 52, 4, 12, QColor(20, 220, 200)); // Left Arm Front (+X, viewer RIGHT) = Teal
+        fillUv(4, 20, 4, 12, QColor(120, 80, 40));   // Right Leg Front = Brown
+        fillUv(20, 52, 4, 12, QColor(200, 200, 40)); // Left Leg Front = Lime
+        // Hat overlay on top half of Head Front ONLY (leaving bottom half transparent so red base shows through!)
+        fillUv(40, 8, 8, 4, QColor(255, 255, 0, 255)); // Bright yellow Hat band on upper forehead
+
+        const QImage frontNoOv = hiko::SkinPreviewWidget::renderSkinToImage(asym, hiko::SkinModel::Classic, false, 0.0, 0.0, 260, 340, Qt::transparent);
+        const QImage frontWithOv = hiko::SkinPreviewWidget::renderSkinToImage(asym, hiko::SkinModel::Classic, true, 0.0, 0.0, 260, 340, Qt::transparent);
+        const QImage backView = hiko::SkinPreviewWidget::renderSkinToImage(asym, hiko::SkinModel::Classic, false, 180.0, 0.0, 260, 340, Qt::transparent);
+        const QImage slimFront = hiko::SkinPreviewWidget::renderSkinToImage(asym, hiko::SkinModel::Slim, false, 0.0, 0.0, 260, 340, Qt::transparent);
+
+        // Compute horizontal opaque pixel width at torso/arm midline (y = height/2 - ~15px)
+        auto rowOpaqueSpan = [](const QImage& img, int y) -> int {
+            int left = -1, right = -1;
+            for (int x = 0; x < img.width(); ++x) {
+                if (img.pixelColor(x, y).alpha() > 0) {
+                    if (left < 0) left = x;
+                    right = x;
+                }
+            }
+            return (left >= 0) ? (right - left + 1) : 0;
+        };
+        const int armRowY = 155; // Torso + Arms Y
+        const int classicSpan = rowOpaqueSpan(frontNoOv, armRowY);
+        const int slimSpan = rowOpaqueSpan(slimFront, armRowY);
+        CHECK(classicSpan > 0 && slimSpan > 0 && classicSpan > slimSpan + 8,
+              "Classic (16u wide) renders visibly wider across arms than Slim (14u wide)");
+
+        // Verify asymmetric arms are NOT mirrored: viewer-LEFT arm is Orange (R>200, B<40), viewer-RIGHT arm is Teal (B>150, R<60)
+        int leftArmX = -1, rightArmX = -1;
+        for (int x = 0; x < frontNoOv.width(); ++x) {
+            if (frontNoOv.pixelColor(x, armRowY).alpha() > 0) {
+                if (leftArmX < 0) leftArmX = x + 6;
+                rightArmX = x - 6;
+            }
+        }
+        const QColor cLeftViewer = frontNoOv.pixelColor(leftArmX, armRowY);
+        const QColor cRightViewer = frontNoOv.pixelColor(rightArmX, armRowY);
+        CHECK(cLeftViewer.red() > 180 && cLeftViewer.blue() < 40
+                  && cRightViewer.blue() > 140 && cRightViewer.red() < 60,
+              "Asymmetric Right Arm (viewer-left orange) and Left Arm (viewer-right teal) are not mirrored");
+
+        // Verify Front head center is Red, Back head center is Blue (Head spans sy ~ 18..94 in 260x340)
+        const QColor frontHead = frontNoOv.pixelColor(130, 56);
+        const QColor backHead = backView.pixelColor(130, 56);
+        CHECK(frontHead.red() > 180 && frontHead.blue() < 90 && backHead.blue() > 170 && backHead.red() < 90,
+              "Front view renders Front head texture (red) and Back view renders Back head texture (blue)");
+
+        // Verify Outer Layers ON vs OFF: Hat band appears on upper forehead (sy=36, yellow), while transparent lower forehead (sy=75) still shows red base!
+        const QColor upperWithOv = frontWithOv.pixelColor(130, 36);
+        const QColor upperNoOv = frontNoOv.pixelColor(130, 36);
+        const QColor lowerWithOv = frontWithOv.pixelColor(130, 75);
+        CHECK(upperWithOv.red() > 180 && upperWithOv.green() > 180 && upperWithOv.blue() < 60
+                  && upperNoOv.green() < 90
+                  && lowerWithOv.red() > 180 && lowerWithOv.green() < 90,
+              "Outer Hat overlay renders opaque band and reveals base face through transparent pixels");
+
+        // Aspect ratio invariance: Wide (440x220) vs Tall (220x440) must NOT stretch player proportions!
+        auto boundingRatio = [](const QImage& img) -> double {
+            int minX = img.width(), maxX = -1, minY = img.height(), maxY = -1;
+            for (int y = 0; y < img.height(); ++y) {
+                for (int x = 0; x < img.width(); ++x) {
+                    if (img.pixelColor(x, y).alpha() > 0) {
+                        minX = std::min(minX, x); maxX = std::max(maxX, x);
+                        minY = std::min(minY, y); maxY = std::max(maxY, y);
+                    }
+                }
+            }
+            return (maxY > minY) ? double(maxX - minX + 1) / double(maxY - minY + 1) : 0.0;
+        };
+        const QImage wideImg = hiko::SkinPreviewWidget::renderSkinToImage(asym, hiko::SkinModel::Classic, false, 0.0, 0.0, 440, 220, Qt::transparent);
+        const QImage tallImg = hiko::SkinPreviewWidget::renderSkinToImage(asym, hiko::SkinModel::Classic, false, 0.0, 0.0, 220, 440, Qt::transparent);
+        const double rWide = boundingRatio(wideImg);
+        const double rTall = boundingRatio(tallImg);
+        CHECK(rWide > 0.45 && rWide < 0.56 && std::abs(rWide - rTall) < 0.03,
+              "Player silhouette maintains exact 16:32 (~0.50) aspect ratio across wide and tall viewports (zero stretching)");
+    }
+
+    // 101. Official Minecraft DefaultPlayerSkin UUID Hash Algorithm & Authentic JAR Extraction
+    {
+        CHECK(hiko::LocalSkinService::standardDefaultCharacters().size() == 9,
+              "All 9 official Minecraft default characters supported");
+
+        // Verify Java UUID.hashCode() exact formula + modern 18-entry vs legacy 2-entry selection
+        const QString u0 = "00000000000000000000000000000000"; // hashCode = 0 -> mod 18 = 0 -> slim/alex
+        const auto sel0 = hiko::LocalSkinService::automaticDefaultSkinForUuid(u0, "1.21.1");
+        CHECK(sel0.characterId == "alex" && sel0.model == hiko::SkinModel::Slim && sel0.tableIndex == 0,
+              "UUID hash 0 maps to index 0 (slim/alex) on modern Minecraft 1.21.1");
+        const auto sel0Legacy = hiko::LocalSkinService::automaticDefaultSkinForUuid(u0, "1.18.2");
+        CHECK(sel0Legacy.characterId == "steve" && sel0Legacy.model == hiko::SkinModel::Classic && sel0Legacy.usesLegacyTwoSkinRule,
+              "UUID hash 0 (even) maps to Classic Steve on legacy Minecraft 1.18.2");
+
+        const QString u15 = "0000000000000000000000000000000f"; // hashCode = 15 -> wide/steve
+        const auto sel15 = hiko::LocalSkinService::automaticDefaultSkinForUuid(u15, "26.3");
+        CHECK(sel15.characterId == "steve" && sel15.model == hiko::SkinModel::Classic && sel15.tableIndex == 15,
+              "UUID hash 15 maps to index 15 (wide/steve) on Minecraft 26.3");
+
+        // Synthetic official-layout client JAR containing all 18 default player PNGs
+        QTemporaryDir jarDir;
+        hiko::AppState st(jarDir.path(), false);
+        QVector<QPair<QString, QByteArray>> entries;
+        int colorSeed = 10;
+        for (const QString& variant : {QStringLiteral("wide"), QStringLiteral("slim")}) {
+            for (const auto& c : hiko::LocalSkinService::standardDefaultCharacters()) {
+                QByteArray rgba(64 * 64 * 4, '\0');
+                for (int i = 0; i < 64 * 64; ++i) {
+                    rgba[i * 4 + 0] = char((colorSeed * 13) & 0xFF);
+                    rgba[i * 4 + 1] = char((colorSeed * 29) & 0xFF);
+                    rgba[i * 4 + 2] = char((colorSeed * 47) & 0xFF);
+                    rgba[i * 4 + 3] = char(0xFF);
+                }
+                ++colorSeed;
+                entries.push_back({QString("assets/minecraft/textures/entity/player/%1/%2.png").arg(variant, c.id),
+                                   hiko::LocalSkinService::encodeRgbaPng(rgba, 64, 64)});
+            }
+        }
+        const QString fakeClientJar = st.dataPaths().sharedVersionJarPath("26.3");
+        QDir().mkpath(QFileInfo(fakeClientJar).absolutePath());
+        CHECK(makeZipArchive(fakeClientJar, entries), "Create official-layout client JAR fixture");
+
+        const int cachedCount = st.localSkinService().ensureDefaultSkinsCachedFromLocalJars();
+        CHECK(cachedCount == 18 && st.localSkinService().availableDefaultSkinCount() == 18,
+              "Extracted all 18 official default skins (9 characters x wide/slim) from local Minecraft client JAR");
+        CHECK(QFileInfo::exists(st.localSkinService().defaultSkinFilePath("ari", hiko::SkinModel::Slim))
+                  && QFileInfo::exists(st.localSkinService().defaultSkinFilePath("zuri", hiko::SkinModel::Classic)),
+              "Cached default skins resolve cleanly for both Wide and Slim variants");
+    }
+
+    // 102. Schema v8 Default Skin Selection Persistence & CustomSkinLoader Sync for Selected Default Character
+    {
+        QTemporaryDir v8Dir;
+        QString accId;
+        {
+            hiko::AppState st(v8Dir.path(), false);
+            CHECK(st.database().schemaVersion() == 8, "Fresh database initializes cleanly at schema v8");
+            // Seed default skin texture for ari (slim)
+            QDir().mkpath(st.dataPaths().defaultSkinsDir() + "/slim");
+            QByteArray rgba(64 * 64 * 4, char(0x88));
+            for (int i = 3; i < 64 * 64 * 4; i += 4) rgba[i] = char(0xFF);
+            QFile f(st.dataPaths().defaultSkinsDir() + "/slim/ari.png");
+            CHECK(f.open(QIODevice::WriteOnly), "Seed ari slim default PNG");
+            f.write(hiko::LocalSkinService::encodeRgbaPng(rgba, 64, 64));
+            f.close();
+
+            accId = st.addLocalAccount("DefaultCharUser", "#72D6A0");
+            QString err;
+            CHECK(st.localSkinService().setAccountStandardDefaultSkin(accId, "ari", hiko::SkinModel::Slim, &err),
+                  "Selected standard Minecraft character Ari (Slim)");
+            const auto* acc = st.accountRepository().findById(accId);
+            CHECK(acc && acc->skinSource == hiko::AccountSkinSource::StandardDefault
+                      && acc->defaultSkinId == "ari" && acc->skinModel == hiko::SkinModel::Slim
+                      && acc->hasExplicitSkinSelection() && !acc->hasCustomSkin(),
+                  "Account records StandardDefault Ari (Slim) cleanly");
+        }
+        // Reopen DB & verify persistence + CustomSkinLoader offline sync for explicit default character
+        {
+            hiko::AppState st2(v8Dir.path(), false);
+            const auto* acc = st2.accountRepository().findById(accId);
+            CHECK(acc && acc->skinSource == hiko::AccountSkinSource::StandardDefault
+                      && acc->defaultSkinId == "ari" && acc->skinModel == hiko::SkinModel::Slim,
+                  "Selected standard default character persisted across restart (Schema v8)");
+
+            hiko::GameProfile pFab; pFab.name = "FabV8"; pFab.mcVersion = "1.21.1"; pFab.loader = hiko::LoaderType::Fabric;
+            const QString pid = st2.addProfile(pFab, true);
+            const auto* prof = st2.findTarget(pid);
+            hiko::InstalledContentItem csl;
+            csl.type = hiko::LocalContentType::Mod;
+            csl.modId = "customskinloader";
+            csl.fileName = "CustomSkinLoader_Universal-15.1.jar";
+            csl.enabled = true;
+            QString note;
+            CHECK(st2.localSkinService().prepareProfileLaunchSkins(*prof, acc, {csl}, true, &note),
+                  "Synced explicitly selected default character Ari (Slim) into CustomSkinLoader LocalSkin");
+            CHECK(QFileInfo::exists(prof->gameDir + "/CustomSkinLoader/LocalSkin/skins/slim/DefaultCharUser.png"),
+                  "Explicitly selected default character writes authentic PNG into CustomSkinLoader slim/ folder");
+
+            // Reset to AutoDefault -> removes override cleanly
+            CHECK(st2.localSkinService().resetAccountSkin(accId), "Reset to AutoDefault");
+            const auto* accReset = st2.accountRepository().findById(accId);
+            CHECK(accReset && accReset->skinSource == hiko::AccountSkinSource::AutoDefault && !accReset->hasExplicitSkinSelection(),
+                  "Reset returns account cleanly to AutoDefault");
+        }
+    }
+
+    std::cout << "hiko_models_test PASSED (all 102 Milestone 2.0–3.4A suites verified)\n";
     return 0;
 }

@@ -2,6 +2,8 @@
 
 #include "AccountRepository.h"
 #include "DataPaths.h"
+#include "DownloadManager.h"
+#include "MinecraftVersionService.h"
 #include "Models.h"
 
 #include <QByteArray>
@@ -13,6 +15,29 @@
 #include <QVector>
 
 namespace hiko {
+
+struct DefaultSkinCharacter {
+    QString id;          // "steve", "alex", "ari", "efe", "kai", "makena", "noor", "sunny", "zuri"
+    QString displayName; // "Steve", "Alex", ...
+    SkinModel preferredDefaultModel = SkinModel::Classic;
+};
+
+struct AutomaticDefaultSkinSelection {
+    QString characterId = "steve";
+    QString displayName = "Steve";
+    SkinModel model = SkinModel::Classic;
+    int tableIndex = 15;       // 0..17 in Mojang DefaultPlayerSkin.DEFAULT_SKINS (15 = wide/steve)
+    bool usesLegacyTwoSkinRule = false;
+};
+
+struct EffectiveAccountSkin {
+    AccountSkinSource source = AccountSkinSource::AutoDefault;
+    QString characterId;       // Populated for AutoDefault / StandardDefault
+    QString displayLabel;      // e.g. "Custom Skin", "Ari (Slim)", "Automatic: Noor (Slim)"
+    SkinModel model = SkinModel::Classic;
+    QString pngFilePath;       // Absolute path to authentic local PNG (empty if default assets not yet cached)
+    bool hasTextureFile = false;
+};
 
 struct SkinValidationResult {
     bool ok = false;
@@ -66,6 +91,38 @@ public:
     // Helper for deterministic test & default texture generation: encode 64x64 RGBA buffer (16384 bytes) to valid PNG
     static QByteArray encodeRgbaPng(const QByteArray& rgba, int width, int height);
 
+    // Official 9 modern Minecraft default characters & exact DefaultPlayerSkin algorithm (v0.3.4)
+    static const QVector<DefaultSkinCharacter>& standardDefaultCharacters();
+    static bool isValidDefaultCharacterId(const QString& characterId);
+    static QString defaultCharacterDisplayName(const QString& characterId);
+    static qint32 javaUuidHashCode(const QString& uuidHexOrDashed);
+    static AutomaticDefaultSkinSelection automaticDefaultSkinForUuid(const QString& uuidHexOrDashed,
+                                                                     const QString& mcVersion = QString());
+    static AutomaticDefaultSkinSelection automaticDefaultSkinForUsername(const QString& username,
+                                                                         const QString& mcVersion = QString());
+
+    // Authentic default skin extraction from locally installed official Minecraft client JARs
+    // (zero proprietary textures bundled in repo; extracted strictly from local/official Minecraft JARs)
+    QString defaultSkinFilePath(const QString& characterId, SkinModel model) const;
+    int availableDefaultSkinCount() const;
+    bool hasAuthenticDefaultSkins() const { return availableDefaultSkinCount() > 0; }
+    int extractDefaultSkinsFromClientJar(const QString& clientJarPath, QString* errorOut = nullptr);
+    int ensureDefaultSkinsCachedFromLocalJars();
+    bool acquireDefaultSkinsFromOfficialMinecraft(MinecraftVersionService* versionService,
+                                                  bool offlineMode,
+                                                  QString* immediateErrorOut = nullptr);
+    void cancelDefaultSkinFetch();
+    bool isDefaultSkinFetchActive() const { return m_defaultSkinFetching; }
+
+    // Effective skin resolution for any account (Custom -> StandardDefault -> Automatic Mojang UUID Default)
+    EffectiveAccountSkin resolveEffectiveSkin(const Account& account,
+                                              const QString& mcVersion = QString()) const;
+    EffectiveAccountSkin resolveDefaultSkinSelection(AccountSkinSource source,
+                                                     const QString& username,
+                                                     const QString& standardCharacterId,
+                                                     SkinModel preferredModel,
+                                                     const QString& mcVersion = QString()) const;
+
     // Managed storage mutations (keyed by stable accountId, atomic with rollback on DB failure!)
     bool setAccountSkinFromBytes(const QString& accountId,
                                  const QByteArray& rawPngBytes,
@@ -76,6 +133,10 @@ public:
                                 const QString& sourcePngPath,
                                 SkinModel model,
                                 QString* errorOut = nullptr);
+    bool setAccountStandardDefaultSkin(const QString& accountId,
+                                       const QString& characterId,
+                                       SkinModel model,
+                                       QString* errorOut = nullptr);
     bool setAccountSkinModel(const QString& accountId, SkinModel model, QString* errorOut = nullptr);
     bool resetAccountSkin(const QString& accountId, QString* errorOut = nullptr);
 
@@ -105,6 +166,8 @@ public:
 signals:
     void urlSkinReady(const SkinValidationResult& result);
     void urlSkinFailed(const QString& errorMessage);
+    void defaultSkinsUpdated(int extractedCount);
+    void defaultSkinsFetchFailed(const QString& errorMessage);
     void logMessage(LogSeverity severity, const QString& source, const QString& message);
 
 private:
@@ -113,6 +176,12 @@ private:
     QNetworkAccessManager m_nam;
     QPointer<QNetworkReply> m_urlReply;
     QByteArray m_urlBuffer;
+
+    // Official Minecraft default-skin extraction via existing DownloadManager (when no local JAR exists yet)
+    bool m_defaultSkinFetching = false;
+    QPointer<QNetworkReply> m_defaultMetaReply;
+    DownloadManager* m_defaultJarDownloader = nullptr;
+    QString m_pendingDefaultJarPath;
 };
 
 } // namespace hiko

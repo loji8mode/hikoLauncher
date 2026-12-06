@@ -755,7 +755,9 @@ void SettingsPage::rebuildAccountsList() {
         hl->setSpacing(10);
 
         auto* av = new QLabel(row);
-        QPixmap avPm = a.hasCustomSkin() ? SkinPreviewWidget::extractSkinHeadAvatar(a.skinPath, 32) : QPixmap();
+        const QString mcVerHint = m_state->selectedTarget() ? m_state->selectedTarget()->mcVersion : QString();
+        const auto effSkin = m_state->localSkinService().resolveEffectiveSkin(a, mcVerHint);
+        QPixmap avPm = effSkin.hasTextureFile ? SkinPreviewWidget::extractSkinHeadAvatar(effSkin.pngFilePath, 32) : QPixmap();
         if (avPm.isNull()) {
             avPm = IconFactory::avatarPixmap(a.username, a.avatarColor, a.type == AccountType::Microsoft, 32);
         }
@@ -767,9 +769,7 @@ void SettingsPage::rebuildAccountsList() {
         auto* nLbl = new QLabel(a.username, row);
         nLbl->setStyleSheet("font-weight: 700;");
         const QString createdShort = a.createdAt.left(10);
-        const QString skinTag = a.hasCustomSkin()
-                                    ? QString("Custom Skin (%1)").arg(skinModelName(a.skinModel))
-                                    : QStringLiteral("Default Skin");
+        const QString skinTag = effSkin.displayLabel;
         auto* sLbl = new QLabel(QString("%1 • %2%3")
                                     .arg(skinTag, a.statusText,
                                          createdShort.isEmpty() ? "" : (" • Created " + createdShort)),

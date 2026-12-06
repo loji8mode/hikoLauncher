@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(hikoLauncher VERSION 0.3.3 LANGUAGES CXX)
+project(hikoLauncher VERSION 0.3.4 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 
@@ -81,6 +81,7 @@ set(HIKO_CORE_SOURCES
     src/core/PresetService.cpp
     src/core/LocalSkinService.h
     src/core/LocalSkinService.cpp
+    src/core/SkinModelGeometry.h
     src/core/MinecraftLaunchBuilder.h
     src/core/MinecraftLaunchBuilder.cpp
     src/core/MinecraftLauncherService.h
@@ -198,8 +199,10 @@ add_executable(hiko_models_test
     tests/test_models.cpp
     src/widgets/ProfileMediaManager.h
     src/widgets/ProfileMediaManager.cpp
+    src/widgets/SkinPreviewWidget.h
+    src/widgets/SkinPreviewWidget.cpp
 )
-target_link_libraries(hiko_models_test PRIVATE hiko_core Qt6::Core Qt6::Gui Qt6::Sql Qt6::Network)
+target_link_libraries(hiko_models_test PRIVATE hiko_core Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Sql Qt6::Network)
 target_compile_definitions(hiko_models_test PRIVATE HIKO_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_options(hiko_models_test PRIVATE -Wall -Wextra)
 add_test(NAME hiko_models_test COMMAND hiko_models_test)

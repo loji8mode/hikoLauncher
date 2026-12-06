@@ -51,16 +51,38 @@ inline QString accountTypeName(AccountType t) {
 }
 
 enum class SkinModel {
-    Classic = 0, // Steve (4px arms)
-    Slim = 1     // Alex (3px arms)
+    Classic = 0, // Wide (4px arms)
+    Slim = 1     // Slim (3px arms)
 };
 
 inline QString skinModelName(SkinModel m) {
-    return m == SkinModel::Slim ? "Slim (Alex)" : "Classic (Steve)";
+    return m == SkinModel::Slim ? "Slim (3px)" : "Classic (4px)";
 }
 
 inline QString skinModelApiKey(SkinModel m) {
     return m == SkinModel::Slim ? "slim" : "default";
+}
+
+enum class AccountSkinSource {
+    AutoDefault = 0,     // Minecraft automatic default skin derived from account offline UUID
+    StandardDefault = 1, // Explicitly selected official Minecraft default character (Steve/Alex/Ari/Efe/Kai/Makena/Noor/Sunny/Zuri)
+    Custom = 2           // User-imported custom 64x64 (or converted 64x32) PNG skin
+};
+
+inline QString accountSkinSourceKey(AccountSkinSource s) {
+    switch (s) {
+        case AccountSkinSource::AutoDefault:     return QStringLiteral("auto_default");
+        case AccountSkinSource::StandardDefault: return QStringLiteral("standard_default");
+        case AccountSkinSource::Custom:          return QStringLiteral("custom");
+    }
+    return QStringLiteral("auto_default");
+}
+
+inline AccountSkinSource accountSkinSourceFromKey(const QString& key) {
+    const QString low = key.trimmed().toLower();
+    if (low == "custom") return AccountSkinSource::Custom;
+    if (low == "standard_default") return AccountSkinSource::StandardDefault;
+    return AccountSkinSource::AutoDefault;
 }
 
 enum class CustomSkinProfileMode {
@@ -77,7 +99,9 @@ struct Account {
     QString statusText;       // e.g. "Local offline account"
     QString avatarColor;      // Hex color for avatar emblem
     QString avatarPath;       // Optional managed custom avatar image path
-    QString skinPath;         // Absolute resolved path to launcher-managed skin PNG (empty = default)
+    AccountSkinSource skinSource = AccountSkinSource::AutoDefault;
+    QString defaultSkinId;    // Standard Minecraft character key when skinSource == StandardDefault (e.g. "steve", "alex", "ari"...)
+    QString skinPath;         // Absolute resolved path to launcher-managed skin PNG (when skinSource == Custom)
     SkinModel skinModel = SkinModel::Classic;
     QString skinSha256;       // SHA-256 of managed skin PNG
     QString skinUpdatedAt;    // ISO-8601 UTC
@@ -85,7 +109,13 @@ struct Account {
     QString updatedAt;        // ISO-8601 UTC
     QString lastUsed;
 
-    bool hasCustomSkin() const { return !skinPath.trimmed().isEmpty(); }
+    bool hasCustomSkin() const {
+        return skinSource == AccountSkinSource::Custom && !skinPath.trimmed().isEmpty();
+    }
+    bool hasExplicitSkinSelection() const {
+        return hasCustomSkin()
+               || (skinSource == AccountSkinSource::StandardDefault && !defaultSkinId.trimmed().isEmpty());
+    }
 };
 
 enum class ModSide {

@@ -213,18 +213,19 @@ MainWindow::MainWindow(AppState* state, ThemeManager* themeManager, QWidget* par
                                         ? m_state->accountRepository().findById(t->accountOverrideId)
                                         : m_state->activeAccount();
             if (!effAcc) effAcc = m_state->activeAccount();
-            if (effAcc && effAcc->type == AccountType::Local && effAcc->hasCustomSkin()) {
+            if (effAcc && effAcc->type == AccountType::Local && effAcc->hasExplicitSkinSelection()) {
                 const auto snap = m_state->installedContentService().snapshot(t->id).loaded
                                       ? m_state->installedContentService().snapshot(t->id)
                                       : m_state->installedContentService().refreshProfileSync(t->id, false);
                 const auto rep = LocalSkinService::evaluateProfileSkinSupport(
                     *t, effAcc, snap.mods, m_state->settings().enableCustomLocalSkins);
                 if (rep.status == SkinIntegrationStatus::SupportedNeedsMod && !rep.customSkinLoaderDisabled) {
+                    const auto effSkin = m_state->localSkinService().resolveEffectiveSkin(*effAcc, t->mcVersion);
                     QMessageBox mb(this);
-                    mb.setWindowTitle("Enable In-Game Custom Skin Support?");
+                    mb.setWindowTitle("Enable In-Game Local Skin Support?");
                     mb.setIcon(QMessageBox::Question);
-                    mb.setText(QString("Local account '%1' has a custom skin (%2), and '%3' (%4 %5) does not have CustomSkinLoader installed yet.")
-                                   .arg(effAcc->username, skinModelName(effAcc->skinModel),
+                    mb.setText(QString("Local account '%1' uses %2, and '%3' (%4 %5) does not have CustomSkinLoader installed yet.")
+                                   .arg(effAcc->username, effSkin.displayLabel,
                                         t->name, loaderName(t->loader), t->mcVersion));
                     mb.setInformativeText(
                         "To render local skins inside Minecraft offline, hikoLauncher can install the open-source "
@@ -427,9 +428,11 @@ void MainWindow::closeEvent(QCloseEvent* event) {
 }
 
 void MainWindow::refreshChrome() {
-    // 1. Active Account in Bottom Launch Panel (§6, §16 — real persistent account + actual skin head avatar)
+    // 1. Active Account in Bottom Launch Panel (real persistent account + authentic skin head avatar)
     if (const auto* a = m_state->activeAccount()) {
-        QPixmap avPm = a->hasCustomSkin() ? SkinPreviewWidget::extractSkinHeadAvatar(a->skinPath, 28) : QPixmap();
+        const QString mcVerHint = m_state->selectedTarget() ? m_state->selectedTarget()->mcVersion : QString();
+        const auto effSkin = m_state->localSkinService().resolveEffectiveSkin(*a, mcVerHint);
+        QPixmap avPm = effSkin.hasTextureFile ? SkinPreviewWidget::extractSkinHeadAvatar(effSkin.pngFilePath, 28) : QPixmap();
         if (avPm.isNull()) {
             avPm = IconFactory::avatarPixmap(a->username, a->avatarColor, a->type == AccountType::Microsoft, 28);
         }

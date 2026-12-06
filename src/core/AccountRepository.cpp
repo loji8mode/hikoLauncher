@@ -55,7 +55,7 @@ bool AccountRepository::loadAll(QString* errorOut) {
     QSqlQuery q(m_db->connection());
     const QString sql =
         "SELECT id, username, account_type, is_default, avatar_color, avatar_path, created_at, updated_at, last_used_at, "
-        "skin_path, skin_model, skin_sha256, skin_updated_at "
+        "skin_path, skin_model, skin_sha256, skin_updated_at, skin_source, default_skin_id "
         "FROM accounts ORDER BY created_at ASC";
     if (!q.exec(sql)) {
         if (errorOut) *errorOut = "Failed to load accounts: " + q.lastError().text();
@@ -80,6 +80,11 @@ bool AccountRepository::loadAll(QString* errorOut) {
         a.skinModel = (q.value(10).toInt() == static_cast<int>(SkinModel::Slim)) ? SkinModel::Slim : SkinModel::Classic;
         a.skinSha256 = q.value(11).toString();
         a.skinUpdatedAt = q.value(12).toString();
+        a.skinSource = accountSkinSourceFromKey(q.value(13).toString());
+        a.defaultSkinId = q.value(14).toString().trimmed().toLower();
+        if (a.skinSource == AccountSkinSource::AutoDefault && !a.skinPath.isEmpty()) {
+            a.skinSource = AccountSkinSource::Custom;
+        }
         a.statusText = (a.type == AccountType::Local)
                            ? "Local offline account (for offline & offline-compatible servers)"
                            : "Microsoft account (authentication pending)";
@@ -290,6 +295,25 @@ bool AccountRepository::updateAccountSkin(const QString& id,
                                           SkinModel model,
                                           const QString& sha256,
                                           QString* errorOut) {
+    const auto* acc = findById(id);
+    AccountSkinSource src = AccountSkinSource::AutoDefault;
+    QString defId;
+    if (!managedSkinAbsPath.trimmed().isEmpty()) {
+        src = AccountSkinSource::Custom;
+    } else if (acc && acc->skinSource == AccountSkinSource::StandardDefault && !acc->defaultSkinId.isEmpty()) {
+        src = AccountSkinSource::StandardDefault;
+        defId = acc->defaultSkinId;
+    }
+    return updateAccountSkinSelection(id, src, defId, managedSkinAbsPath, model, sha256, errorOut);
+}
+
+bool AccountRepository::updateAccountSkinSelection(const QString& id,
+                                                   AccountSkinSource source,
+                                                   const QString& defaultSkinId,
+                                                   const QString& managedSkinAbsPath,
+                                                   SkinModel model,
+                                                   const QString& sha256,
+                                                   QString* errorOut) {
     if (!m_db || !m_db->isOpen()) {
         if (errorOut) *errorOut = "Database is not available.";
         return false;
@@ -299,9 +323,16 @@ bool AccountRepository::updateAccountSkin(const QString& id,
         if (errorOut) *errorOut = "Account not found.";
         return false;
     }
-    const QString storedSkin = managedSkinAbsPath.trimmed().isEmpty()
+    const QString normDefId = (source == AccountSkinSource::StandardDefault)
+                                  ? defaultSkinId.trimmed().toLower()
+                                  : QString();
+    const QString cleanSkinPath = (source == AccountSkinSource::Custom)
+                                      ? managedSkinAbsPath.trimmed()
+                                      : QString();
+    const QString storedSkin = cleanSkinPath.isEmpty()
                                    ? QString()
-                                   : (m_paths ? m_paths->toRelativePath(managedSkinAbsPath) : managedSkinAbsPath);
+                                   : (m_paths ? m_paths->toRelativePath(cleanSkinPath) : cleanSkinPath);
+    const QString cleanSha = (source == AccountSkinSource::Custom) ? sha256 : QString();
     const QString ts = nowUtcIso();
 
     if (!m_db->beginTransaction()) {
@@ -309,11 +340,14 @@ bool AccountRepository::updateAccountSkin(const QString& id,
         return false;
     }
     QSqlQuery q(m_db->connection());
-    q.prepare("UPDATE accounts SET skin_path = ?, skin_model = ?, skin_sha256 = ?, skin_updated_at = ?, updated_at = ? WHERE id = ?");
+    q.prepare("UPDATE accounts SET skin_source = ?, default_skin_id = ?, skin_path = ?, skin_model = ?, "
+              "skin_sha256 = ?, skin_updated_at = ?, updated_at = ? WHERE id = ?");
+    q.addBindValue(nonNullStr(accountSkinSourceKey(source)));
+    q.addBindValue(nonNullStr(normDefId));
     q.addBindValue(nonNullStr(storedSkin));
     q.addBindValue(static_cast<int>(model));
-    q.addBindValue(nonNullStr(sha256));
-    q.addBindValue(nonNullStr(storedSkin.isEmpty() ? QString() : ts));
+    q.addBindValue(nonNullStr(cleanSha));
+    q.addBindValue(nonNullStr((source == AccountSkinSource::AutoDefault) ? QString() : ts));
     q.addBindValue(nonNullStr(ts));
     q.addBindValue(nonNullStr(id));
 
@@ -324,17 +358,26 @@ bool AccountRepository::updateAccountSkin(const QString& id,
         return false;
     }
 
-    acc->skinPath = managedSkinAbsPath.trimmed();
+    acc->skinSource = source;
+    acc->defaultSkinId = normDefId;
+    acc->skinPath = cleanSkinPath;
     acc->skinModel = model;
-    acc->skinSha256 = sha256;
-    acc->skinUpdatedAt = storedSkin.isEmpty() ? QString() : ts;
+    acc->skinSha256 = cleanSha;
+    acc->skinUpdatedAt = (source == AccountSkinSource::AutoDefault) ? QString() : ts;
     acc->updatedAt = ts;
 
-    emit logMessage(LogSeverity::Info, "Accounts",
-                    storedSkin.isEmpty()
-                        ? QString("Reset local account '%1' [id=%2] to default skin.").arg(acc->username, id.left(8))
-                        : QString("Updated local account '%1' [id=%2] custom skin (%3).")
-                              .arg(acc->username, id.left(8), skinModelName(model)));
+    QString msg;
+    if (source == AccountSkinSource::Custom) {
+        msg = QString("Updated local account '%1' [id=%2] custom skin (%3).")
+                  .arg(acc->username, id.left(8), skinModelName(model));
+    } else if (source == AccountSkinSource::StandardDefault) {
+        msg = QString("Set local account '%1' [id=%2] default skin to '%3' (%4).")
+                  .arg(acc->username, id.left(8), normDefId, skinModelName(model));
+    } else {
+        msg = QString("Reset local account '%1' [id=%2] to automatic Minecraft default skin.")
+                  .arg(acc->username, id.left(8));
+    }
+    emit logMessage(LogSeverity::Info, "Accounts", msg);
     emit accountsChanged();
     return true;
 }

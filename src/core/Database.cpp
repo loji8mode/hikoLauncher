@@ -335,6 +335,34 @@ bool Database::runMigrations(QString* errorOut) {
         currentVer = 7;
     }
 
+    if (currentVer < 8) {
+        if (!db.transaction()) {
+            m_lastError = "Failed to start schema v8 migration transaction: " + db.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            return false;
+        }
+        if (!applyMigrationV8(db, errorOut)) {
+            db.rollback();
+            return false;
+        }
+        QSqlQuery mark(db);
+        mark.prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)");
+        mark.addBindValue(8);
+        mark.addBindValue(QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+        if (!mark.exec()) {
+            m_lastError = "Failed to record schema v8 migration: " + mark.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            db.rollback();
+            return false;
+        }
+        if (!db.commit()) {
+            m_lastError = "Failed to commit schema v8 migration: " + db.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            return false;
+        }
+        currentVer = 8;
+    }
+
     m_schemaVersion = currentVer;
     return true;
 }
@@ -737,6 +765,41 @@ bool Database::applyMigrationV7(QSqlDatabase& db, QString* errorOut) {
     if (!addColumnIfMissing("accounts", "skin_sha256", "TEXT NOT NULL DEFAULT ''")) return false;
     if (!addColumnIfMissing("accounts", "skin_updated_at", "TEXT NOT NULL DEFAULT ''")) return false;
     if (!addColumnIfMissing("profiles", "custom_skin_mode", "INTEGER NOT NULL DEFAULT 0")) return false;
+    return true;
+}
+
+bool Database::applyMigrationV8(QSqlDatabase& db, QString* errorOut) {
+    // Additive migration v7 -> v8 (v0.3.4):
+    // Persist explicit default Minecraft character selection alongside automatic UUID default & custom PNG skins.
+    auto addColumnIfMissing = [&](const QString& table, const QString& col, const QString& defSql) -> bool {
+        QSqlQuery info(db);
+        if (!info.exec(QString("PRAGMA table_info(%1)").arg(table))) {
+            m_lastError = QString("Schema v8 failed inspecting %1: %2").arg(table, info.lastError().text());
+            if (errorOut) *errorOut = m_lastError;
+            return false;
+        }
+        while (info.next()) {
+            if (info.value(1).toString().compare(col, Qt::CaseInsensitive) == 0) return true;
+        }
+        QSqlQuery alt(db);
+        if (!alt.exec(QString("ALTER TABLE %1 ADD COLUMN %2 %3").arg(table, col, defSql))) {
+            m_lastError = QString("Schema v8 failed adding %1.%2: %3").arg(table, col, alt.lastError().text());
+            if (errorOut) *errorOut = m_lastError;
+            return false;
+        }
+        return true;
+    };
+
+    if (!addColumnIfMissing("accounts", "skin_source", "TEXT NOT NULL DEFAULT 'auto_default'")) return false;
+    if (!addColumnIfMissing("accounts", "default_skin_id", "TEXT NOT NULL DEFAULT ''")) return false;
+
+    // Preserve all existing v7 custom skins cleanly as skin_source = 'custom'
+    QSqlQuery upd(db);
+    if (!upd.exec("UPDATE accounts SET skin_source = 'custom' WHERE TRIM(skin_path) != '' AND skin_source = 'auto_default'")) {
+        m_lastError = "Schema v8 failed migrating existing custom skins: " + upd.lastError().text();
+        if (errorOut) *errorOut = m_lastError;
+        return false;
+    }
     return true;
 }
 

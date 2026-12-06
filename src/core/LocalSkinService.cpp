@@ -1,4 +1,6 @@
 #include "LocalSkinService.h"
+#include "ContentArchiveReader.h"
+#include "MinecraftLaunchBuilder.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -8,6 +10,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkRequest>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
 #include <QUrl>
@@ -159,6 +162,431 @@ LocalSkinService::LocalSkinService(const DataPaths* paths, AccountRepository* ac
 
 LocalSkinService::~LocalSkinService() {
     cancelUrlFetch();
+    cancelDefaultSkinFetch();
+}
+
+const QVector<DefaultSkinCharacter>& LocalSkinService::standardDefaultCharacters() {
+    static const QVector<DefaultSkinCharacter> chars = {
+        {QStringLiteral("steve"),  QStringLiteral("Steve"),  SkinModel::Classic},
+        {QStringLiteral("alex"),   QStringLiteral("Alex"),   SkinModel::Slim},
+        {QStringLiteral("ari"),    QStringLiteral("Ari"),    SkinModel::Classic},
+        {QStringLiteral("efe"),    QStringLiteral("Efe"),    SkinModel::Slim},
+        {QStringLiteral("kai"),    QStringLiteral("Kai"),    SkinModel::Classic},
+        {QStringLiteral("makena"), QStringLiteral("Makena"), SkinModel::Slim},
+        {QStringLiteral("noor"),   QStringLiteral("Noor"),   SkinModel::Slim},
+        {QStringLiteral("sunny"),  QStringLiteral("Sunny"),  SkinModel::Classic},
+        {QStringLiteral("zuri"),   QStringLiteral("Zuri"),   SkinModel::Classic}
+    };
+    return chars;
+}
+
+bool LocalSkinService::isValidDefaultCharacterId(const QString& characterId) {
+    const QString low = characterId.trimmed().toLower();
+    for (const auto& c : standardDefaultCharacters()) {
+        if (c.id == low) return true;
+    }
+    return false;
+}
+
+QString LocalSkinService::defaultCharacterDisplayName(const QString& characterId) {
+    const QString low = characterId.trimmed().toLower();
+    for (const auto& c : standardDefaultCharacters()) {
+        if (c.id == low) return c.displayName;
+    }
+    return QStringLiteral("Steve");
+}
+
+qint32 LocalSkinService::javaUuidHashCode(const QString& uuidHexOrDashed) {
+    // Exact Java java.util.UUID.hashCode():
+    //   long hilo = mostSigBits ^ leastSigBits;
+    //   return ((int)(hilo >> 32)) ^ (int)hilo;
+    QString hex = uuidHexOrDashed.trimmed();
+    hex.remove('-');
+    if (hex.size() != 32) return 0;
+    const QByteArray raw = QByteArray::fromHex(hex.toLatin1());
+    if (raw.size() != 16) return 0;
+    const quint64 msb = qFromBigEndian<quint64>(reinterpret_cast<const uchar*>(raw.constData()));
+    const quint64 lsb = qFromBigEndian<quint64>(reinterpret_cast<const uchar*>(raw.constData() + 8));
+    const quint64 hilo = msb ^ lsb;
+    return static_cast<qint32>(static_cast<quint32>(hilo >> 32) ^ static_cast<quint32>(hilo & 0xFFFFFFFFULL));
+}
+
+static bool isLegacyTwoSkinMinecraftVersion(const QString& mcVersion) {
+    const QString v = mcVersion.trimmed();
+    if (v.isEmpty()) return false; // Modern 9-character default table by default
+    static const QRegularExpression rx(QStringLiteral("^(\\d+)\\.(\\d+)(?:\\.(\\d+))?"));
+    const auto m = rx.match(v);
+    if (!m.hasMatch()) return false;
+    const int major = m.captured(1).toInt();
+    const int minor = m.captured(2).toInt();
+    const int patch = m.captured(3).isEmpty() ? 0 : m.captured(3).toInt();
+    // Mojang introduced the 9 default skins (18 wide+slim entries) in Minecraft 1.19.3 (and 26.x+ is newer)
+    if (major >= 2) return false;
+    if (major == 1 && minor > 19) return false;
+    if (major == 1 && minor == 19 && patch >= 3) return false;
+    return true;
+}
+
+AutomaticDefaultSkinSelection LocalSkinService::automaticDefaultSkinForUuid(const QString& uuidHexOrDashed,
+                                                                            const QString& mcVersion) {
+    AutomaticDefaultSkinSelection sel;
+    const qint32 hc = javaUuidHashCode(uuidHexOrDashed);
+
+    if (isLegacyTwoSkinMinecraftVersion(mcVersion)) {
+        sel.usesLegacyTwoSkinRule = true;
+        const bool isAlex = (hc & 1) != 0;
+        sel.characterId = isAlex ? QStringLiteral("alex") : QStringLiteral("steve");
+        sel.displayName = isAlex ? QStringLiteral("Alex") : QStringLiteral("Steve");
+        sel.model = isAlex ? SkinModel::Slim : SkinModel::Classic;
+        sel.tableIndex = isAlex ? 0 : 15;
+        return sel;
+    }
+
+    // Exact Minecraft 1.19.3+ / 26.x DefaultPlayerSkin.DEFAULT_SKINS[Math.floorMod(uuid.hashCode(), 18)]:
+    //   0..8:  slim/{alex, ari, efe, kai, makena, noor, steve, sunny, zuri}
+    //   9..17: wide/{alex, ari, efe, kai, makena, noor, steve, sunny, zuri}
+    static const char* kMojangOrder[9] = {
+        "alex", "ari", "efe", "kai", "makena", "noor", "steve", "sunny", "zuri"
+    };
+    const int mod = ((hc % 18) + 18) % 18;
+    sel.usesLegacyTwoSkinRule = false;
+    sel.tableIndex = mod;
+    sel.model = (mod < 9) ? SkinModel::Slim : SkinModel::Classic;
+    sel.characterId = QString::fromLatin1(kMojangOrder[mod % 9]);
+    sel.displayName = defaultCharacterDisplayName(sel.characterId);
+    return sel;
+}
+
+AutomaticDefaultSkinSelection LocalSkinService::automaticDefaultSkinForUsername(const QString& username,
+                                                                                const QString& mcVersion) {
+    const QString trimmed = username.trimmed();
+    if (trimmed.isEmpty()) {
+        // DefaultPlayerSkin.getDefaultSkin() returns Steve when no identity is present
+        AutomaticDefaultSkinSelection def;
+        def.characterId = QStringLiteral("steve");
+        def.displayName = QStringLiteral("Steve");
+        def.model = SkinModel::Classic;
+        def.tableIndex = 15;
+        return def;
+    }
+    const QString uuid = MinecraftLaunchBuilder::offlineUuidForUsername(trimmed);
+    return automaticDefaultSkinForUuid(uuid, mcVersion);
+}
+
+QString LocalSkinService::defaultSkinFilePath(const QString& characterId, SkinModel model) const {
+    if (!m_paths || !isValidDefaultCharacterId(characterId)) return {};
+    const QString low = characterId.trimmed().toLower();
+    const QString variant = (model == SkinModel::Slim) ? QStringLiteral("slim") : QStringLiteral("wide");
+    const QString path = m_paths->defaultSkinsDir() + "/" + variant + "/" + low + ".png";
+    if (QFileInfo::exists(path)) return path;
+
+    // Fallback to the alternate variant of the same character ONLY if the exact variant wasn't in a legacy JAR
+    const QString altVariant = (model == SkinModel::Slim) ? QStringLiteral("wide") : QStringLiteral("slim");
+    const QString altPath = m_paths->defaultSkinsDir() + "/" + altVariant + "/" + low + ".png";
+    if (QFileInfo::exists(altPath)) return altPath;
+    return {};
+}
+
+int LocalSkinService::availableDefaultSkinCount() const {
+    if (!m_paths) return 0;
+    int count = 0;
+    for (const QString& variant : {QStringLiteral("wide"), QStringLiteral("slim")}) {
+        const QString dir = m_paths->defaultSkinsDir() + "/" + variant;
+        for (const auto& c : standardDefaultCharacters()) {
+            if (QFileInfo::exists(dir + "/" + c.id + ".png")) ++count;
+        }
+    }
+    return count;
+}
+
+int LocalSkinService::extractDefaultSkinsFromClientJar(const QString& clientJarPath, QString* errorOut) {
+    if (!m_paths) {
+        if (errorOut) *errorOut = "Skin service paths not initialized.";
+        return 0;
+    }
+    const QFileInfo fi(clientJarPath);
+    if (!fi.exists() || !fi.isFile()) {
+        if (errorOut) *errorOut = "Client JAR does not exist.";
+        return 0;
+    }
+
+    QStringList wantedEntries;
+    for (const QString& variant : {QStringLiteral("wide"), QStringLiteral("slim")}) {
+        for (const auto& c : standardDefaultCharacters()) {
+            wantedEntries << QString("assets/minecraft/textures/entity/player/%1/%2.png").arg(variant, c.id);
+        }
+    }
+    // Legacy Minecraft 1.8 - 1.19.2 paths
+    wantedEntries << QStringLiteral("assets/minecraft/textures/entity/steve.png")
+                  << QStringLiteral("assets/minecraft/textures/entity/alex.png");
+
+    const auto batch = ContentArchiveReader::readZipEntriesBatch(clientJarPath, wantedEntries, 4LL * 1024 * 1024);
+    if (batch.isEmpty()) {
+        if (errorOut) *errorOut = "No official Minecraft default player skin textures found in archive.";
+        return 0;
+    }
+
+    const QString baseDir = m_paths->defaultSkinsDir();
+    if (!QDir().mkpath(baseDir + "/wide") || !QDir().mkpath(baseDir + "/slim")) {
+        if (errorOut) *errorOut = "Unable to create launcher default skins cache directory.";
+        return 0;
+    }
+
+    auto saveValidatedSkin = [&](const QByteArray& rawPng, const QString& variant, const QString& charId, bool overwrite) -> bool {
+        const QString dst = baseDir + "/" + variant + "/" + charId + ".png";
+        if (!overwrite && QFileInfo::exists(dst)) return false;
+        const auto val = validateAndNormalizeSkinPngBytes(rawPng);
+        if (!val.ok || val.normalizedPng64x64.isEmpty()) return false;
+        if (!DataPaths::isPathStrictlyInside(baseDir, dst)) return false;
+        QSaveFile sf(dst);
+        if (!sf.open(QIODevice::WriteOnly | QIODevice::Truncate)
+            || sf.write(val.normalizedPng64x64) != val.normalizedPng64x64.size()
+            || !sf.commit()) {
+            return false;
+        }
+        return true;
+    };
+
+    int extracted = 0;
+    for (const QString& variant : {QStringLiteral("wide"), QStringLiteral("slim")}) {
+        for (const auto& c : standardDefaultCharacters()) {
+            const QString key = QString("assets/minecraft/textures/entity/player/%1/%2.png").arg(variant, c.id);
+            if (batch.contains(key)) {
+                if (saveValidatedSkin(batch.value(key), variant, c.id, true)) {
+                    ++extracted;
+                }
+            }
+        }
+    }
+    // Legacy fallback (only write if modern texture isn't already present)
+    if (batch.contains("assets/minecraft/textures/entity/steve.png")) {
+        if (saveValidatedSkin(batch.value("assets/minecraft/textures/entity/steve.png"), "wide", "steve", false)) {
+            ++extracted;
+        }
+    }
+    if (batch.contains("assets/minecraft/textures/entity/alex.png")) {
+        if (saveValidatedSkin(batch.value("assets/minecraft/textures/entity/alex.png"), "slim", "alex", false)) {
+            ++extracted;
+        }
+    }
+
+    if (extracted > 0) {
+        emit logMessage(LogSeverity::Info, "Skins",
+                        QString("Extracted %1 authentic Minecraft default skin texture%2 from '%3'.")
+                            .arg(extracted).arg(extracted == 1 ? "" : "s", fi.fileName()));
+        emit defaultSkinsUpdated(availableDefaultSkinCount());
+    }
+    return extracted;
+}
+
+int LocalSkinService::ensureDefaultSkinsCachedFromLocalJars() {
+    if (!m_paths) return 0;
+    if (availableDefaultSkinCount() >= 18) return availableDefaultSkinCount();
+
+    QDir versionsDir(m_paths->sharedVersionsDir());
+    if (!versionsDir.exists()) return availableDefaultSkinCount();
+
+    // Scan locally installed official Minecraft version JARs (newest mtime first so 1.19.3+/26.x JARs win first)
+    QVector<QFileInfo> jarFiles;
+    const auto subdirs = versionsDir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Time);
+    for (const auto& sd : subdirs) {
+        if (sd.isSymLink()) continue;
+        const QString expectedJar = sd.absoluteFilePath() + "/" + sd.fileName() + ".jar";
+        if (QFileInfo::exists(expectedJar) && !QFileInfo(expectedJar).isSymLink()) {
+            jarFiles.push_back(QFileInfo(expectedJar));
+        }
+    }
+    for (const auto& jf : jarFiles) {
+        extractDefaultSkinsFromClientJar(jf.absoluteFilePath());
+        if (availableDefaultSkinCount() >= 18) break;
+    }
+    return availableDefaultSkinCount();
+}
+
+bool LocalSkinService::acquireDefaultSkinsFromOfficialMinecraft(MinecraftVersionService* versionService,
+                                                                bool offlineMode,
+                                                                QString* immediateErrorOut) {
+    if (ensureDefaultSkinsCachedFromLocalJars() >= 18) {
+        emit defaultSkinsUpdated(availableDefaultSkinCount());
+        return true;
+    }
+    if (offlineMode) {
+        if (immediateErrorOut) {
+            *immediateErrorOut = "Offline Mode is enabled and no local Minecraft client JAR is installed yet. "
+                                 "Disable Offline Mode or install any Minecraft version first.";
+        }
+        return false;
+    }
+    if (!m_paths || !versionService) {
+        if (immediateErrorOut) *immediateErrorOut = "Minecraft version service is not initialized.";
+        return false;
+    }
+    if (m_defaultSkinFetching) return true;
+
+    // Pick the newest official release from Mojang version_manifest_v2.json (which contains all 18 official default skins)
+    const MinecraftVersionEntry* chosen = nullptr;
+    for (const auto& v : versionService->versions()) {
+        if (v.type == "release" && !v.url.isEmpty()) {
+            chosen = &v;
+            break;
+        }
+    }
+    if (!chosen) {
+        if (immediateErrorOut) {
+            *immediateErrorOut = "Official Mojang version manifest is not loaded yet. Wait a moment or refresh versions and try again.";
+        }
+        return false;
+    }
+
+    const QString versionId = chosen->id;
+    const QString metaUrl = chosen->url;
+    const QString destJarPath = m_paths->sharedVersionJarPath(versionId);
+    const QString destJsonPath = m_paths->sharedVersionJsonPath(versionId);
+    if (destJarPath.isEmpty() || destJsonPath.isEmpty()) {
+        if (immediateErrorOut) *immediateErrorOut = "Invalid Minecraft version identifier.";
+        return false;
+    }
+
+    m_defaultSkinFetching = true;
+    m_pendingDefaultJarPath = destJarPath;
+
+    QNetworkRequest req{QUrl(metaUrl)};
+    req.setTransferTimeout(20000);
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.3.4");
+
+    QNetworkReply* reply = m_nam.get(req);
+    m_defaultMetaReply = reply;
+    connect(reply, &QNetworkReply::finished, this, [this, reply, versionId, destJarPath, destJsonPath]() {
+        const bool isCurrent = (m_defaultMetaReply == reply);
+        if (isCurrent) m_defaultMetaReply = nullptr;
+        const auto err = reply->error();
+        const QString errStr = reply->errorString();
+        const QByteArray payload = reply->readAll();
+        reply->deleteLater();
+        if (!isCurrent) return;
+
+        if (err == QNetworkReply::OperationCanceledError) {
+            m_defaultSkinFetching = false;
+            return;
+        }
+        if (err != QNetworkReply::NoError) {
+            m_defaultSkinFetching = false;
+            emit defaultSkinsFetchFailed("Failed to fetch official Minecraft version metadata: " + errStr);
+            return;
+        }
+
+        const auto doc = QJsonDocument::fromJson(payload);
+        const auto clientObj = doc.object().value("downloads").toObject().value("client").toObject();
+        const QString clientUrl = clientObj.value("url").toString().trimmed();
+        const QString clientSha1 = clientObj.value("sha1").toString().trimmed().toLower();
+        const qint64 clientSize = clientObj.value("size").toVariant().toLongLong();
+        if (clientUrl.isEmpty() || !clientUrl.startsWith("https://", Qt::CaseInsensitive)) {
+            m_defaultSkinFetching = false;
+            emit defaultSkinsFetchFailed("Official Minecraft version metadata did not contain a valid HTTPS client download URL.");
+            return;
+        }
+
+        // Save version JSON cleanly into shared/versions/<ver>/ for reuse by launcher
+        QDir().mkpath(QFileInfo(destJsonPath).absolutePath());
+        QSaveFile jf(destJsonPath);
+        if (jf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            jf.write(payload);
+            jf.commit();
+        }
+
+        if (!m_defaultJarDownloader) {
+            m_defaultJarDownloader = new DownloadManager(this);
+            m_defaultJarDownloader->setMaxConcurrent(1);
+            connect(m_defaultJarDownloader, &DownloadManager::batchFinished, this,
+                    [this](const DownloadBatchResult& result) {
+                        m_defaultSkinFetching = false;
+                        if (result.cancelled) return;
+                        if (!result.ok) {
+                            emit defaultSkinsFetchFailed("Official Minecraft client download failed: "
+                                                         + result.errors.join("; "));
+                            return;
+                        }
+                        QString extErr;
+                        const int n = extractDefaultSkinsFromClientJar(m_pendingDefaultJarPath, &extErr);
+                        if (n <= 0 && availableDefaultSkinCount() <= 0) {
+                            emit defaultSkinsFetchFailed(extErr.isEmpty()
+                                                             ? "No official default skins found in downloaded Minecraft client JAR."
+                                                             : extErr);
+                        }
+                    });
+        }
+
+        DownloadRequest item;
+        item.label = QString("Minecraft %1 Client (Official Default Skins)").arg(versionId);
+        item.url = clientUrl;
+        item.destPath = destJarPath;
+        item.expectedSha1 = clientSha1;
+        item.expectedSize = clientSize;
+        item.maxRetries = 2;
+        m_defaultJarDownloader->startBatch({item}, false);
+    });
+    return true;
+}
+
+void LocalSkinService::cancelDefaultSkinFetch() {
+    m_defaultSkinFetching = false;
+    if (m_defaultMetaReply) {
+        QNetworkReply* r = m_defaultMetaReply;
+        m_defaultMetaReply = nullptr;
+        r->abort();
+        r->deleteLater();
+    }
+    if (m_defaultJarDownloader) {
+        m_defaultJarDownloader->cancel();
+    }
+}
+
+EffectiveAccountSkin LocalSkinService::resolveDefaultSkinSelection(AccountSkinSource source,
+                                                                   const QString& username,
+                                                                   const QString& standardCharacterId,
+                                                                   SkinModel preferredModel,
+                                                                   const QString& mcVersion) const {
+    EffectiveAccountSkin out;
+    out.source = source;
+    if (source == AccountSkinSource::StandardDefault && isValidDefaultCharacterId(standardCharacterId)) {
+        out.characterId = standardCharacterId.trimmed().toLower();
+        out.model = preferredModel;
+        out.pngFilePath = defaultSkinFilePath(out.characterId, out.model);
+        out.hasTextureFile = !out.pngFilePath.isEmpty() && QFileInfo::exists(out.pngFilePath);
+        out.displayLabel = QString("%1 (%2)").arg(defaultCharacterDisplayName(out.characterId),
+                                                  skinModelName(out.model));
+        return out;
+    }
+
+    const auto autoSel = automaticDefaultSkinForUsername(username, mcVersion);
+    out.source = AccountSkinSource::AutoDefault;
+    out.characterId = autoSel.characterId;
+    out.model = autoSel.model;
+    out.pngFilePath = defaultSkinFilePath(autoSel.characterId, autoSel.model);
+    out.hasTextureFile = !out.pngFilePath.isEmpty() && QFileInfo::exists(out.pngFilePath);
+    out.displayLabel = QString("Automatic: %1 (%2)").arg(autoSel.displayName, skinModelName(autoSel.model));
+    return out;
+}
+
+EffectiveAccountSkin LocalSkinService::resolveEffectiveSkin(const Account& account,
+                                                            const QString& mcVersion) const {
+    if (account.hasCustomSkin() && QFileInfo::exists(account.skinPath)) {
+        EffectiveAccountSkin out;
+        out.source = AccountSkinSource::Custom;
+        out.model = account.skinModel;
+        out.pngFilePath = account.skinPath;
+        out.hasTextureFile = true;
+        out.displayLabel = QString("Custom Skin (%1)").arg(skinModelName(account.skinModel));
+        return out;
+    }
+    return resolveDefaultSkinSelection(account.skinSource == AccountSkinSource::StandardDefault
+                                           ? AccountSkinSource::StandardDefault
+                                           : AccountSkinSource::AutoDefault,
+                                       account.username,
+                                       account.defaultSkinId,
+                                       account.skinModel,
+                                       mcVersion);
 }
 
 QString LocalSkinService::recommendedCustomSkinLoaderVersionId(const GameProfile& profile) {
@@ -504,7 +932,9 @@ bool LocalSkinService::setAccountSkinFromBytes(const QString& accountId,
     }
 
     QString dbErr;
-    const bool dbOk = !simulateDbFailure && m_accountRepo->updateAccountSkin(accountId, destPath, model, val.sha256, &dbErr);
+    const bool dbOk = !simulateDbFailure
+                      && m_accountRepo->updateAccountSkinSelection(accountId, AccountSkinSource::Custom,
+                                                                   QString(), destPath, model, val.sha256, &dbErr);
     if (!dbOk) {
         // Roll back managed file atomically!
         if (hadPrevious && !previousBytes.isEmpty()) {
@@ -545,6 +975,32 @@ bool LocalSkinService::setAccountSkinFromFile(const QString& accountId,
     return setAccountSkinFromBytes(accountId, f.readAll(), model, errorOut, false);
 }
 
+bool LocalSkinService::setAccountStandardDefaultSkin(const QString& accountId,
+                                                     const QString& characterId,
+                                                     SkinModel model,
+                                                     QString* errorOut) {
+    if (!m_paths || !m_accountRepo) return false;
+    const auto* acc = m_accountRepo->findById(accountId);
+    if (!acc) {
+        if (errorOut) *errorOut = "Account not found.";
+        return false;
+    }
+    const QString normChar = characterId.trimmed().toLower();
+    if (!isValidDefaultCharacterId(normChar)) {
+        if (errorOut) *errorOut = "Unknown standard Minecraft default character: " + characterId;
+        return false;
+    }
+    const QString oldCustomPath = acc->skinPath;
+    if (!m_accountRepo->updateAccountSkinSelection(accountId, AccountSkinSource::StandardDefault,
+                                                   normChar, QString(), model, QString(), errorOut)) {
+        return false;
+    }
+    if (!oldCustomPath.isEmpty() && DataPaths::isPathStrictlyInside(m_paths->skinsDir(), oldCustomPath)) {
+        QFile::remove(oldCustomPath);
+    }
+    return true;
+}
+
 bool LocalSkinService::setAccountSkinModel(const QString& accountId, SkinModel model, QString* errorOut) {
     if (!m_accountRepo) return false;
     const auto* acc = m_accountRepo->findById(accountId);
@@ -552,7 +1008,8 @@ bool LocalSkinService::setAccountSkinModel(const QString& accountId, SkinModel m
         if (errorOut) *errorOut = "Account not found.";
         return false;
     }
-    return m_accountRepo->updateAccountSkin(accountId, acc->skinPath, model, acc->skinSha256, errorOut);
+    return m_accountRepo->updateAccountSkinSelection(accountId, acc->skinSource, acc->defaultSkinId,
+                                                     acc->skinPath, model, acc->skinSha256, errorOut);
 }
 
 bool LocalSkinService::resetAccountSkin(const QString& accountId, QString* errorOut) {
@@ -563,7 +1020,8 @@ bool LocalSkinService::resetAccountSkin(const QString& accountId, QString* error
         return false;
     }
     const QString oldPath = acc->skinPath;
-    if (!m_accountRepo->updateAccountSkin(accountId, QString(), SkinModel::Classic, QString(), errorOut)) {
+    if (!m_accountRepo->updateAccountSkinSelection(accountId, AccountSkinSource::AutoDefault,
+                                                   QString(), QString(), SkinModel::Classic, QString(), errorOut)) {
         return false;
     }
     if (!oldPath.isEmpty() && DataPaths::isPathStrictlyInside(m_paths->skinsDir(), oldPath)) {
@@ -706,20 +1164,26 @@ ProfileSkinSupportReport LocalSkinService::evaluateProfileSkinSupport(const Game
                           "Create or use a Fabric, Forge, or NeoForge profile with CustomSkinLoader for real in-game local skin rendering.";
         return rep;
     }
-    if (!account || account->type != AccountType::Local || !account->hasCustomSkin()) {
+    if (!account || account->type != AccountType::Local || !account->hasExplicitSkinSelection()) {
         rep.status = SkinIntegrationStatus::NoCustomSkin;
         rep.summary = rep.customSkinLoaderInstalled
-                          ? "Ready (Default skin selected)"
-                          : "Default skin selected";
-        rep.explanation = "This account uses Minecraft's default skin. Import a 64×64 PNG skin in Settings → Accounts to customize it.";
+                          ? "Ready (Automatic default skin)"
+                          : "Automatic default skin";
+        rep.explanation = "This account uses Minecraft's automatic default skin based on its player UUID. "
+                          "Select a specific default character or import a 64×64 PNG skin in Settings → Accounts to customize it.";
         return rep;
     }
     if (rep.customSkinLoaderInstalled) {
         rep.status = SkinIntegrationStatus::SupportedReady;
         rep.summary = QString("Ready (%1 + CustomSkinLoader)").arg(loaderName(profile.loader));
-        rep.explanation = QString("CustomSkinLoader (%1) will render '%2' (%3) locally & offline in-game. "
+        const QString desc = account->hasCustomSkin()
+                                 ? QString("custom skin (%1)").arg(skinModelName(account->skinModel))
+                                 : QString("selected default skin '%1' (%2)")
+                                       .arg(defaultCharacterDisplayName(account->defaultSkinId),
+                                            skinModelName(account->skinModel));
+        rep.explanation = QString("CustomSkinLoader (%1) will render '%2' using %3 locally & offline in-game. "
                                   "Visible to the local player; multiplayer visibility requires compatible client/server skin support.")
-                              .arg(rep.customSkinLoaderFile, account->username, skinModelName(account->skinModel));
+                              .arg(rep.customSkinLoaderFile, account->username, desc);
         return rep;
     }
 
@@ -840,17 +1304,26 @@ bool LocalSkinService::prepareProfileLaunchSkins(const GameProfile& profile,
         }
     }
 
-    // 3. Place the launching local account's managed skin PNG into classic/ or slim/ atomically
+    // 3. Place the launching local account's managed skin PNG (custom OR explicitly selected default character)
+    //    into classic/ or slim/ atomically!
     QJsonArray managedFiles;
-    if (account && account->type == AccountType::Local && account->hasCustomSkin()
+    if (account && account->type == AccountType::Local && account->hasExplicitSkinSelection()
         && DataPaths::isSafeSingleFileName(account->username + ".png")) {
-        QFile src(account->skinPath);
+        const auto eff = resolveEffectiveSkin(*account, profile.mcVersion);
+        if (!eff.hasTextureFile || eff.pngFilePath.isEmpty()) {
+            if (noteOut) {
+                *noteOut = QString("Skin texture file is not yet available locally for '%1'; launching with automatic default skin.")
+                               .arg(account->username);
+            }
+            return false;
+        }
+        QFile src(eff.pngFilePath);
         if (!src.exists() || !src.open(QIODevice::ReadOnly)) {
             if (noteOut) *noteOut = QString("Managed skin file missing for '%1'; launching with default skin.").arg(account->username);
             return false;
         }
         const QByteArray skinBytes = src.readAll();
-        const QString modelFolder = (account->skinModel == SkinModel::Slim) ? QStringLiteral("slim") : QStringLiteral("classic");
+        const QString modelFolder = (eff.model == SkinModel::Slim) ? QStringLiteral("slim") : QStringLiteral("classic");
         const QString relTarget = QString("LocalSkin/skins/%1/%2.png").arg(modelFolder, account->username);
         const QString absTarget = cslRoot + "/" + relTarget;
         if (!DataPaths::isPathStrictlyInside(cslRoot, absTarget)) {
@@ -876,8 +1349,8 @@ bool LocalSkinService::prepareProfileLaunchSkins(const GameProfile& profile,
         }
 
         if (noteOut) {
-            *noteOut = QString("Synced local custom skin for '%1' (%2) into CustomSkinLoader LocalSkin (offline-ready).")
-                           .arg(account->username, skinModelName(account->skinModel));
+            *noteOut = QString("Synced %1 for '%2' (%3) into CustomSkinLoader LocalSkin (offline-ready).")
+                           .arg(eff.displayLabel, account->username, skinModelName(eff.model));
         }
         return true;
     }
