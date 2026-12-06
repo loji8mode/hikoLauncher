@@ -1,266 +1,1516 @@
 #include "LocalServersPage.h"
+
 #include "../core/DirectoryOpener.h"
+#include "../core/MissingDependencyService.h"
+#include "../core/ServerConfigService.h"
 #include "../dialogs/CreateServerWizard.h"
-#include "../dialogs/ServerManagerDialog.h"
-#include "../dialogs/SystemDialogs.h"
 #include "../widgets/Badge.h"
-#include "../widgets/EmptyErrorLoading.h"
-#include "../widgets/IconFactory.h"
 
 #include <QApplication>
 #include <QClipboard>
+#include <QDialog>
+#include <QDir>
+#include <QEventLoop>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFormLayout>
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QHeaderView>
+#include <QInputDialog>
 #include <QMenu>
 #include <QMessageBox>
 #include <QScrollArea>
+#include <QScrollBar>
+#include <QTextCharFormat>
+#include <QTextCursor>
+#include <QTimer>
+#include <QVBoxLayout>
 
 namespace hiko {
 
-static QString policyShortName(ResourcePolicy p) {
-    switch (p) {
-        case ResourcePolicy::Automatic: return "Auto Protection";
-        case ResourcePolicy::MaxOneServer: return "Max 1 Server";
-        case ResourcePolicy::MaxTwoServers: return "Max 2 Servers";
-        case ResourcePolicy::Unlimited: return "Unlimited";
+static BadgeTone toneForServerState(DedicatedServerState st) {
+    switch (st) {
+        case DedicatedServerState::Running: return BadgeTone::Green;
+        case DedicatedServerState::Starting:
+        case DedicatedServerState::Installing:
+        case DedicatedServerState::Stopping: return BadgeTone::Pink;
+        case DedicatedServerState::Failed: return BadgeTone::Warning;
+        case DedicatedServerState::NotInstalled:
+        case DedicatedServerState::Stopped: return BadgeTone::Neutral;
     }
-    return "Auto Protection";
+    return BadgeTone::Neutral;
 }
 
 LocalServersPage::LocalServersPage(AppState* state, QWidget* parent)
     : QWidget(parent), m_state(state) {
-    auto* lay = new QVBoxLayout(this);
-    lay->setContentsMargins(16, 14, 16, 12);
-    lay->setSpacing(12);
+    auto* root = new QVBoxLayout(this);
+    root->setContentsMargins(14, 12, 14, 10);
+    root->setSpacing(10);
 
-    // ================= Top Area: Creation Controls + Server Resource Graph (§16) =================
-    auto* topRow = new QHBoxLayout();
-    topRow->setSpacing(12);
+    auto* splitter = new QSplitter(Qt::Horizontal, this);
+    splitter->setChildrenCollapsible(false);
 
-    // Left Control Card
-    auto* ctrlCard = new QFrame(this);
-    ctrlCard->setObjectName("Card");
-    ctrlCard->setFixedWidth(280);
-    auto* cl = new QVBoxLayout(ctrlCard);
-    cl->setContentsMargins(12, 10, 12, 10);
-    cl->setSpacing(8);
+    // ================= LEFT PANE: Server List =================
+    auto* leftPane = new QFrame(splitter);
+    leftPane->setObjectName("Card");
+    leftPane->setMinimumWidth(250);
+    leftPane->setMaximumWidth(340);
+    auto* lLay = new QVBoxLayout(leftPane);
+    lLay->setContentsMargins(10, 10, 10, 10);
+    lLay->setSpacing(8);
 
-    auto* cHdr = new QHBoxLayout();
-    auto* cTitle = new QLabel("Local Servers", ctrlCard);
-    cTitle->setObjectName("SectionTitle");
-    m_policyBadge = new Badge("Auto Protection", BadgeTone::Green, ctrlCard);
-    cHdr->addWidget(cTitle);
-    cHdr->addStretch();
-    cHdr->addWidget(m_policyBadge);
-    cl->addLayout(cHdr);
+    auto* lHdr = new QHBoxLayout();
+    auto* lTitle = new QLabel("Local Servers", leftPane);
+    lTitle->setObjectName("SectionTitle");
+    lHdr->addWidget(lTitle);
+    lHdr->addStretch();
+    lLay->addLayout(lHdr);
 
-    auto* btnRow1 = new QHBoxLayout();
-    btnRow1->setSpacing(6);
-    auto* createBtn = new QPushButton("+ Create Server", ctrlCard);
-    createBtn->setObjectName("PrimaryBtn");
-    auto* importBtn = new QPushButton("Import Server", ctrlCard);
-    btnRow1->addWidget(createBtn, 1);
-    btnRow1->addWidget(importBtn);
-    cl->addLayout(btnRow1);
-
-    auto* btnRow2 = new QHBoxLayout();
-    btnRow2->setSpacing(6);
-    auto* policyBtn = new QPushButton("Resource Limits", ctrlCard);
-    m_stopAllBtn = new QPushButton("Stop All", ctrlCard);
+    auto* lBtns = new QHBoxLayout();
+    lBtns->setSpacing(6);
+    m_createBtn = new QPushButton("+ Create Server", leftPane);
+    m_createBtn->setObjectName("PrimaryBtn");
+    m_stopAllBtn = new QPushButton("Stop All", leftPane);
     m_stopAllBtn->setObjectName("DangerBtn");
-    btnRow2->addWidget(policyBtn, 1);
-    btnRow2->addWidget(m_stopAllBtn);
-    cl->addLayout(btnRow2);
+    lBtns->addWidget(m_createBtn, 1);
+    lBtns->addWidget(m_stopAllBtn);
+    lLay->addLayout(lBtns);
 
-    topRow->addWidget(ctrlCard);
+    m_serverList = new QListWidget(leftPane);
+    m_serverList->setContextMenuPolicy(Qt::CustomContextMenu);
+    m_serverList->setSpacing(3);
+    lLay->addWidget(m_serverList, 1);
 
-    // Right Server-Only Resource Usage Graph (Green CPU + Pink RAM)
-    m_graphWidget = new ServerResourceGraphWidget(m_state, this);
-    topRow->addWidget(m_graphWidget, 1);
+    splitter->addWidget(leftPane);
 
-    lay->addLayout(topRow);
+    // ================= RIGHT PANE: Selected Server Management =================
+    auto* rightWrap = new QWidget(splitter);
+    auto* rLay = new QVBoxLayout(rightWrap);
+    rLay->setContentsMargins(0, 0, 0, 0);
+    rLay->setSpacing(8);
 
-    // ================= Main Compact Server List (§16) =================
-    auto* scroll = new QScrollArea(this);
-    scroll->setWidgetResizable(true);
-    auto* container = new QWidget(scroll);
-    m_listLay = new QVBoxLayout(container);
-    m_listLay->setContentsMargins(0, 0, 4, 0);
-    m_listLay->setSpacing(7);
-    m_listLay->setAlignment(Qt::AlignTop);
-    scroll->setWidget(container);
-    lay->addWidget(scroll, 1);
+    // Empty state
+    m_emptyStateWidget = new QFrame(rightWrap);
+    m_emptyStateWidget->setObjectName("Card");
+    auto* esLay = new QVBoxLayout(m_emptyStateWidget);
+    esLay->setContentsMargins(24, 36, 24, 36);
+    esLay->setSpacing(10);
+    esLay->setAlignment(Qt::AlignCenter);
+    auto* esTitle = new QLabel("No Local Dedicated Servers Yet", m_emptyStateWidget);
+    esTitle->setObjectName("SectionTitle");
+    esTitle->setAlignment(Qt::AlignCenter);
+    auto* esSub = new QLabel(
+        "Create an independent Vanilla, Fabric, Forge, or NeoForge dedicated Minecraft server\n"
+        "from scratch, from an existing client profile, or from a copy of an existing world.",
+        m_emptyStateWidget);
+    esSub->setObjectName("SecondaryText");
+    esSub->setAlignment(Qt::AlignCenter);
+    esSub->setWordWrap(true);
+    auto* esBtn = new QPushButton("+ Create Dedicated Server", m_emptyStateWidget);
+    esBtn->setObjectName("PrimaryBtn");
+    connect(esBtn, &QPushButton::clicked, this, [this]() { m_createBtn->click(); });
+    esLay->addWidget(esTitle);
+    esLay->addWidget(esSub);
+    esLay->addWidget(esBtn, 0, Qt::AlignCenter);
+    rLay->addWidget(m_emptyStateWidget, 1);
 
-    // Connections
-    connect(createBtn, &QPushButton::clicked, this, [this]() {
-        CreateServerWizard wiz(m_state, 0, "", this);
-        wiz.exec();
+    // Active detail container
+    m_detailContainer = new QWidget(rightWrap);
+    auto* dLay = new QVBoxLayout(m_detailContainer);
+    dLay->setContentsMargins(0, 0, 0, 0);
+    dLay->setSpacing(8);
+
+    // --- Header Card ---
+    auto* hdrCard = new QFrame(m_detailContainer);
+    hdrCard->setObjectName("Card");
+    auto* hcLay = new QVBoxLayout(hdrCard);
+    hcLay->setContentsMargins(12, 10, 12, 10);
+    hcLay->setSpacing(8);
+
+    auto* hRow1 = new QHBoxLayout();
+    hRow1->setSpacing(8);
+    m_srvTitleLbl = new QLabel(hdrCard);
+    m_srvTitleLbl->setStyleSheet("font-size: 16px; font-weight: 800;");
+    m_srvStatusBadge = new Badge("Stopped", BadgeTone::Neutral, hdrCard);
+    m_srvAddrLbl = new QLabel(hdrCard);
+    m_srvAddrLbl->setObjectName("SecondaryText");
+    m_copyAddrBtn = new QPushButton("Copy Address", hdrCard);
+    hRow1->addWidget(m_srvTitleLbl);
+    hRow1->addWidget(m_srvStatusBadge);
+    hRow1->addStretch();
+    hRow1->addWidget(m_srvAddrLbl);
+    hRow1->addWidget(m_copyAddrBtn);
+    hcLay->addLayout(hRow1);
+
+    m_srvMetaLbl = new QLabel(hdrCard);
+    m_srvMetaLbl->setObjectName("SecondaryText");
+    hcLay->addWidget(m_srvMetaLbl);
+
+    auto* hRow2 = new QHBoxLayout();
+    hRow2->setSpacing(6);
+    m_installBtn = new QPushButton("Install Server", hdrCard);
+    m_installBtn->setObjectName("PrimaryBtn");
+    m_startBtn = new QPushButton("Start", hdrCard);
+    m_startBtn->setObjectName("PrimaryBtn");
+    m_stopBtn = new QPushButton("Stop", hdrCard);
+    m_stopBtn->setObjectName("DangerBtn");
+    m_restartBtn = new QPushButton("Restart", hdrCard);
+    m_forceStopBtn = new QPushButton("Force Stop", hdrCard);
+    m_openFolderBtn = new QPushButton("Open Folder", hdrCard);
+    m_renameBtn = new QPushButton("Rename", hdrCard);
+    m_dupBtn = new QPushButton("Duplicate", hdrCard);
+    m_deleteBtn = new QPushButton("Delete", hdrCard);
+
+    hRow2->addWidget(m_installBtn);
+    hRow2->addWidget(m_startBtn);
+    hRow2->addWidget(m_stopBtn);
+    hRow2->addWidget(m_restartBtn);
+    hRow2->addWidget(m_forceStopBtn);
+    hRow2->addStretch();
+    hRow2->addWidget(m_openFolderBtn);
+    hRow2->addWidget(m_renameBtn);
+    hRow2->addWidget(m_dupBtn);
+    hRow2->addWidget(m_deleteBtn);
+    hcLay->addLayout(hRow2);
+
+    // Install progress bar
+    m_installBarWrap = new QWidget(hdrCard);
+    auto* ibLay = new QHBoxLayout(m_installBarWrap);
+    ibLay->setContentsMargins(0, 2, 0, 0);
+    ibLay->setSpacing(8);
+    m_installBar = new QProgressBar(m_installBarWrap);
+    m_installBar->setRange(0, 100);
+    m_installBar->setFixedHeight(12);
+    m_installLbl = new QLabel(m_installBarWrap);
+    m_installLbl->setObjectName("SecondaryText");
+    m_cancelInstallBtn = new QPushButton("Cancel Install", m_installBarWrap);
+    ibLay->addWidget(m_installBar, 1);
+    ibLay->addWidget(m_installLbl);
+    ibLay->addWidget(m_cancelInstallBtn);
+    m_installBarWrap->setVisible(false);
+    hcLay->addWidget(m_installBarWrap);
+
+    // EULA / Error banner
+    m_bannerWrap = new QFrame(hdrCard);
+    m_bannerWrap->setStyleSheet("QFrame { background: rgba(245,158,11,0.12); border: 1px solid rgba(245,158,11,0.45); border-radius: 6px; }");
+    auto* bLay = new QHBoxLayout(m_bannerWrap);
+    bLay->setContentsMargins(10, 6, 10, 6);
+    m_bannerLbl = new QLabel(m_bannerWrap);
+    m_bannerLbl->setWordWrap(true);
+    m_bannerEulaBtn = new QPushButton("Accept Minecraft EULA...", m_bannerWrap);
+    m_bannerEulaBtn->setObjectName("PrimaryBtn");
+    bLay->addWidget(m_bannerLbl, 1);
+    bLay->addWidget(m_bannerEulaBtn);
+    m_bannerWrap->setVisible(false);
+    hcLay->addWidget(m_bannerWrap);
+
+    dLay->addWidget(hdrCard);
+
+    // ================= MANAGEMENT TABS =================
+    m_tabs = new QTabWidget(m_detailContainer);
+
+    // --- TAB 0: Interactive Console (§16) ---
+    auto* tabCon = new QWidget(m_tabs);
+    auto* tcLay = new QVBoxLayout(tabCon);
+    tcLay->setContentsMargins(10, 10, 10, 10);
+    tcLay->setSpacing(8);
+
+    auto* conTools = new QHBoxLayout();
+    m_autoScrollChk = new QCheckBox("Auto-scroll", tabCon);
+    m_autoScrollChk->setChecked(true);
+    auto* clearConBtn = new QPushButton("Clear Display", tabCon);
+    auto* copyConBtn = new QPushButton("Copy Selected", tabCon);
+    auto* openLogBtn = new QPushButton("Open Full Log File", tabCon);
+    conTools->addWidget(m_autoScrollChk);
+    conTools->addStretch();
+    conTools->addWidget(clearConBtn);
+    conTools->addWidget(copyConBtn);
+    conTools->addWidget(openLogBtn);
+    tcLay->addLayout(conTools);
+
+    m_consoleOut = new QPlainTextEdit(tabCon);
+    m_consoleOut->setReadOnly(true);
+    m_consoleOut->setMaximumBlockCount(ServerProcessManager::kMaxConsoleLines);
+    m_consoleOut->setStyleSheet("font-family: monospace; font-size: 12px;");
+    tcLay->addWidget(m_consoleOut, 1);
+
+    auto* cmdRow = new QHBoxLayout();
+    m_consoleInput = new QLineEdit(tabCon);
+    m_consoleInput->setPlaceholderText("Enter Minecraft server console command (e.g., list, say Hello, time set day, save-all, stop)...");
+    m_consoleSendBtn = new QPushButton("Send Command", tabCon);
+    m_consoleSendBtn->setObjectName("PrimaryBtn");
+    cmdRow->addWidget(m_consoleInput, 1);
+    cmdRow->addWidget(m_consoleSendBtn);
+    tcLay->addLayout(cmdRow);
+    m_tabs->addTab(tabCon, "Console");
+
+    // --- TAB 1: Configuration (server.properties, §18) ---
+    auto* tabCfgScroll = new QScrollArea(m_tabs);
+    tabCfgScroll->setWidgetResizable(true);
+    tabCfgScroll->setFrameShape(QFrame::NoFrame);
+    auto* tabCfg = new QWidget(tabCfgScroll);
+    auto* cfgLay = new QVBoxLayout(tabCfg);
+    cfgLay->setContentsMargins(10, 10, 14, 10);
+    cfgLay->setSpacing(8);
+
+    m_cfgRunningNotice = new QLabel(
+        "Server is currently active — changes saved to server.properties require restarting the server to take effect.",
+        tabCfg);
+    m_cfgRunningNotice->setStyleSheet("color: #F59E0B; font-weight: 600;");
+    m_cfgRunningNotice->setWordWrap(true);
+    m_cfgRunningNotice->setVisible(false);
+    cfgLay->addWidget(m_cfgRunningNotice);
+
+    auto* cf = new QFormLayout();
+    cf->setSpacing(8);
+    m_motdEdit = new QLineEdit(tabCfg); cf->addRow("Server MOTD:", m_motdEdit);
+    m_portSpin = new QSpinBox(tabCfg); m_portSpin->setRange(1024, 65535); cf->addRow("Server Port:", m_portSpin);
+    m_bindCombo = new QComboBox(tabCfg);
+    m_bindCombo->addItem("Loopback Only — 127.0.0.1 (Safe Default)", "127.0.0.1");
+    m_bindCombo->addItem("LAN Access — 0.0.0.0 (Explicit Local Network Binding)", "0.0.0.0");
+    m_bindCombo->addItem("Custom Bind IP", "custom");
+    cf->addRow("Bind Address:", m_bindCombo);
+    m_customBindEdit = new QLineEdit(tabCfg); m_customBindEdit->setVisible(false); cf->addRow("Custom IP:", m_customBindEdit);
+    m_maxPlayersSpin = new QSpinBox(tabCfg); m_maxPlayersSpin->setRange(1, 500); cf->addRow("Max Players:", m_maxPlayersSpin);
+    m_diffCombo = new QComboBox(tabCfg); m_diffCombo->addItems({"peaceful", "easy", "normal", "hard"}); cf->addRow("Difficulty:", m_diffCombo);
+    m_gmCombo = new QComboBox(tabCfg); m_gmCombo->addItems({"survival", "creative", "adventure", "spectator"}); cf->addRow("Game Mode:", m_gmCombo);
+
+    auto* flagsRow = new QWidget(tabCfg);
+    auto* flh = new QHBoxLayout(flagsRow); flh->setContentsMargins(0, 0, 0, 0); flh->setSpacing(14);
+    m_hardcoreChk = new QCheckBox("Hardcore", flagsRow);
+    m_pvpChk = new QCheckBox("PvP", flagsRow);
+    m_whitelistChk = new QCheckBox("Whitelist", flagsRow);
+    m_allowFlightChk = new QCheckBox("Allow Flight", flagsRow);
+    flh->addWidget(m_hardcoreChk); flh->addWidget(m_pvpChk); flh->addWidget(m_whitelistChk); flh->addWidget(m_allowFlightChk); flh->addStretch();
+    cf->addRow("Gameplay Rules:", flagsRow);
+
+    auto* dists = new QWidget(tabCfg);
+    auto* dlh = new QHBoxLayout(dists); dlh->setContentsMargins(0, 0, 0, 0); dlh->setSpacing(10);
+    m_spawnProtSpin = new QSpinBox(dists); m_spawnProtSpin->setRange(0, 256);
+    m_viewDistSpin = new QSpinBox(dists); m_viewDistSpin->setRange(3, 32);
+    m_simDistSpin = new QSpinBox(dists); m_simDistSpin->setRange(3, 32);
+    dlh->addWidget(new QLabel("Spawn Prot:", dists)); dlh->addWidget(m_spawnProtSpin);
+    dlh->addWidget(new QLabel("View:", dists)); dlh->addWidget(m_viewDistSpin);
+    dlh->addWidget(new QLabel("Simulation:", dists)); dlh->addWidget(m_simDistSpin);
+    dlh->addStretch();
+    cf->addRow("Distances:", dists);
+
+    m_onlineModeChk = new QCheckBox("Online Mode (Verify official Minecraft accounts)", tabCfg);
+    cf->addRow("Authentication:", m_onlineModeChk);
+    m_offlineWarnLbl = new QLabel(
+        "WARNING: Online authentication is disabled. Restrict binding to 127.0.0.1 / private LAN only.", tabCfg);
+    m_offlineWarnLbl->setStyleSheet("color: #F59E0B; font-size: 11px;");
+    m_offlineWarnLbl->setWordWrap(true);
+    m_offlineWarnLbl->setVisible(false);
+    cf->addRow("", m_offlineWarnLbl);
+
+    m_levelNameEdit = new QLineEdit(tabCfg); cf->addRow("Level Name:", m_levelNameEdit);
+    m_levelSeedEdit = new QLineEdit(tabCfg); cf->addRow("World Seed:", m_levelSeedEdit);
+    m_levelTypeEdit = new QLineEdit(tabCfg); cf->addRow("World Type:", m_levelTypeEdit);
+    cfgLay->addLayout(cf);
+
+    auto* cfgBtns = new QHBoxLayout();
+    auto* savePropsBtn = new QPushButton("Save server.properties", tabCfg);
+    savePropsBtn->setObjectName("PrimaryBtn");
+    auto* reloadPropsBtn = new QPushButton("Reload from Disk", tabCfg);
+    cfgBtns->addWidget(savePropsBtn);
+    cfgBtns->addWidget(reloadPropsBtn);
+    cfgBtns->addStretch();
+    cfgLay->addLayout(cfgBtns);
+    cfgLay->addStretch();
+    tabCfgScroll->setWidget(tabCfg);
+    m_tabs->addTab(tabCfgScroll, "Configuration");
+
+    // --- TAB 2: Java & Memory (§20) ---
+    auto* tabJava = new QWidget(m_tabs);
+    auto* tjLay = new QVBoxLayout(tabJava);
+    tjLay->setContentsMargins(12, 12, 12, 12);
+    tjLay->setSpacing(10);
+    auto* jf = new QFormLayout();
+    jf->setSpacing(8);
+    m_javaCombo = new QComboBox(tabJava);
+    jf->addRow("Java Runtime:", m_javaCombo);
+    auto* mjRow = new QWidget(tabJava);
+    auto* mjh = new QHBoxLayout(mjRow); mjh->setContentsMargins(0, 0, 0, 0);
+    m_manualJavaEdit = new QLineEdit(mjRow);
+    m_browseJavaBtn = new QPushButton("Browse...", mjRow);
+    mjh->addWidget(m_manualJavaEdit, 1); mjh->addWidget(m_browseJavaBtn);
+    jf->addRow("Manual Java Path:", mjRow);
+
+    auto* rRow = new QWidget(tabJava);
+    auto* rh = new QHBoxLayout(rRow); rh->setContentsMargins(0, 0, 0, 0); rh->setSpacing(8);
+    m_minRamSpin = new QSpinBox(rRow); m_minRamSpin->setRange(256, 32768); m_minRamSpin->setSingleStep(256); m_minRamSpin->setSuffix(" MiB");
+    m_maxRamSpin = new QSpinBox(rRow); m_maxRamSpin->setRange(512, 32768); m_maxRamSpin->setSingleStep(256); m_maxRamSpin->setSuffix(" MiB");
+    rh->addWidget(new QLabel("Min:", rRow)); rh->addWidget(m_minRamSpin);
+    rh->addWidget(new QLabel("Max:", rRow)); rh->addWidget(m_maxRamSpin);
+    rh->addStretch();
+    jf->addRow("Memory Allocation:", rRow);
+    m_ramWarnLbl = new QLabel(tabJava);
+    m_ramWarnLbl->setWordWrap(true);
+    m_ramWarnLbl->setObjectName("SecondaryText");
+    jf->addRow("", m_ramWarnLbl);
+
+    m_jvmArgsEdit = new QLineEdit(tabJava);
+    jf->addRow("Additional JVM Args:", m_jvmArgsEdit);
+    tjLay->addLayout(jf);
+    m_saveJavaBtn = new QPushButton("Save Java & Memory Settings", tabJava);
+    m_saveJavaBtn->setObjectName("PrimaryBtn");
+    tjLay->addWidget(m_saveJavaBtn, 0, Qt::AlignLeft);
+    tjLay->addStretch();
+    m_tabs->addTab(tabJava, "Java & Memory");
+
+    // --- TAB 3: Worlds (§22) ---
+    auto* tabWorlds = new QWidget(m_tabs);
+    auto* twLay = new QVBoxLayout(tabWorlds);
+    twLay->setContentsMargins(10, 10, 10, 10);
+    twLay->setSpacing(8);
+    auto* wBar = new QHBoxLayout();
+    m_worldSetActiveBtn = new QPushButton("Set Active", tabWorlds);
+    m_worldNewBtn = new QPushButton("+ New World", tabWorlds);
+    m_worldImportBtn = new QPushButton("Import World...", tabWorlds);
+    m_worldExportBtn = new QPushButton("Export (.zip)...", tabWorlds);
+    m_worldOpenBtn = new QPushButton("Open Folder", tabWorlds);
+    m_worldDeleteBtn = new QPushButton("Delete", tabWorlds);
+    m_worldDeleteBtn->setObjectName("DangerBtn");
+    wBar->addWidget(m_worldSetActiveBtn);
+    wBar->addWidget(m_worldNewBtn);
+    wBar->addWidget(m_worldImportBtn);
+    wBar->addWidget(m_worldExportBtn);
+    wBar->addWidget(m_worldOpenBtn);
+    wBar->addStretch();
+    wBar->addWidget(m_worldDeleteBtn);
+    twLay->addLayout(wBar);
+
+    m_worldsTable = new QTableWidget(0, 5, tabWorlds);
+    m_worldsTable->setHorizontalHeaderLabels({"World Folder", "Active", "MC Version", "Dimensions", "Size"});
+    m_worldsTable->horizontalHeader()->setStretchLastSection(true);
+    m_worldsTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    m_worldsTable->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
+    m_worldsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_worldsTable->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_worldsTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    twLay->addWidget(m_worldsTable, 1);
+    m_tabs->addTab(tabWorlds, "Worlds");
+
+    // --- TAB 4: Mods (§21) ---
+    auto* tabMods = new QWidget(m_tabs);
+    auto* tmLay = new QVBoxLayout(tabMods);
+    tmLay->setContentsMargins(10, 10, 10, 10);
+    tmLay->setSpacing(8);
+    m_modsNoticeLbl = new QLabel(tabMods);
+    m_modsNoticeLbl->setObjectName("SecondaryText");
+    m_modsNoticeLbl->setWordWrap(true);
+    tmLay->addWidget(m_modsNoticeLbl);
+
+    auto* mBar = new QHBoxLayout();
+    m_modAddLocalBtn = new QPushButton("+ Add Local JAR...", tabMods);
+    m_modInstallOnlineBtn = new QPushButton("Install from Modrinth...", tabMods);
+    m_modInstallOnlineBtn->setObjectName("PrimaryBtn");
+    m_modInstallDepsBtn = new QPushButton("Install Missing Dependencies", tabMods);
+    m_modInstallDepsBtn->setObjectName("AccentPinkBtn");
+    m_modToggleBtn = new QPushButton("Enable / Disable", tabMods);
+    m_modRemoveBtn = new QPushButton("Remove", tabMods);
+    m_modRemoveBtn->setObjectName("DangerBtn");
+    m_modOpenDirBtn = new QPushButton("Open Mods Folder", tabMods);
+    mBar->addWidget(m_modAddLocalBtn);
+    mBar->addWidget(m_modInstallOnlineBtn);
+    mBar->addWidget(m_modInstallDepsBtn);
+    mBar->addWidget(m_modToggleBtn);
+    mBar->addWidget(m_modRemoveBtn);
+    mBar->addStretch();
+    mBar->addWidget(m_modOpenDirBtn);
+    tmLay->addLayout(mBar);
+
+    m_modsTable = new QTableWidget(0, 5, tabMods);
+    m_modsTable->setHorizontalHeaderLabels({"Mod", "Mod ID", "Version", "State", "Compatibility / Dependencies"});
+    m_modsTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    m_modsTable->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Stretch);
+    m_modsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_modsTable->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_modsTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    tmLay->addWidget(m_modsTable, 1);
+    m_tabs->addTab(tabMods, "Mods");
+
+    // --- TAB 5: Logs (§15-16) ---
+    auto* tabLogs = new QWidget(m_tabs);
+    auto* tlLay = new QVBoxLayout(tabLogs);
+    tlLay->setContentsMargins(10, 10, 10, 10);
+    tlLay->setSpacing(8);
+    auto* logBar = new QHBoxLayout();
+    m_diskLogPathLbl = new QLabel(tabLogs);
+    m_diskLogPathLbl->setObjectName("SecondaryText");
+    auto* refreshLogBtn = new QPushButton("Refresh", tabLogs);
+    auto* copyAllLogBtn = new QPushButton("Copy All", tabLogs);
+    auto* openLogsDirBtn = new QPushButton("Open Logs Folder", tabLogs);
+    logBar->addWidget(m_diskLogPathLbl, 1);
+    logBar->addWidget(refreshLogBtn);
+    logBar->addWidget(copyAllLogBtn);
+    logBar->addWidget(openLogsDirBtn);
+    tlLay->addLayout(logBar);
+    m_diskLogView = new QPlainTextEdit(tabLogs);
+    m_diskLogView->setReadOnly(true);
+    m_diskLogView->setStyleSheet("font-family: monospace; font-size: 12px;");
+    tlLay->addWidget(m_diskLogView, 1);
+    m_tabs->addTab(tabLogs, "Logs");
+
+    dLay->addWidget(m_tabs, 1);
+    rLay->addWidget(m_detailContainer, 1);
+    splitter->addWidget(rightWrap);
+    splitter->setStretchFactor(0, 0);
+    splitter->setStretchFactor(1, 1);
+    root->addWidget(splitter, 1);
+
+    // ================= CONNECTIONS =================
+    connect(m_createBtn, &QPushButton::clicked, this, [this]() {
+        CreateServerWizard wiz(m_state, 0, {}, this);
+        if (wiz.exec() == QDialog::Accepted && !wiz.createdServerId().isEmpty()) {
+            selectServer(wiz.createdServerId());
+        }
     });
-    connect(importBtn, &QPushButton::clicked, this, [this]() {
-        CreateServerWizard wiz(m_state, 4, "", this);
-        wiz.exec();
+    connect(m_stopAllBtn, &QPushButton::clicked, this, [this]() {
+        if (m_state->runningServerCount() == 0) return;
+        if (QMessageBox::question(this, "Stop All Dedicated Servers",
+                                  "Send graceful 'stop' command to all active local dedicated servers?") == QMessageBox::Yes) {
+            m_state->stopAllDedicatedServersGracefully(10000);
+        }
     });
-    connect(policyBtn, &QPushButton::clicked, this, &LocalServersPage::openServerPolicySettingsRequested);
-    connect(m_stopAllBtn, &QPushButton::clicked, m_state, &AppState::stopAllServersMock);
+    connect(m_serverList, &QListWidget::currentRowChanged, this, [this](int row) {
+        if (row >= 0 && row < m_serverList->count()) {
+            const QString id = m_serverList->item(row)->data(Qt::UserRole).toString();
+            if (!id.isEmpty() && id != m_selectedServerId) {
+                m_selectedServerId = id;
+                refreshSelectedServerDetail();
+            }
+        }
+    });
+    connect(m_serverList, &QListWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+        if (auto* it = m_serverList->itemAt(pos)) {
+            showServerContextMenu(it->data(Qt::UserRole).toString(), m_serverList->viewport()->mapToGlobal(pos));
+        }
+    });
 
+    connect(m_copyAddrBtn, &QPushButton::clicked, this, [this]() {
+        if (const auto* s = m_state->serverRepository().findById(m_selectedServerId)) {
+            const QString host = (s->bindAddress.isEmpty() || s->bindAddress == "0.0.0.0") ? QStringLiteral("127.0.0.1") : s->bindAddress;
+            QApplication::clipboard()->setText(QString("%1:%2").arg(host).arg(s->port));
+        }
+    });
+    connect(m_installBtn, &QPushButton::clicked, this, [this]() {
+        if (m_selectedServerId.isEmpty()) return;
+        QString err;
+        if (!m_state->serverInstaller().startInstall(m_selectedServerId, m_state->isOfflineMode(), &err)) {
+            QMessageBox::warning(this, "Cannot Install Server", err);
+        }
+    });
+    connect(m_cancelInstallBtn, &QPushButton::clicked, this, [this]() {
+        m_state->serverInstaller().cancelInstall();
+    });
+    connect(m_startBtn, &QPushButton::clicked, this, &LocalServersPage::startSelectedServer);
+    connect(m_stopBtn, &QPushButton::clicked, this, &LocalServersPage::stopSelectedServer);
+    connect(m_restartBtn, &QPushButton::clicked, this, &LocalServersPage::restartSelectedServer);
+    connect(m_forceStopBtn, &QPushButton::clicked, this, &LocalServersPage::forceStopSelectedServer);
+    connect(m_openFolderBtn, &QPushButton::clicked, this, [this]() {
+        if (const auto* s = m_state->serverRepository().findById(m_selectedServerId)) {
+            const auto res = DirectoryOpener::openDirectory(s->runtimeDir, true);
+            if (!res.ok) QMessageBox::warning(this, "Unable to Open Folder", res.errorMessage);
+        }
+    });
+    connect(m_renameBtn, &QPushButton::clicked, this, [this]() { renameServerInteractive(m_selectedServerId); });
+    connect(m_dupBtn, &QPushButton::clicked, this, [this]() {
+        if (m_selectedServerId.isEmpty()) return;
+        if (m_state->serverProcessManager().isServerLocked(m_selectedServerId)) {
+            QMessageBox::warning(this, "Server Active", "Stop the server before duplicating it so world files are consistent.");
+            return;
+        }
+        QString err;
+        const QString newId = m_state->serverRepository().duplicateServer(m_selectedServerId, {}, &err);
+        if (newId.isEmpty()) QMessageBox::warning(this, "Duplicate Failed", err);
+        else selectServer(newId);
+    });
+    connect(m_deleteBtn, &QPushButton::clicked, this, [this]() { deleteServerInteractive(m_selectedServerId); });
+    connect(m_bannerEulaBtn, &QPushButton::clicked, this, [this]() {
+        if (ensureEulaAcceptedInteractively(m_selectedServerId)) refreshSelectedServerDetail();
+    });
+
+    // Console actions
+    auto doSendCmd = [this]() {
+        if (m_selectedServerId.isEmpty()) return;
+        const QString cmd = m_consoleInput->text();
+        QString err;
+        if (!m_state->serverProcessManager().sendCommand(m_selectedServerId, cmd, &err)) {
+            QMessageBox::warning(this, "Console Command", err);
+            return;
+        }
+        m_consoleInput->clear();
+    };
+    connect(m_consoleSendBtn, &QPushButton::clicked, this, doSendCmd);
+    connect(m_consoleInput, &QLineEdit::returnPressed, this, doSendCmd);
+    connect(clearConBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_selectedServerId.isEmpty()) {
+            m_state->serverProcessManager().clearConsoleDisplay(m_selectedServerId);
+            m_consoleOut->clear();
+        }
+    });
+    connect(copyConBtn, &QPushButton::clicked, this, [this]() { m_consoleOut->copy(); });
+    connect(openLogBtn, &QPushButton::clicked, this, [this]() {
+        if (const auto* s = m_state->serverRepository().findById(m_selectedServerId)) {
+            DirectoryOpener::openDirectory(s->runtimeDir + "/logs", true);
+        }
+    });
+
+    // Config tab actions
+    connect(m_bindCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]() {
+        m_customBindEdit->setVisible(m_bindCombo->currentData().toString() == "custom");
+    });
+    connect(m_onlineModeChk, &QCheckBox::toggled, this, [this](bool on) { m_offlineWarnLbl->setVisible(!on); });
+    connect(savePropsBtn, &QPushButton::clicked, this, &LocalServersPage::savePropertiesFromForm);
+    connect(reloadPropsBtn, &QPushButton::clicked, this, [this]() {
+        if (const auto* s = m_state->serverRepository().findById(m_selectedServerId)) loadPropertiesIntoForm(*s);
+    });
+
+    // Java tab actions
+    connect(m_javaCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]() {
+        const bool man = m_javaCombo->currentData().toString() == "__manual__";
+        m_manualJavaEdit->setEnabled(man);
+        m_browseJavaBtn->setEnabled(man);
+    });
+    connect(m_browseJavaBtn, &QPushButton::clicked, this, [this]() {
+        const QString p = QFileDialog::getOpenFileName(this, "Select Java Executable");
+        if (!p.isEmpty()) m_manualJavaEdit->setText(p);
+    });
+    connect(m_maxRamSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int maxMb) {
+        if (m_minRamSpin->value() > maxMb) m_minRamSpin->setValue(maxMb);
+        const int rem = m_state->systemInfo().totalRamMb - maxMb;
+        if (rem < 4096) {
+            m_ramWarnLbl->setStyleSheet("color: #F59E0B; font-size: 11px;");
+            m_ramWarnLbl->setText(QString("Warning: leaves only %1 MiB for client & OS (out of %2 MiB total).").arg(qMax(0, rem)).arg(m_state->systemInfo().totalRamMb));
+        } else {
+            m_ramWarnLbl->setStyleSheet("font-size: 11px;");
+            m_ramWarnLbl->setText(QString("Safe allocation: leaves %1 MiB headroom for Minecraft client & OS.").arg(rem));
+        }
+    });
+    connect(m_saveJavaBtn, &QPushButton::clicked, this, &LocalServersPage::saveJavaFromForm);
+
+    // Worlds tab actions
+    connect(m_worldSetActiveBtn, &QPushButton::clicked, this, [this]() {
+        const auto* s = m_state->serverRepository().findById(m_selectedServerId);
+        if (!s || m_worldsTable->currentRow() < 0) return;
+        if (m_state->serverProcessManager().isServerLocked(s->id)) {
+            QMessageBox::warning(this, "Server Running", "Stop the server before switching the active world.");
+            return;
+        }
+        const QString wName = m_worldsTable->item(m_worldsTable->currentRow(), 0)->text();
+        ServerPropertiesDocument doc;
+        ServerConfigService::loadPropertiesFile(s->runtimeDir, &doc);
+        doc.setValue("level-name", wName);
+        ServerConfigService::savePropertiesFile(s->runtimeDir, doc);
+        DedicatedServerRecord upd = *s;
+        upd.worldName = wName;
+        m_state->serverRepository().updateServer(upd);
+        refreshSelectedServerDetail();
+    });
+    connect(m_worldNewBtn, &QPushButton::clicked, this, [this]() {
+        const auto* s = m_state->serverRepository().findById(m_selectedServerId);
+        if (!s) return;
+        if (m_state->serverProcessManager().isServerLocked(s->id)) {
+            QMessageBox::warning(this, "Server Running", "Stop the server before creating a new world.");
+            return;
+        }
+        bool ok = false;
+        const QString wName = QInputDialog::getText(this, "Create New Server World",
+                                                    "New world folder name (level-name):",
+                                                    QLineEdit::Normal, "world_new", &ok).trimmed();
+        if (!ok || wName.isEmpty() || !DataPaths::isSafeSingleFileName(wName)) return;
+        ServerPropertiesDocument doc;
+        ServerConfigService::loadPropertiesFile(s->runtimeDir, &doc);
+        doc.setValue("level-name", wName);
+        ServerConfigService::savePropertiesFile(s->runtimeDir, doc);
+        DedicatedServerRecord upd = *s;
+        upd.worldName = wName;
+        m_state->serverRepository().updateServer(upd);
+        QMessageBox::information(this, "New World Configured",
+                                 QString("Active level-name set to '%1'. Minecraft will generate it fresh on next server start.").arg(wName));
+        refreshSelectedServerDetail();
+    });
+    connect(m_worldImportBtn, &QPushButton::clicked, this, [this]() {
+        const auto* s = m_state->serverRepository().findById(m_selectedServerId);
+        if (!s) return;
+        if (m_state->serverProcessManager().isServerLocked(s->id)) {
+            QMessageBox::warning(this, "Server Running", "Stop the server before importing a world.");
+            return;
+        }
+        const QString src = QFileDialog::getOpenFileName(this, "Import World Archive (.zip) — or cancel to pick folder", {}, "World ZIP (*.zip)");
+        QString chosen = src;
+        if (chosen.isEmpty()) chosen = QFileDialog::getExistingDirectory(this, "Select Minecraft World Folder");
+        if (chosen.isEmpty()) return;
+        const auto insp = ServerConfigService::inspectWorldSource(chosen, s->mcVersion);
+        if (!insp.valid) {
+            QMessageBox::warning(this, "Invalid World", insp.errorMessage);
+            return;
+        }
+        if (insp.isUnsafeDowngrade) {
+            if (QMessageBox::warning(this, "Unsafe World Downgrade",
+                                     insp.warnings.join("\n") + "\n\nContinue importing anyway?",
+                                     QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes) return;
+        }
+        QString targetName = insp.levelName;
+        targetName.replace(QRegularExpression("[^A-Za-z0-9._-]"), "_");
+        if (targetName.isEmpty() || !DataPaths::isSafeSingleFileName(targetName)) targetName = "imported_world";
+        const bool exists = QDir(s->runtimeDir + "/" + targetName).exists();
+        if (exists && QMessageBox::question(this, "Replace Existing World?",
+                                            QString("Server world '%1' already exists. Replace it?").arg(targetName)) != QMessageBox::Yes) {
+            return;
+        }
+        QString err;
+        if (!ServerConfigService::copyWorldToServer(chosen, s->runtimeDir, targetName, true, &err)) {
+            QMessageBox::warning(this, "World Import Failed", err);
+            return;
+        }
+        refreshWorldsTable(*s);
+    });
+    connect(m_worldExportBtn, &QPushButton::clicked, this, [this]() {
+        const auto* s = m_state->serverRepository().findById(m_selectedServerId);
+        if (!s || m_worldsTable->currentRow() < 0) return;
+        const QString wName = m_worldsTable->item(m_worldsTable->currentRow(), 0)->text();
+        const QString dest = QFileDialog::getSaveFileName(this, "Export Server World", wName + ".zip", "ZIP Archive (*.zip)");
+        if (dest.isEmpty()) return;
+        QString err;
+        if (!ServerConfigService::exportServerWorldToZip(s->runtimeDir, wName, dest, &err)) {
+            QMessageBox::warning(this, "Export Failed", err);
+        } else {
+            QMessageBox::information(this, "World Exported", "Exported world cleanly to:\n" + dest);
+        }
+    });
+    connect(m_worldOpenBtn, &QPushButton::clicked, this, [this]() {
+        if (const auto* s = m_state->serverRepository().findById(m_selectedServerId)) {
+            DirectoryOpener::openDirectory(s->runtimeDir, true);
+        }
+    });
+    connect(m_worldDeleteBtn, &QPushButton::clicked, this, [this]() {
+        const auto* s = m_state->serverRepository().findById(m_selectedServerId);
+        if (!s || m_worldsTable->currentRow() < 0) return;
+        if (m_state->serverProcessManager().isServerLocked(s->id)) {
+            QMessageBox::warning(this, "Server Running", "Stop the server before deleting a world.");
+            return;
+        }
+        const QString wName = m_worldsTable->item(m_worldsTable->currentRow(), 0)->text();
+        if (QMessageBox::warning(this, "Delete Server World",
+                                 QString("Permanently delete server world '%1'?\nThis cannot be undone.").arg(wName),
+                                 QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes) return;
+        QString err;
+        if (!DataPaths::safeRemoveDirectoryInside(s->runtimeDir, s->runtimeDir + "/" + wName, &err)) {
+            QMessageBox::warning(this, "Delete Failed", err);
+        }
+        refreshWorldsTable(*s);
+    });
+
+    // Mods tab actions (§21)
+    connect(m_modAddLocalBtn, &QPushButton::clicked, this, [this]() {
+        const auto* s = m_state->serverRepository().findById(m_selectedServerId);
+        if (!s) return;
+        if (m_state->serverProcessManager().isServerLocked(s->id)) {
+            QMessageBox::warning(this, "Server Running", "Stop the server before adding mods.");
+            return;
+        }
+        const QStringList files = QFileDialog::getOpenFileNames(this, "Add Local Server Mod JAR(s)", {}, "Minecraft Mods (*.jar)");
+        for (const QString& f : files) {
+            QString err;
+            if (!ServerConfigService::addLocalServerMod(*s, f, nullptr, &err)) {
+                QMessageBox::warning(this, "Add Mod Failed", err);
+            }
+        }
+        refreshModsTable(*s);
+    });
+    connect(m_modInstallOnlineBtn, &QPushButton::clicked, this, [this]() {
+        const auto* s = m_state->serverRepository().findById(m_selectedServerId);
+        if (!s) return;
+        if (m_state->serverProcessManager().isServerLocked(s->id)) {
+            QMessageBox::warning(this, "Server Running", "Stop the server before installing mods.");
+            return;
+        }
+        installModrinthModForServer(*s);
+    });
+    connect(m_modInstallDepsBtn, &QPushButton::clicked, this, [this]() {
+        const auto* s = m_state->serverRepository().findById(m_selectedServerId);
+        if (!s) return;
+        if (m_state->serverProcessManager().isServerLocked(s->id)) {
+            QMessageBox::warning(this, "Server Running", "Stop the server before installing dependencies.");
+            return;
+        }
+        installMissingDepsForServer(*s);
+    });
+    connect(m_modToggleBtn, &QPushButton::clicked, this, [this]() {
+        const auto* s = m_state->serverRepository().findById(m_selectedServerId);
+        if (!s || m_modsTable->currentRow() < 0) return;
+        if (m_state->serverProcessManager().isServerLocked(s->id)) {
+            QMessageBox::warning(this, "Server Running", "Stop the server before toggling mods.");
+            return;
+        }
+        const QString rel = m_modsTable->item(m_modsTable->currentRow(), 0)->data(Qt::UserRole).toString();
+        const bool wasEnabled = !rel.endsWith(".disabled", Qt::CaseInsensitive);
+        QString err;
+        if (!ServerConfigService::setServerModEnabled(*s, rel, !wasEnabled, nullptr, &err)) {
+            QMessageBox::warning(this, "Toggle Failed", err);
+        }
+        refreshModsTable(*s);
+    });
+    connect(m_modRemoveBtn, &QPushButton::clicked, this, [this]() {
+        const auto* s = m_state->serverRepository().findById(m_selectedServerId);
+        if (!s || m_modsTable->currentRow() < 0) return;
+        if (m_state->serverProcessManager().isServerLocked(s->id)) {
+            QMessageBox::warning(this, "Server Running", "Stop the server before removing mods.");
+            return;
+        }
+        const QString rel = m_modsTable->item(m_modsTable->currentRow(), 0)->data(Qt::UserRole).toString();
+        const QString name = m_modsTable->item(m_modsTable->currentRow(), 0)->text();
+        if (QMessageBox::question(this, "Remove Server Mod", QString("Remove '%1' from this server?").arg(name)) != QMessageBox::Yes) return;
+        QString err;
+        if (!ServerConfigService::removeServerMod(*s, rel, &err)) {
+            QMessageBox::warning(this, "Remove Failed", err);
+        }
+        refreshModsTable(*s);
+    });
+    connect(m_modOpenDirBtn, &QPushButton::clicked, this, [this]() {
+        if (const auto* s = m_state->serverRepository().findById(m_selectedServerId)) {
+            DirectoryOpener::openDirectory(s->runtimeDir + "/mods", true);
+        }
+    });
+
+    // Logs tab actions
+    connect(refreshLogBtn, &QPushButton::clicked, this, [this]() {
+        if (const auto* s = m_state->serverRepository().findById(m_selectedServerId)) refreshDiskLogs(*s);
+    });
+    connect(copyAllLogBtn, &QPushButton::clicked, this, [this]() {
+        QApplication::clipboard()->setText(m_diskLogView->toPlainText());
+    });
+    connect(openLogsDirBtn, &QPushButton::clicked, this, [this]() {
+        if (const auto* s = m_state->serverRepository().findById(m_selectedServerId)) {
+            DirectoryOpener::openDirectory(s->runtimeDir + "/logs", true);
+        }
+    });
+
+    // Reactive backend signals
     connect(m_state, &AppState::serversChanged, this, &LocalServersPage::rebuildView);
-    connect(m_state, &AppState::settingsChanged, this, &LocalServersPage::rebuildView);
-    connect(m_state, &AppState::serverMetricsUpdated, this, &LocalServersPage::rebuildView);
+    connect(&m_state->serverInstaller(), &ServerInstallerService::installProgress,
+            this, [this](const ServerInstallProgress& p) {
+        if (p.serverId == m_selectedServerId) {
+            m_installBarWrap->setVisible(true);
+            m_installBar->setValue(p.percent);
+            m_installLbl->setText(p.phaseText);
+        }
+    });
+    connect(&m_state->serverInstaller(), &ServerInstallerService::installFinished,
+            this, [this](const ServerInstallResult& res) {
+        rebuildView();
+        if (res.serverId == m_selectedServerId) {
+            m_installBarWrap->setVisible(false);
+            refreshSelectedServerDetail();
+        }
+    });
+    connect(&m_state->serverProcessManager(), &ServerProcessManager::consoleLineAdded,
+            this, [this](const QString& sid, const ServerConsoleLine& line) {
+        if (sid == m_selectedServerId) appendConsoleEntryToView(line);
+    });
+    connect(&m_state->serverProcessManager(), &ServerProcessManager::serverStateChanged,
+            this, [this](const QString& sid, DedicatedServerState, const QString&) {
+        rebuildView();
+        if (sid == m_selectedServerId) refreshSelectedServerDetail();
+    });
 
     rebuildView();
 }
 
-void LocalServersPage::openServerManager(const QString& serverId, int initialTab) {
-    ServerManagerDialog dlg(m_state, serverId, initialTab, this);
-    dlg.exec();
+void LocalServersPage::selectServer(const QString& serverId) {
+    m_selectedServerId = serverId;
+    rebuildView();
 }
 
-void LocalServersPage::showServerContextMenu(const QString& serverId, const QPoint& globalPos) {
-    const auto* srv = m_state->findServer(serverId);
-    if (!srv) return;
-    const LocalServer s = *srv;
+void LocalServersPage::selectDetailTab(int tabIndex) {
+    if (m_tabs && tabIndex >= 0 && tabIndex < m_tabs->count()) {
+        m_tabs->setCurrentIndex(tabIndex);
+    }
+}
 
-    QMenu menu(this);
-    menu.addAction("Console", [this, serverId]() { openServerManager(serverId, 1); });
-    menu.addAction("Logs", [this, serverId]() { openServerManager(serverId, 9); });
-    menu.addAction("Copy Address", [s]() {
-        QApplication::clipboard()->setText(QString("%1:%2").arg(s.address).arg(s.port));
-    });
-    menu.addAction("Open Folder", [this]() {
-        const auto res = DirectoryOpener::openDirectory(m_state->dataPaths().serversDir(), true);
-        if (!res.ok) QMessageBox::warning(this, "Unable to Open Servers Folder", res.errorMessage);
-    });
-    menu.addSeparator();
-    menu.addAction("Backup...", [this, s]() {
-        CreateBackupDialog dlg(m_state, s.name, this);
-        if (dlg.exec() == QDialog::Accepted) m_state->addBackup(dlg.createdBackup());
-    });
-    menu.addAction("Restore Backup...", [this]() {
-        if (!m_state->backups().isEmpty()) {
-            BackupRestoreDialog dlg(m_state->backups().first(), this);
-            dlg.exec();
-        }
-    });
-    menu.addAction("Duplicate", [this, serverId]() { m_state->duplicateServer(serverId); });
-    menu.addSeparator();
-    menu.addAction("Delete", [this, serverId, s]() {
-        if (QMessageBox::warning(this, "Delete Server (Mock)",
-                                 QString("Remove server '%1'?").arg(s.name),
-                                 QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes) {
-            m_state->removeServer(serverId);
-        }
-    });
-    menu.exec(globalPos);
+void LocalServersPage::openServerManager(const QString& serverId, int initialTab) {
+    selectServer(serverId);
+    selectDetailTab(initialTab);
 }
 
 void LocalServersPage::rebuildView() {
-    const int running = m_state->runningServerCount();
-    static_cast<Badge*>(m_policyBadge)->setBadge(policyShortName(m_state->settings().serverResourcePolicy), BadgeTone::Green);
-    m_stopAllBtn->setEnabled(running > 0);
+    const auto& servers = m_state->dedicatedServers();
+    m_stopAllBtn->setEnabled(m_state->runningServerCount() > 0);
 
-    while (QLayoutItem* it = m_listLay->takeAt(0)) {
-        if (QWidget* w = it->widget()) w->deleteLater();
-        delete it;
-    }
-
-    if (m_state->servers().isEmpty()) {
-        m_listLay->addWidget(new StatePlaceholderWidget(
-            StatePlaceholderWidget::Kind::Empty,
-            "No Local Servers Yet",
-            "Create a Vanilla, Fabric, Forge, or NeoForge server, or import an existing server directory.",
-            "", this));
+    if (servers.isEmpty()) {
+        m_selectedServerId.clear();
+        m_serverList->clear();
+        m_emptyStateWidget->setVisible(true);
+        m_detailContainer->setVisible(false);
         return;
     }
 
-    for (const auto& s : m_state->servers()) {
-        const bool isRunning = (s.status == ServerStatus::Running);
-        const QString sid = s.id;
-
-        auto* row = new QFrame(this);
-        row->setObjectName(isRunning ? "SelectedCard" : "Card");
-        row->setContextMenuPolicy(Qt::CustomContextMenu);
-        connect(row, &QWidget::customContextMenuRequested, this, [this, row, sid](const QPoint& pos) {
-            showServerContextMenu(sid, row->mapToGlobal(pos));
-        });
-
-        auto* hl = new QHBoxLayout(row);
-        hl->setContentsMargins(12, 9, 12, 9);
-        hl->setSpacing(10);
-
-        auto* icon = new QLabel(row);
-        icon->setPixmap(IconFactory::loaderBadge(s.loader, 36));
-        icon->setFixedSize(36, 36);
-        hl->addWidget(icon);
-
-        auto* mid = new QVBoxLayout();
-        mid->setSpacing(2);
-
-        auto* line1 = new QHBoxLayout();
-        line1->setSpacing(6);
-        auto* nameLbl = new QLabel(s.name, row);
-        nameLbl->setStyleSheet("font-weight: 700; font-size: 13px;");
-        line1->addWidget(nameLbl);
-        line1->addWidget(new Badge(isRunning ? "Running" : serverStatusName(s.status),
-                                   isRunning ? BadgeTone::Green : (s.status == ServerStatus::Crashed ? BadgeTone::Error : BadgeTone::Neutral),
-                                   row));
-        line1->addWidget(new Badge(networkModeName(s.networkMode),
-                                   s.networkMode == NetworkMode::ZeroTier ? BadgeTone::Pink : BadgeTone::Info, row));
-        line1->addStretch();
-        mid->addLayout(line1);
-
-        const QString resPart = isRunning
-                                    ? QString("RAM: %1/%2 MB  •  CPU: %3%").arg(s.ramUsedMb).arg(s.ramAllocatedMb).arg(s.cpuPercent, 0, 'f', 1)
-                                    : QString("RAM Limit: %1 MB").arg(s.ramAllocatedMb);
-        auto* line2 = new QLabel(
-            QString("MC %1 (%2)  •  Players: %3/%4  •  %5:%6  •  %7")
-                .arg(s.mcVersion, loaderName(s.loader))
-                .arg(s.onlinePlayers).arg(s.maxPlayers)
-                .arg(s.address).arg(s.port)
-                .arg(resPart),
-            row);
-        line2->setObjectName("SecondaryText");
-        mid->addWidget(line2);
-        hl->addLayout(mid, 1);
-
-        // Primary compact controls: Start/Stop, Restart, Edit, ⋯ (context menu)
-        auto* startStopBtn = new QPushButton(isRunning ? "Stop" : "Start", row);
-        startStopBtn->setObjectName(isRunning ? "DangerBtn" : "PrimaryBtn");
-        startStopBtn->setMinimumWidth(68);
-        auto* restartBtn = new QPushButton("Restart", row);
-        auto* editBtn = new QPushButton("Edit", row);
-        editBtn->setObjectName("PinkBtn");
-        auto* moreBtn = new QPushButton("⋯", row);
-        moreBtn->setObjectName("MiniBtn");
-        moreBtn->setFixedSize(34, 30);
-        moreBtn->setToolTip("Console, Logs, Copy Address, Open Folder, Backup, Restore, Duplicate, Delete");
-
-        connect(startStopBtn, &QPushButton::clicked, this, [this, sid, isRunning]() {
-            if (isRunning) {
-                m_state->stopServerMock(sid);
-            } else {
-                QString reason;
-                if (!m_state->startServerMock(sid, &reason)) {
-                    auto* srv = m_state->findServer(sid);
-                    ResourceRefusalDialog dlg(srv ? srv->name : "Server", reason, m_state->systemInfo(),
-                                              m_state->runningServerCount(), m_state->totalAllocatedRunningServerRamMb(), this);
-                    connect(&dlg, &ResourceRefusalDialog::openPolicySettingsRequested, this, &LocalServersPage::openServerPolicySettingsRequested);
-                    dlg.exec();
-                }
-            }
-        });
-        connect(restartBtn, &QPushButton::clicked, this, [this, sid]() { m_state->restartServerMock(sid); });
-        connect(editBtn, &QPushButton::clicked, this, [this, sid]() { openServerManager(sid, 0); });
-        connect(moreBtn, &QPushButton::clicked, this, [this, sid, moreBtn]() {
-            showServerContextMenu(sid, moreBtn->mapToGlobal(QPoint(0, moreBtn->height() + 2)));
-        });
-
-        hl->addWidget(startStopBtn);
-        hl->addWidget(restartBtn);
-        hl->addWidget(editBtn);
-        hl->addWidget(moreBtn);
-
-        m_listLay->addWidget(row);
+    if (m_selectedServerId.isEmpty() || !m_state->serverRepository().findById(m_selectedServerId)) {
+        m_selectedServerId = servers.first().id;
     }
+
+    m_emptyStateWidget->setVisible(false);
+    m_detailContainer->setVisible(true);
+
+    m_serverList->blockSignals(true);
+    m_serverList->clear();
+    int selRow = 0;
+    for (int i = 0; i < servers.size(); ++i) {
+        const auto& s = servers[i];
+        const auto st = m_state->serverProcessManager().serverState(s.id);
+        const QString sub = QString("%1 %2  •  %3\n%4")
+                                .arg(loaderName(s.loader), s.mcVersion,
+                                     dedicatedServerStateName(st), s.displayConnectAddress());
+        auto* item = new QListWidgetItem(s.name + "\n" + sub, m_serverList);
+        item->setData(Qt::UserRole, s.id);
+        item->setSizeHint(QSize(210, 56));
+        if (s.id == m_selectedServerId) selRow = i;
+    }
+    m_serverList->setCurrentRow(selRow);
+    m_serverList->blockSignals(false);
+
+    refreshSelectedServerDetail();
+}
+
+void LocalServersPage::refreshSelectedServerDetail() {
+    const auto* s = m_state->serverRepository().findById(m_selectedServerId);
+    if (!s) return;
+
+    const auto st = m_state->serverProcessManager().serverState(s->id);
+    const bool locked = m_state->serverProcessManager().isServerLocked(s->id);
+    const bool installed = (s->installState == ServerInstallState::Installed);
+    const bool isInstalling = (st == DedicatedServerState::Installing);
+    const bool isRunningOrStarting = (st == DedicatedServerState::Starting || st == DedicatedServerState::Running);
+
+    m_srvTitleLbl->setText(s->name);
+    static_cast<Badge*>(m_srvStatusBadge)->setBadge(dedicatedServerStateName(st), toneForServerState(st));
+    m_srvAddrLbl->setText(s->displayConnectAddress());
+
+    QString meta = QString("Minecraft %1 • %2%3 • RAM %4–%5 MiB")
+                       .arg(s->mcVersion, loaderName(s->loader),
+                            s->loaderVersion.isEmpty() ? QString() : (" " + s->loaderVersion))
+                       .arg(s->minRamMb).arg(s->maxRamMb);
+    if (!s->lastLaunchedAt.isEmpty()) meta += " • Last launched: " + s->lastLaunchedAt.left(19).replace('T', ' ');
+    m_srvMetaLbl->setText(meta);
+
+    m_installBtn->setVisible(!installed && !isInstalling);
+    m_installBtn->setText(st == DedicatedServerState::Failed ? "Retry Install" : "Install Server");
+    m_startBtn->setVisible(installed && !isRunningOrStarting && st != DedicatedServerState::Stopping);
+    m_stopBtn->setVisible(isRunningOrStarting);
+    m_restartBtn->setVisible(isRunningOrStarting);
+    m_forceStopBtn->setVisible(isRunningOrStarting || st == DedicatedServerState::Stopping);
+    m_installBarWrap->setVisible(isInstalling);
+
+    m_dupBtn->setEnabled(!locked);
+    m_deleteBtn->setEnabled(!locked);
+    m_cfgRunningNotice->setVisible(locked);
+    m_saveJavaBtn->setEnabled(!locked);
+
+    // EULA or error banner
+    const bool eulaOk = s->eulaAccepted && ServerConfigService::isEulaAcceptedOnDisk(s->runtimeDir);
+    const QString lastErr = m_state->serverProcessManager().lastErrorForServer(s->id);
+    if (!lastErr.isEmpty()) {
+        m_bannerWrap->setVisible(true);
+        m_bannerLbl->setText("Error: " + lastErr);
+        m_bannerEulaBtn->setVisible(!eulaOk);
+    } else if (!eulaOk) {
+        m_bannerWrap->setVisible(true);
+        m_bannerLbl->setText(QString("Minecraft EULA has not been accepted yet (%1). Accept it before starting this server.")
+                                 .arg(QString::fromLatin1(ServerConfigService::kMinecraftEulaUrl)));
+        m_bannerEulaBtn->setVisible(true);
+    } else {
+        m_bannerWrap->setVisible(false);
+    }
+
+    m_consoleInput->setEnabled(st == DedicatedServerState::Running || st == DedicatedServerState::Starting);
+    m_consoleSendBtn->setEnabled(m_consoleInput->isEnabled());
+
+    refreshConsoleForSelected();
+    loadPropertiesIntoForm(*s);
+    loadJavaIntoForm(*s);
+    refreshWorldsTable(*s);
+    refreshModsTable(*s);
+    refreshDiskLogs(*s);
+}
+
+void LocalServersPage::refreshConsoleForSelected() {
+    m_consoleOut->clear();
+    const auto& lines = m_state->serverProcessManager().consoleLines(m_selectedServerId);
+    for (const auto& l : lines) {
+        appendConsoleEntryToView(l);
+    }
+}
+
+void LocalServersPage::appendConsoleEntryToView(const ServerConsoleLine& line) {
+    QTextCursor cur(m_consoleOut->document());
+    cur.movePosition(QTextCursor::End);
+    QTextCharFormat fmt;
+    if (line.severity == LogSeverity::Error) fmt.setForeground(QColor("#F87171"));
+    else if (line.severity == LogSeverity::Warning) fmt.setForeground(QColor("#FBBF24"));
+    cur.insertText(QString("[%1] %2\n").arg(line.timestamp, line.text), fmt);
+    if (m_autoScrollChk->isChecked()) {
+        m_consoleOut->verticalScrollBar()->setValue(m_consoleOut->verticalScrollBar()->maximum());
+    }
+}
+
+void LocalServersPage::loadPropertiesIntoForm(const DedicatedServerRecord& srv) {
+    ServerPropertiesDocument doc;
+    ServerConfigService::loadPropertiesFile(srv.runtimeDir, &doc);
+    const auto c = doc.toConfig();
+    m_motdEdit->setText(c.motd);
+    m_portSpin->setValue(doc.hasKey("server-port") ? c.serverPort : srv.port);
+    const QString ip = doc.hasKey("server-ip") ? c.serverIp : srv.bindAddress;
+    if (ip == "127.0.0.1") { m_bindCombo->setCurrentIndex(0); m_customBindEdit->setVisible(false); }
+    else if (ip.isEmpty() || ip == "0.0.0.0") { m_bindCombo->setCurrentIndex(1); m_customBindEdit->setVisible(false); }
+    else { m_bindCombo->setCurrentIndex(2); m_customBindEdit->setVisible(true); m_customBindEdit->setText(ip); }
+    m_maxPlayersSpin->setValue(c.maxPlayers);
+    m_diffCombo->setCurrentText(c.difficulty);
+    m_gmCombo->setCurrentText(c.gameMode);
+    m_hardcoreChk->setChecked(c.hardcore);
+    m_pvpChk->setChecked(c.pvp);
+    m_spawnProtSpin->setValue(c.spawnProtection);
+    m_viewDistSpin->setValue(c.viewDistance);
+    m_simDistSpin->setValue(c.simulationDistance);
+    m_whitelistChk->setChecked(c.whiteList);
+    m_onlineModeChk->setChecked(c.onlineMode);
+    m_offlineWarnLbl->setVisible(!c.onlineMode);
+    m_levelNameEdit->setText(c.levelName);
+    m_levelSeedEdit->setText(c.levelSeed);
+    m_levelTypeEdit->setText(c.levelType);
+    m_allowFlightChk->setChecked(c.allowFlight);
+}
+
+void LocalServersPage::savePropertiesFromForm() {
+    const auto* s = m_state->serverRepository().findById(m_selectedServerId);
+    if (!s) return;
+
+    ServerPropertiesDocument doc;
+    ServerConfigService::loadPropertiesFile(s->runtimeDir, &doc);
+    ServerPropertiesConfig c = doc.toConfig();
+    c.motd = m_motdEdit->text().trimmed();
+    c.serverPort = m_portSpin->value();
+    const QString b = m_bindCombo->currentData().toString();
+    c.serverIp = (b == "custom") ? m_customBindEdit->text().trimmed() : b;
+    c.maxPlayers = m_maxPlayersSpin->value();
+    c.difficulty = m_diffCombo->currentText();
+    c.gameMode = m_gmCombo->currentText();
+    c.hardcore = m_hardcoreChk->isChecked();
+    c.pvp = m_pvpChk->isChecked();
+    c.spawnProtection = m_spawnProtSpin->value();
+    c.viewDistance = m_viewDistSpin->value();
+    c.simulationDistance = m_simDistSpin->value();
+    c.whiteList = m_whitelistChk->isChecked();
+    c.onlineMode = m_onlineModeChk->isChecked();
+    c.levelName = m_levelNameEdit->text().trimmed().isEmpty() ? QStringLiteral("world") : m_levelNameEdit->text().trimmed();
+    c.levelSeed = m_levelSeedEdit->text().trimmed();
+    c.levelType = m_levelTypeEdit->text().trimmed();
+    c.allowFlight = m_allowFlightChk->isChecked();
+    doc.applyConfig(c);
+
+    QString err;
+    if (!ServerConfigService::savePropertiesFile(s->runtimeDir, doc, &err)) {
+        QMessageBox::warning(this, "Save Failed", err);
+        return;
+    }
+
+    DedicatedServerRecord upd = *s;
+    upd.port = c.serverPort;
+    upd.bindAddress = c.serverIp.isEmpty() ? QStringLiteral("0.0.0.0") : c.serverIp;
+    upd.worldName = c.levelName;
+    m_state->serverRepository().updateServer(upd);
+
+    const bool running = m_state->serverProcessManager().isServerRunningOrBusy(s->id);
+    QMessageBox::information(this, "Configuration Saved",
+                             running ? "Saved server.properties (comments & unknown properties preserved).\nRestart the server to apply changes."
+                                     : "Saved server.properties cleanly (comments & unknown properties preserved).");
+}
+
+void LocalServersPage::loadJavaIntoForm(const DedicatedServerRecord& srv) {
+    m_javaCombo->blockSignals(true);
+    m_javaCombo->clear();
+    m_javaCombo->addItem("Automatic (Select compatible installed Java)", "__auto__");
+    for (const auto& rt : m_state->javaRuntimes()) {
+        if (!rt.verified) continue;
+        m_javaCombo->addItem(QString("Java %1 (%2) — %3").arg(rt.majorVersion).arg(rt.version, rt.path), rt.path);
+    }
+    m_javaCombo->addItem("Manual Java Path...", "__manual__");
+
+    if (srv.javaOverrideMode == JavaOverrideMode::ManualPath && !srv.javaPath.isEmpty()) {
+        const int idx = m_javaCombo->findData(srv.javaPath);
+        if (idx >= 0) {
+            m_javaCombo->setCurrentIndex(idx);
+            m_manualJavaEdit->setEnabled(false);
+            m_browseJavaBtn->setEnabled(false);
+        } else {
+            m_javaCombo->setCurrentIndex(m_javaCombo->count() - 1);
+            m_manualJavaEdit->setText(srv.javaPath);
+            m_manualJavaEdit->setEnabled(true);
+            m_browseJavaBtn->setEnabled(true);
+        }
+    } else {
+        m_javaCombo->setCurrentIndex(0);
+        m_manualJavaEdit->setEnabled(false);
+        m_browseJavaBtn->setEnabled(false);
+    }
+    m_javaCombo->blockSignals(false);
+
+    m_minRamSpin->setValue(srv.minRamMb);
+    m_maxRamSpin->setValue(srv.maxRamMb);
+    m_jvmArgsEdit->setText(srv.jvmArgs);
+}
+
+void LocalServersPage::saveJavaFromForm() {
+    const auto* s = m_state->serverRepository().findById(m_selectedServerId);
+    if (!s) return;
+    DedicatedServerRecord upd = *s;
+    const QString choice = m_javaCombo->currentData().toString();
+    if (choice == "__auto__") {
+        upd.javaOverrideMode = JavaOverrideMode::AutoForProfile;
+        upd.javaPath.clear();
+    } else if (choice == "__manual__") {
+        upd.javaOverrideMode = JavaOverrideMode::ManualPath;
+        upd.javaPath = m_manualJavaEdit->text().trimmed();
+    } else {
+        upd.javaOverrideMode = JavaOverrideMode::ManualPath;
+        upd.javaPath = choice;
+    }
+    upd.minRamMb = m_minRamSpin->value();
+    upd.maxRamMb = m_maxRamSpin->value();
+    upd.jvmArgs = m_jvmArgsEdit->text().trimmed();
+    m_state->serverRepository().updateServer(upd);
+    QMessageBox::information(this, "Java & Memory Saved", "Updated server Java and memory settings.");
+}
+
+void LocalServersPage::refreshWorldsTable(const DedicatedServerRecord& srv) {
+    const auto worlds = ServerConfigService::listServerWorlds(srv.runtimeDir, srv.mcVersion);
+    m_worldsTable->setRowCount(worlds.size());
+    for (int i = 0; i < worlds.size(); ++i) {
+        const auto& w = worlds[i];
+        QStringList dims;
+        if (w.hasOverworld) dims << "Overworld";
+        if (w.hasNether) dims << "Nether";
+        if (w.hasEnd) dims << "End";
+        if (!w.customDimensions.isEmpty()) dims << w.customDimensions;
+        m_worldsTable->setItem(i, 0, new QTableWidgetItem(w.levelName));
+        m_worldsTable->setItem(i, 1, new QTableWidgetItem(w.levelName == srv.worldName ? "Active" : ""));
+        m_worldsTable->setItem(i, 2, new QTableWidgetItem(w.mcVersionName.isEmpty() ? "Unknown" : w.mcVersionName));
+        m_worldsTable->setItem(i, 3, new QTableWidgetItem(dims.join(", ")));
+        m_worldsTable->setItem(i, 4, new QTableWidgetItem(QString("%1 MB").arg(w.totalSizeBytes / (1024.0 * 1024.0), 0, 'f', 2)));
+    }
+    const bool locked = m_state->serverProcessManager().isServerLocked(srv.id);
+    m_worldSetActiveBtn->setEnabled(!locked);
+    m_worldNewBtn->setEnabled(!locked);
+    m_worldImportBtn->setEnabled(!locked);
+    m_worldDeleteBtn->setEnabled(!locked);
+}
+
+void LocalServersPage::refreshModsTable(const DedicatedServerRecord& srv) {
+    const bool isVanilla = (srv.loader == LoaderType::Vanilla);
+    const bool locked = m_state->serverProcessManager().isServerLocked(srv.id);
+    m_modsNoticeLbl->setText(
+        isVanilla
+            ? "This is a Vanilla dedicated server — mods require a Fabric, Forge, or NeoForge server."
+            : QString("Independent server mods folder for %1 %2 (%3/mods). Client profile mods are never modified.")
+                  .arg(loaderName(srv.loader), srv.mcVersion, srv.runtimeDir));
+
+    m_modAddLocalBtn->setEnabled(!isVanilla && !locked);
+    m_modInstallOnlineBtn->setEnabled(!isVanilla && !locked);
+    m_modToggleBtn->setEnabled(!isVanilla && !locked);
+    m_modRemoveBtn->setEnabled(!isVanilla && !locked);
+
+    const auto mods = ServerConfigService::scanServerMods(srv);
+    m_modsTable->setRowCount(mods.size());
+    for (int i = 0; i < mods.size(); ++i) {
+        const auto& m = mods[i];
+        auto* nameItem = new QTableWidgetItem(m.displayName.isEmpty() ? m.fileName : m.displayName);
+        nameItem->setData(Qt::UserRole, m.relativePath);
+        m_modsTable->setItem(i, 0, nameItem);
+        m_modsTable->setItem(i, 1, new QTableWidgetItem(m.modId));
+        m_modsTable->setItem(i, 2, new QTableWidgetItem(m.version));
+        m_modsTable->setItem(i, 3, new QTableWidgetItem(m.enabled ? "Enabled" : "Disabled"));
+        m_modsTable->setItem(i, 4, new QTableWidgetItem(m.compatSummary.isEmpty() ? localCompatStatusName(m.compatStatus) : m.compatSummary));
+    }
+
+    ProfileContentSnapshot snap;
+    snap.loaded = true;
+    snap.mods = mods;
+    const auto miss = MissingDependencyService::analyzeProfileMissingDependencies(
+        ServerConfigService::makeSyntheticServerProfile(srv), snap);
+    const int missCnt = miss.missingCount() + miss.disabledCount();
+    m_modInstallDepsBtn->setEnabled(!isVanilla && !locked && missCnt > 0);
+    m_modInstallDepsBtn->setText(missCnt > 0
+                                     ? QString("Install Missing Dependencies (%1)").arg(missCnt)
+                                     : QStringLiteral("Install Missing Dependencies (None)"));
+}
+
+void LocalServersPage::refreshDiskLogs(const DedicatedServerRecord& srv) {
+    const QString logPath = m_state->serverProcessManager().consoleLogFilePath(srv.id);
+    m_diskLogPathLbl->setText("Log file: " + logPath);
+    QFile f(logPath);
+    if (!f.exists() || !f.open(QIODevice::ReadOnly)) {
+        m_diskLogView->setPlainText("No server log file written yet. Start the server to generate logs.");
+        return;
+    }
+    // Bound disk log preview to the last 256 KiB so massive logs never spike RAM (§16)
+    const qint64 maxBytes = 256 * 1024;
+    if (f.size() > maxBytes) f.seek(f.size() - maxBytes);
+    m_diskLogView->setPlainText(QString::fromUtf8(f.readAll()));
+    m_diskLogView->verticalScrollBar()->setValue(m_diskLogView->verticalScrollBar()->maximum());
+}
+
+bool LocalServersPage::ensureEulaAcceptedInteractively(const QString& serverId) {
+    const auto* s = m_state->serverRepository().findById(serverId);
+    if (!s) return false;
+    if (s->eulaAccepted && ServerConfigService::isEulaAcceptedOnDisk(s->runtimeDir)) return true;
+
+    QMessageBox mb(this);
+    mb.setWindowTitle("Minecraft EULA Acceptance Required");
+    mb.setIcon(QMessageBox::Information);
+    mb.setTextFormat(Qt::RichText);
+    mb.setText(QString("Before starting <b>%1</b>, you must accept Mojang's official Minecraft End User License Agreement:<br><br>"
+                       "<a href=\"%2\">%2</a><br><br>"
+                       "Do you explicitly accept the official Minecraft EULA?")
+                   .arg(s->name.toHtmlEscaped(), QString::fromLatin1(ServerConfigService::kMinecraftEulaUrl)));
+    auto* accBtn = mb.addButton("I Accept the Minecraft EULA", QMessageBox::AcceptRole);
+    mb.addButton("Decline", QMessageBox::RejectRole);
+    mb.exec();
+    if (mb.clickedButton() != accBtn) {
+        ServerConfigService::writeEulaFile(s->runtimeDir, false);
+        return false;
+    }
+    if (!ServerConfigService::writeEulaFile(s->runtimeDir, true)) {
+        QMessageBox::warning(this, "EULA Error", "Could not write eula.txt into server directory.");
+        return false;
+    }
+    m_state->serverRepository().markEulaAccepted(serverId, true);
+    return true;
+}
+
+void LocalServersPage::startSelectedServer() {
+    if (m_selectedServerId.isEmpty()) return;
+    if (!ensureEulaAcceptedInteractively(m_selectedServerId)) return;
+    QString err;
+    if (!m_state->serverProcessManager().startServer(m_selectedServerId, &err)) {
+        QMessageBox::warning(this, "Cannot Start Dedicated Server", err);
+    }
+}
+
+void LocalServersPage::stopSelectedServer() {
+    if (m_selectedServerId.isEmpty()) return;
+    QString err;
+    if (!m_state->serverProcessManager().stopServer(m_selectedServerId, &err)) {
+        QMessageBox::warning(this, "Cannot Stop Server", err);
+    }
+}
+
+void LocalServersPage::restartSelectedServer() {
+    if (m_selectedServerId.isEmpty()) return;
+    QString err;
+    if (!m_state->serverProcessManager().restartServer(m_selectedServerId, &err)) {
+        QMessageBox::warning(this, "Cannot Restart Server", err);
+    }
+}
+
+void LocalServersPage::forceStopSelectedServer() {
+    if (m_selectedServerId.isEmpty()) return;
+    const auto ans = QMessageBox::warning(
+        this, "Force Terminate Dedicated Server?",
+        "Force stopping kills the server JVM immediately without saving chunks and can corrupt world data.\n\n"
+        "Use normal 'Stop' whenever possible. Force terminate ONLY this server process?",
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+    if (ans == QMessageBox::Yes) {
+        m_state->serverProcessManager().forceKillServer(m_selectedServerId);
+    }
+}
+
+void LocalServersPage::renameServerInteractive(const QString& serverId) {
+    const auto* s = m_state->serverRepository().findById(serverId);
+    if (!s) return;
+    bool ok = false;
+    const QString name = QInputDialog::getText(this, "Rename Server",
+                                               "New display name (server files stay in place):",
+                                               QLineEdit::Normal, s->name, &ok).trimmed();
+    if (!ok || name.isEmpty()) return;
+    QString err;
+    if (!m_state->serverRepository().renameServer(serverId, name, &err)) {
+        QMessageBox::warning(this, "Rename Failed", err);
+    }
+}
+
+void LocalServersPage::deleteServerInteractive(const QString& serverId) {
+    const auto* s = m_state->serverRepository().findById(serverId);
+    if (!s) return;
+    if (m_state->serverProcessManager().isServerLocked(serverId)) {
+        QMessageBox::warning(this, "Server Is Active",
+                             "Cannot delete a server while it is installing, starting, running, or stopping. Stop it first.");
+        return;
+    }
+
+    QMessageBox mb(this);
+    mb.setWindowTitle("Delete Dedicated Server");
+    mb.setIcon(QMessageBox::Warning);
+    mb.setText(QString("How would you like to delete '%1'?").arg(s->name));
+    mb.setInformativeText(QString("Server directory: %1\n\nClient profiles and client worlds are NEVER affected.").arg(s->rootDir));
+    auto* metaOnlyBtn = mb.addButton("Remove from Launcher Only (Keep Files)", QMessageBox::AcceptRole);
+    auto* deleteAllBtn = mb.addButton("Permanently Delete Server Files", QMessageBox::DestructiveRole);
+    auto* cancelBtn = mb.addButton(QMessageBox::Cancel);
+    mb.setDefaultButton(cancelBtn);
+    mb.exec();
+
+    if (mb.clickedButton() == metaOnlyBtn) {
+        m_state->serverRepository().deleteServer(serverId, false);
+    } else if (mb.clickedButton() == deleteAllBtn) {
+        m_state->serverRepository().deleteServer(serverId, true);
+    }
+}
+
+void LocalServersPage::showServerContextMenu(const QString& serverId, const QPoint& globalPos) {
+    const auto* s = m_state->serverRepository().findById(serverId);
+    if (!s) return;
+    selectServer(serverId);
+    const auto st = m_state->serverProcessManager().serverState(serverId);
+    const bool locked = m_state->serverProcessManager().isServerLocked(serverId);
+
+    QMenu menu(this);
+    if (st == DedicatedServerState::Stopped || st == DedicatedServerState::Failed) {
+        menu.addAction("Start Server", this, &LocalServersPage::startSelectedServer);
+    } else if (st == DedicatedServerState::Running || st == DedicatedServerState::Starting) {
+        menu.addAction("Stop Server (Graceful)", this, &LocalServersPage::stopSelectedServer);
+        menu.addAction("Restart Server", this, &LocalServersPage::restartSelectedServer);
+    }
+    menu.addAction("Open Console", [this]() { selectDetailTab(0); });
+    menu.addAction("Open Server Folder", [this]() { m_openFolderBtn->click(); });
+    menu.addSeparator();
+    menu.addAction("Rename...", [this, serverId]() { renameServerInteractive(serverId); });
+    auto* dupAct = menu.addAction("Duplicate", [this]() { m_dupBtn->click(); });
+    dupAct->setEnabled(!locked);
+    auto* delAct = menu.addAction("Delete...", [this, serverId]() { deleteServerInteractive(serverId); });
+    delAct->setEnabled(!locked);
+    menu.exec(globalPos);
+}
+
+void LocalServersPage::installModrinthModForServer(const DedicatedServerRecord& srv) {
+    if (m_state->isOfflineMode()) {
+        QMessageBox::warning(this, "Offline Mode", "Disable Offline Mode in Settings to search and install server mods from Modrinth.");
+        return;
+    }
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(QString("Install Server Mod — %1 (%2 %3)").arg(srv.name, loaderName(srv.loader), srv.mcVersion));
+    dlg.resize(700, 480);
+    auto* lay = new QVBoxLayout(&dlg);
+    auto* sRow = new QHBoxLayout();
+    auto* searchEd = new QLineEdit(&dlg);
+    searchEd->setPlaceholderText("Search Modrinth server-compatible mods (e.g., Lithium, FerriteCore, Waystones)...");
+    auto* searchBtn = new QPushButton("Search", &dlg);
+    searchBtn->setObjectName("PrimaryBtn");
+    sRow->addWidget(searchEd, 1);
+    sRow->addWidget(searchBtn);
+    lay->addLayout(sRow);
+
+    auto* statusLbl = new QLabel("Client-only mods (server_side=unsupported) are blocked/warned automatically.", &dlg);
+    statusLbl->setObjectName("SecondaryText");
+    lay->addWidget(statusLbl);
+
+    auto* resList = new QListWidget(&dlg);
+    lay->addWidget(resList, 1);
+
+    auto* foot = new QHBoxLayout();
+    auto* instBtn = new QPushButton("Install Selected Mod", &dlg);
+    instBtn->setObjectName("PrimaryBtn");
+    instBtn->setEnabled(false);
+    auto* closeBtn = new QPushButton("Close", &dlg);
+    foot->addStretch();
+    foot->addWidget(instBtn);
+    foot->addWidget(closeBtn);
+    lay->addLayout(foot);
+
+    QVector<RemoteProjectSummary> lastResults;
+    auto doSearch = [&]() {
+        const QString q = searchEd->text().trimmed();
+        if (q.isEmpty()) return;
+        statusLbl->setText("Searching Modrinth...");
+        resList->clear();
+        instBtn->setEnabled(false);
+
+        ProviderSearchQuery rq;
+        rq.queryText = q;
+        rq.contentType = ContentType::Mod;
+        rq.mcVersion = srv.mcVersion;
+        rq.loader = loaderName(srv.loader);
+        rq.providers = {ProviderId::Modrinth};
+        rq.limit = 15;
+
+        QEventLoop loop;
+        UnifiedSearchResult page;
+        auto conn = connect(&m_state->contentBrowserManager(), &ContentBrowserManager::unifiedSearchFinished,
+                            &loop, [&](const UnifiedSearchResult& p) { page = p; loop.quit(); });
+        QTimer::singleShot(15000, &loop, &QEventLoop::quit);
+        m_state->contentBrowserManager().search(rq);
+        loop.exec();
+        disconnect(conn);
+
+        lastResults = page.items;
+        for (const auto& item : lastResults) {
+            const bool clientOnly = (item.serverSideRaw.compare("unsupported", Qt::CaseInsensitive) == 0);
+            const QString tag = clientOnly
+                                    ? "[CLIENT-ONLY — NOT FOR SERVER]"
+                                    : (item.serverSideRaw.compare("required", Qt::CaseInsensitive) == 0 || item.serverSideRaw.compare("optional", Qt::CaseInsensitive) == 0
+                                           ? "[Server Supported]"
+                                           : "[Server Support Unknown — Review]");
+            auto* li = new QListWidgetItem(QString("%1  %2 — %3").arg(tag, item.name, item.summary), resList);
+            li->setData(Qt::UserRole, clientOnly);
+        }
+        statusLbl->setText(QString("Found %1 result(s) for %2 %3.").arg(lastResults.size()).arg(loaderName(srv.loader), srv.mcVersion));
+    };
+
+    connect(searchBtn, &QPushButton::clicked, &dlg, doSearch);
+    connect(searchEd, &QLineEdit::returnPressed, &dlg, doSearch);
+    connect(resList, &QListWidget::currentRowChanged, &dlg, [&](int r) { instBtn->setEnabled(r >= 0 && r < lastResults.size()); });
+    connect(closeBtn, &QPushButton::clicked, &dlg, &QDialog::reject);
+
+    connect(instBtn, &QPushButton::clicked, &dlg, [&]() {
+        const int row = resList->currentRow();
+        if (row < 0 || row >= lastResults.size()) return;
+        const auto& proj = lastResults[row];
+        if (proj.serverSideRaw.compare("unsupported", Qt::CaseInsensitive) == 0) {
+            QMessageBox::warning(&dlg, "Client-Only Mod Blocked",
+                                 QString("'%1' declares server_side=unsupported on Modrinth and should NOT be installed on a dedicated server.").arg(proj.name));
+            return;
+        }
+        statusLbl->setText("Fetching compatible version for " + proj.name + "...");
+        QVector<RemoteVersionInfo> vers;
+        {
+            QEventLoop vl;
+            auto c = connect(&m_state->contentBrowserManager(), &ContentBrowserManager::versionsFinished,
+                             &vl, [&](ProviderId pid, const QString& id, const QVector<RemoteVersionInfo>& v, bool, bool, const QString&) {
+                                 if (pid == ProviderId::Modrinth && id == proj.projectId) { vers = v; vl.quit(); }
+                             });
+            QTimer::singleShot(15000, &vl, &QEventLoop::quit);
+            m_state->contentBrowserManager().fetchVersions(ProviderId::Modrinth, proj.projectId, srv.mcVersion, loaderName(srv.loader).toLower(), true);
+            vl.exec();
+            disconnect(c);
+        }
+        const RemoteVersionInfo* chosen = nullptr;
+        for (const auto& v : vers) {
+            if (v.allowsDirectDownload && v.primaryFile()) { chosen = &v; break; }
+        }
+        if (!chosen || !chosen->primaryFile()) {
+            QMessageBox::warning(&dlg, "No Compatible Release", QString("No compatible %1 %2 release found for %3.").arg(loaderName(srv.loader), srv.mcVersion, proj.name));
+            return;
+        }
+        const auto* f = chosen->primaryFile();
+        const QString dest = srv.runtimeDir + "/mods/" + f->fileName;
+        DownloadRequest dr;
+        dr.label = proj.name;
+        dr.url = f->downloadUrl;
+        dr.destPath = dest;
+        dr.expectedSha1 = f->sha1;
+        dr.expectedSha512 = f->sha512;
+        dr.expectedSize = f->sizeBytes;
+
+        DownloadManager dm;
+        DownloadBatchResult bres;
+        {
+            QEventLoop dl;
+            connect(&dm, &DownloadManager::batchFinished, &dl, [&](const DownloadBatchResult& r) { bres = r; dl.quit(); });
+            QTimer::singleShot(45000, &dl, &QEventLoop::quit);
+            dm.startBatch({dr}, false);
+            dl.exec();
+        }
+        if (!bres.ok) {
+            QMessageBox::warning(&dlg, "Download Failed", bres.errors.join("; "));
+            return;
+        }
+        statusLbl->setText(QString("Installed %1 (%2) into server mods!").arg(proj.name, chosen->versionNumber));
+        refreshModsTable(srv);
+    });
+
+    dlg.exec();
+    refreshModsTable(srv);
+}
+
+void LocalServersPage::installMissingDepsForServer(const DedicatedServerRecord& srv) {
+    if (m_state->isOfflineMode()) {
+        QMessageBox::warning(this, "Offline Mode", "Disable Offline Mode to download missing server dependencies.");
+        return;
+    }
+    const auto mods = ServerConfigService::scanServerMods(srv);
+    ProfileContentSnapshot snap;
+    snap.loaded = true;
+    snap.mods = mods;
+    const GameProfile synth = ServerConfigService::makeSyntheticServerProfile(srv);
+
+    MissingDependencyCoordinator coord(&m_state->contentBrowserManager(), &m_state->installedContentService(), this);
+    MissingDependencyPlan plan;
+    {
+        QEventLoop loop;
+        connect(&coord, &MissingDependencyCoordinator::resolutionFinished, &loop, [&](const MissingDependencyPlan& p) { plan = p; loop.quit(); });
+        QTimer::singleShot(45000, &loop, &QEventLoop::quit);
+        coord.startResolution(synth, snap, {}, QString(), {}, {}, {}, ReleaseChannelFlag::Release | ReleaseChannelFlag::Beta, m_state->isOfflineMode());
+        loop.exec();
+    }
+
+    int enabledCount = 0;
+    for (const auto& d : plan.localEnableActions) {
+        if (ServerConfigService::setServerModEnabled(srv, d.relativePath, true)) ++enabledCount;
+    }
+
+    QVector<DownloadRequest> reqs;
+    QStringList names;
+    for (const auto& act : plan.solverResult.actions) {
+        if (act.kind == PlannedActionKind::InstallRequiredDependency || act.kind == PlannedActionKind::UpdateExisting) {
+            if (!act.selectedFile.downloadUrl.isEmpty() && DataPaths::isSafeSingleFileName(act.selectedFile.fileName)) {
+                DownloadRequest dr;
+                dr.label = act.project.name;
+                dr.url = act.selectedFile.downloadUrl;
+                dr.destPath = srv.runtimeDir + "/mods/" + act.selectedFile.fileName;
+                dr.expectedSha1 = act.selectedFile.sha1;
+                dr.expectedSha512 = act.selectedFile.sha512;
+                dr.expectedSize = act.selectedFile.sizeBytes;
+                reqs.push_back(dr);
+                names << QString("• %1 (%2)").arg(act.project.name, act.selectedVersion.versionNumber);
+            }
+        }
+    }
+
+    if (reqs.isEmpty() && enabledCount == 0) {
+        QString msg = "No automatically installable missing dependencies were resolved.";
+        if (!plan.unresolved.isEmpty()) {
+            msg += "\n\nUnresolved:\n";
+            for (const auto& u : plan.unresolved) msg += QString("• %1: %2\n").arg(u.depModId, u.reason);
+        }
+        QMessageBox::information(this, "Missing Server Dependencies", msg);
+        refreshModsTable(srv);
+        return;
+    }
+
+    if (!reqs.isEmpty()) {
+        if (QMessageBox::question(this, "Install Missing Server Dependencies?",
+                                  QString("Download and install %1 missing required dependency mod(s) into '%2'?\n\n%3")
+                                      .arg(reqs.size()).arg(srv.name, names.join("\n"))) != QMessageBox::Yes) {
+            refreshModsTable(srv);
+            return;
+        }
+        DownloadManager dm;
+        DownloadBatchResult bres;
+        {
+            QEventLoop dl;
+            connect(&dm, &DownloadManager::batchFinished, &dl, [&](const DownloadBatchResult& r) { bres = r; dl.quit(); });
+            QTimer::singleShot(60000, &dl, &QEventLoop::quit);
+            dm.startBatch(reqs, false);
+            dl.exec();
+        }
+        if (!bres.ok) {
+            QMessageBox::warning(this, "Dependency Download Failed", bres.errors.join("; "));
+        }
+    }
+    refreshModsTable(srv);
 }
 
 } // namespace hiko
