@@ -52,7 +52,7 @@ bool computeFileShaHashes(const QString& filePath, QString* sha1Out, QString* sh
     return true;
 }
 
-constexpr int kMetadataCacheParserVersion = 2; // v2 adds nested Jar-in-Jar IDs + providedModVersions
+constexpr int kMetadataCacheParserVersion = 3; // v3 adds rich Fabric/Forge/NeoForge LocalModEnvironmentMetadata
 
 QByteArray serializeItemMetadata(const InstalledContentItem& item) {
     QJsonObject o;
@@ -95,6 +95,33 @@ QByteArray serializeItemMetadata(const InstalledContentItem& item) {
         depsArr.push_back(dobj);
     }
     o["dependencies"] = depsArr;
+
+    QJsonObject envObj;
+    envObj["hasExplicitFabricEnvironment"] = item.envMeta.hasExplicitFabricEnvironment;
+    envObj["fabricEnvironmentRaw"] = item.envMeta.fabricEnvironmentRaw;
+    envObj["hasMainEntrypoint"] = item.envMeta.hasMainEntrypoint;
+    envObj["hasServerEntrypoint"] = item.envMeta.hasServerEntrypoint;
+    envObj["hasClientEntrypoint"] = item.envMeta.hasClientEntrypoint;
+    envObj["hasClientOnlyMixinConfig"] = item.envMeta.hasClientOnlyMixinConfig;
+    envObj["hasCommonOrServerMixinConfig"] = item.envMeta.hasCommonOrServerMixinConfig;
+    envObj["mixinEnvironments"] = QJsonArray::fromStringList(item.envMeta.mixinEnvironments);
+    envObj["hasTomlClientSideOnlyFlag"] = item.envMeta.hasTomlClientSideOnlyFlag;
+    envObj["tomlDisplayTest"] = item.envMeta.tomlDisplayTest;
+    envObj["hasClientSideRequiredDeps"] = item.envMeta.hasClientSideRequiredDeps;
+    envObj["hasServerSideRequiredDeps"] = item.envMeta.hasServerSideRequiredDeps;
+    envObj["embeddedModIds"] = QJsonArray::fromStringList(item.envMeta.embeddedModIds);
+    envObj["providedAliasIds"] = QJsonArray::fromStringList(item.envMeta.providedAliasIds);
+    QJsonObject brkObj;
+    for (auto it = item.envMeta.breaksConstraints.constBegin(); it != item.envMeta.breaksConstraints.constEnd(); ++it) {
+        brkObj.insert(it.key(), it.value());
+    }
+    envObj["breaksConstraints"] = brkObj;
+    QJsonObject cnfObj;
+    for (auto it = item.envMeta.conflictsConstraints.constBegin(); it != item.envMeta.conflictsConstraints.constEnd(); ++it) {
+        cnfObj.insert(it.key(), it.value());
+    }
+    envObj["conflictsConstraints"] = cnfObj;
+    o["envMeta"] = envObj;
     return QJsonDocument(o).toJson(QJsonDocument::Compact);
 }
 
@@ -144,6 +171,32 @@ bool deserializeItemMetadata(const QString& jsonStr, InstalledContentItem& item)
         d.side = static_cast<ModSide>(dobj.value("side").toInt(static_cast<int>(ModSide::Both)));
         d.isPlatformConstraint = dobj.value("isPlatformConstraint").toBool(false);
         item.dependencies.push_back(d);
+    }
+    item.envMeta = {};
+    if (o.contains("envMeta") && o.value("envMeta").isObject()) {
+        const auto eo = o.value("envMeta").toObject();
+        item.envMeta.hasExplicitFabricEnvironment = eo.value("hasExplicitFabricEnvironment").toBool(false);
+        item.envMeta.fabricEnvironmentRaw = eo.value("fabricEnvironmentRaw").toString();
+        item.envMeta.hasMainEntrypoint = eo.value("hasMainEntrypoint").toBool(false);
+        item.envMeta.hasServerEntrypoint = eo.value("hasServerEntrypoint").toBool(false);
+        item.envMeta.hasClientEntrypoint = eo.value("hasClientEntrypoint").toBool(false);
+        item.envMeta.hasClientOnlyMixinConfig = eo.value("hasClientOnlyMixinConfig").toBool(false);
+        item.envMeta.hasCommonOrServerMixinConfig = eo.value("hasCommonOrServerMixinConfig").toBool(false);
+        for (const auto& v : eo.value("mixinEnvironments").toArray()) item.envMeta.mixinEnvironments << v.toString();
+        item.envMeta.hasTomlClientSideOnlyFlag = eo.value("hasTomlClientSideOnlyFlag").toBool(false);
+        item.envMeta.tomlDisplayTest = eo.value("tomlDisplayTest").toString();
+        item.envMeta.hasClientSideRequiredDeps = eo.value("hasClientSideRequiredDeps").toBool(false);
+        item.envMeta.hasServerSideRequiredDeps = eo.value("hasServerSideRequiredDeps").toBool(false);
+        for (const auto& v : eo.value("embeddedModIds").toArray()) item.envMeta.embeddedModIds << v.toString();
+        for (const auto& v : eo.value("providedAliasIds").toArray()) item.envMeta.providedAliasIds << v.toString();
+        const auto bo = eo.value("breaksConstraints").toObject();
+        for (auto it = bo.constBegin(); it != bo.constEnd(); ++it) {
+            item.envMeta.breaksConstraints.insert(it.key(), it.value().toString());
+        }
+        const auto co = eo.value("conflictsConstraints").toObject();
+        for (auto it = co.constBegin(); it != co.constEnd(); ++it) {
+            item.envMeta.conflictsConstraints.insert(it.key(), it.value().toString());
+        }
     }
     return true;
 }

@@ -35,6 +35,7 @@
 #include "core/ProfileRepository.h"
 #include "core/ServerConfigService.h"
 #include "core/ServerInstallerService.h"
+#include "core/ServerModClassifier.h"
 #include "core/ServerProcessManager.h"
 #include "core/ServerRepository.h"
 #include "widgets/ProfileMediaManager.h"
@@ -6601,17 +6602,17 @@ versionRange="*"
         QDir().mkpath(profGame + "/shaderpacks");
         QDir().mkpath(srvRt + "/mods");
 
-        CHECK(makeZipArchive(profGame + "/mods/sodium.jar", {{"fabric.mod.json", R"({"schemaVersion":1,"id":"sodium","version":"0.8.13","name":"Sodium"})"}}), "Sodium jar");
-        CHECK(makeZipArchive(profGame + "/mods/waystones.jar", {{"fabric.mod.json", R"({"schemaVersion":1,"id":"waystones","version":"14.1.0","name":"Waystones"})"}}), "Waystones jar");
+        CHECK(makeZipArchive(profGame + "/mods/sodium.jar", {{"fabric.mod.json", R"({"schemaVersion":1,"id":"sodium","version":"0.8.13","name":"Sodium","environment":"client"})"}}), "Sodium jar");
+        CHECK(makeZipArchive(profGame + "/mods/waystones.jar", {{"fabric.mod.json", R"({"schemaVersion":1,"id":"waystones","version":"14.1.0","name":"Waystones","environment":"*","entrypoints":{"main":["net.blay09.mods.waystones.Waystones"]}})"}}), "Waystones jar");
         { QFile f(profGame + "/config/waystones-common.toml"); CHECK(f.open(QIODevice::WriteOnly), "Write cfg"); f.write("cost=1\n"); }
         { QFile f(profGame + "/options.txt"); CHECK(f.open(QIODevice::WriteOnly), "Write options.txt"); f.write("fov:0.0\n"); }
 
-        hiko::InstalledContentItem mSod; mSod.type = hiko::LocalContentType::Mod; mSod.modId = "sodium"; mSod.relativePath = "mods/sodium.jar"; mSod.enabled = true;
-        hiko::InstalledContentItem mWay; mWay.type = hiko::LocalContentType::Mod; mWay.modId = "waystones"; mWay.relativePath = "mods/waystones.jar"; mWay.enabled = true;
+        const auto mSod = hiko::ContentMetadataParser::parseModFile("p1", profGame, profGame + "/mods/sodium.jar");
+        const auto mWay = hiko::ContentMetadataParser::parseModFile("p1", profGame, profGame + "/mods/waystones.jar");
         const auto cands = hiko::ServerConfigService::analyzeProfileModsForServerCopy({mSod, mWay});
         CHECK(cands.size() == 2 && !cands[0].selectedByDefault && cands[0].hint == hiko::ProfileModServerSideHint::LikelyClientOnly
                   && cands[1].selectedByDefault,
-              "Conservative profile analysis unchecks known client-only rendering mods (Sodium) while keeping gameplay mods selectable");
+              "Evidence-based profile analysis unchecks explicit client-only mod (environment=client) while keeping common gameplay mod selectable");
 
         const QString origCfgHash = hiko::DownloadManager::computeFileSha1(profGame + "/config/waystones-common.toml");
         int copied = 0;
@@ -6666,6 +6667,298 @@ versionRange="*"
               "Removed server mod cleanly");
     }
 
-    std::cout << "hiko_models_test PASSED (all 121 Milestone 2.0–4.0B suites verified)\n";
+    // 122. Stage 4.1A — Rich Fabric Metadata Extraction (environment, entrypoints, mixins, breaks/conflicts, recommends, embedded JARs)
+    {
+        QTemporaryDir d;
+        const QString gameDir = d.path() + "/game";
+        QDir().mkpath(gameDir + "/mods");
+
+        const QString nestedJar = d.path() + "/nested_lib.jar";
+        CHECK(makeZipArchive(nestedJar, {{"fabric.mod.json", R"({"schemaVersion":1,"id":"embedded_helper","version":"1.2.3","name":"Embedded Helper"})"}}),
+              "Create nested jar");
+        QFile nf(nestedJar);
+        CHECK(nf.open(QIODevice::ReadOnly), "Read nested jar bytes");
+        const QByteArray nestedBytes = nf.readAll();
+
+        const QString mainJar = gameDir + "/mods/rich_fabric_mod.jar";
+        CHECK(makeZipArchive(mainJar, {
+            {"fabric.mod.json", R"({
+                "schemaVersion": 1,
+                "id": "richmod",
+                "version": "2.4.0",
+                "name": "Rich Fabric Mod",
+                "environment": "*",
+                "entrypoints": {
+                    "main": ["com.example.RichMain"],
+                    "client": ["com.example.RichClient"]
+                },
+                "mixins": [
+                    "rich.mixins.json",
+                    {"config": "rich.client.mixins.json", "environment": "client"}
+                ],
+                "depends": {"minecraft": "~1.21.1", "fabricloader": ">=0.16.0", "corelib": ">=1.0.0"},
+                "recommends": {"modmenu": "*"},
+                "breaks": {"old_broken_mod": "<2.0.0"},
+                "conflicts": {"rival_mod": "*"},
+                "provides": ["rich_alias"],
+                "jars": [{"file": "META-INF/jars/nested_lib.jar"}]
+            })"},
+            {"rich.mixins.json", R"({"package":"com.example.mixin","mixins":["CommonMixin"],"client":["ClientMixin"]})"},
+            {"META-INF/jars/nested_lib.jar", nestedBytes}
+        }), "Create rich Fabric test JAR");
+
+        const auto parsed = hiko::ContentMetadataParser::parseModFile("p1", gameDir, mainJar);
+        CHECK(parsed.envMeta.hasExplicitFabricEnvironment && parsed.envMeta.fabricEnvironmentRaw == "*",
+              "Parsed explicit Fabric environment='*'");
+        CHECK(parsed.envMeta.hasMainEntrypoint && parsed.envMeta.hasClientEntrypoint && !parsed.envMeta.hasServerEntrypoint,
+              "Parsed Fabric main and client entrypoints accurately");
+        CHECK(parsed.envMeta.hasCommonOrServerMixinConfig && parsed.envMeta.hasClientOnlyMixinConfig,
+              "Parsed both common mixin JSON and client-only mixin object declaration");
+        CHECK(parsed.envMeta.breaksConstraints.value("old_broken_mod") == "<2.0.0"
+                  && parsed.envMeta.conflictsConstraints.value("rival_mod") == "*",
+              "Parsed Fabric breaks & conflicts maps");
+        CHECK(parsed.envMeta.embeddedModIds.contains("embedded_helper")
+                  && parsed.envMeta.providedAliasIds.contains("rich_alias"),
+              "Separated embedded Jar-in-Jar IDs from Fabric provides aliases");
+        bool sawOptionalModmenu = false;
+        for (const auto& dep : parsed.dependencies) {
+            if (dep.modId == "modmenu" && !dep.required) sawOptionalModmenu = true;
+        }
+        CHECK(sawOptionalModmenu, "Parsed Fabric recommends as optional dependency");
+    }
+
+    // 123. Stage 4.1A — Forge & NeoForge TOML Metadata Extraction & Conservative Classification (§6)
+    {
+        QTemporaryDir d;
+        const QString gameDir = d.path() + "/game";
+        QDir().mkpath(gameDir + "/mods");
+
+        const QString clientTomlJar = gameDir + "/mods/neo_client_only.jar";
+        CHECK(makeZipArchive(clientTomlJar, {{"META-INF/neoforge.mods.toml",
+            "modLoader=\"javafml\"\n"
+            "loaderVersion=\"[4,)\"\n"
+            "clientSideOnly=true\n"
+            "[[mods]]\n"
+            "modId=\"neoclient\"\n"
+            "version=\"1.0.0\"\n"
+            "displayName=\"Neo Client Tool\"\n"
+            "displayTest=\"IGNORE_ALL_VERSION\"\n"
+            "[[dependencies.neoclient]]\n"
+            "modId=\"neoforge\"\n"
+            "type=\"required\"\n"
+            "versionRange=\"[21.1,)\"\n"
+            "side=\"CLIENT\"\n"
+        }}), "Create clientSideOnly=true NeoForge JAR");
+
+        const QString ambigTomlJar = gameDir + "/mods/forge_ambiguous.jar";
+        CHECK(makeZipArchive(ambigTomlJar, {{"META-INF/mods.toml",
+            "modLoader=\"javafml\"\n"
+            "loaderVersion=\"[47,)\"\n"
+            "[[mods]]\n"
+            "modId=\"mysteryforge\"\n"
+            "version=\"1.0.0\"\n"
+            "displayName=\"Mystery Forge Mod\"\n"
+            "displayTest=\"IGNORE_SERVER_VERSION\"\n"
+            "[[dependencies.mysteryforge]]\n"
+            "modId=\"forge\"\n"
+            "mandatory=true\n"
+            "versionRange=\"[47.2,)\"\n"
+            "side=\"BOTH\"\n"
+            "[[dependencies.mysteryforge]]\n"
+            "modId=\"badmod\"\n"
+            "type=\"incompatible\"\n"
+            "versionRange=\"*\"\n"
+        }}), "Create ambiguous Forge JAR with displayTest only");
+
+        const auto pNeo = hiko::ContentMetadataParser::parseModFile("p1", gameDir, clientTomlJar);
+        const auto pForge = hiko::ContentMetadataParser::parseModFile("p1", gameDir, ambigTomlJar);
+        CHECK(pNeo.envMeta.hasTomlClientSideOnlyFlag && pNeo.envMeta.tomlDisplayTest == "IGNORE_ALL_VERSION",
+              "Parsed NeoForge clientSideOnly=true and displayTest");
+        CHECK(!pForge.envMeta.hasTomlClientSideOnlyFlag && pForge.envMeta.tomlDisplayTest == "IGNORE_SERVER_VERSION"
+                  && pForge.envMeta.conflictsConstraints.contains("badmod"),
+              "Parsed Forge advisory displayTest and incompatible dependency");
+
+        const hiko::ServerTargetSpec neoTarget{"1.21.1", hiko::LoaderType::NeoForge, "21.1.200"};
+        const auto cNeo = hiko::ServerModClassifier::classifyMod(pNeo, neoTarget);
+        CHECK(cNeo.classification == hiko::ServerModClassification::ConfirmedClientOnly
+                  && cNeo.confidence == hiko::ClassificationConfidence::High
+                  && !cNeo.recommendedInclude,
+              "NeoForge clientSideOnly=true classified ConfirmedClientOnly (High)");
+
+        const hiko::ServerTargetSpec forgeTarget{"1.20.1", hiko::LoaderType::Forge, "47.4.0"};
+        const auto cForgeNoProv = hiko::ServerModClassifier::classifyMod(pForge, forgeTarget);
+        CHECK(cForgeNoProv.classification == hiko::ServerModClassification::UnknownEnvironment
+                  && cForgeNoProv.confidence == hiko::ClassificationConfidence::Low
+                  && !cForgeNoProv.recommendedInclude,
+              "Forge mod with only displayTest and no provider metadata stays conservatively UnknownEnvironment");
+    }
+
+    // 124. Stage 4.1A — All 8 Evidence-Based Classifications, Client-Entrypoint Ambiguity & Release Mismatch (§§4-8)
+    {
+        QTemporaryDir d;
+        const QString gameDir = d.path() + "/game";
+        QDir().mkpath(gameDir + "/mods");
+        const hiko::ServerTargetSpec fab26{"26.3", hiko::LoaderType::Fabric, "0.20.1"};
+
+        // Client-entrypoint-only Fabric mod WITHOUT explicit environment="client" and WITHOUT provider -> MUST stay UnknownEnvironment (§5)
+        const QString epOnlyJar = gameDir + "/mods/ep_only.jar";
+        CHECK(makeZipArchive(epOnlyJar, {{"fabric.mod.json",
+            R"({"schemaVersion":1,"id":"eponly","version":"1.0.0","entrypoints":{"client":["a.b.C"]}})"}}), "ep_only jar");
+        const auto mEp = hiko::ContentMetadataParser::parseModFile("p1", gameDir, epOnlyJar);
+        const auto rEp = hiko::ServerModClassifier::classifyMod(mEp, fab26);
+        CHECK(rEp.classification == hiko::ServerModClassification::UnknownEnvironment,
+              "Fabric client entrypoint alone without environment='client' stays conservatively UnknownEnvironment");
+
+        // Server-only Fabric mod (environment="server")
+        const QString srvOnlyJar = gameDir + "/mods/srv_only.jar";
+        CHECK(makeZipArchive(srvOnlyJar, {{"fabric.mod.json",
+            R"({"schemaVersion":1,"id":"srvonly","version":"1.0.0","environment":"server","entrypoints":{"server":["a.b.S"]}})"}}), "srv_only jar");
+        const auto mSrv = hiko::ContentMetadataParser::parseModFile("p1", gameDir, srvOnlyJar);
+        const auto rSrv = hiko::ServerModClassifier::classifyMod(mSrv, fab26);
+        CHECK(rSrv.classification == hiko::ServerModClassification::ConfirmedServerOnly && rSrv.recommendedInclude,
+              "Explicit environment='server' classified ConfirmedServerOnly and recommended for inclusion");
+
+        // Server compatible, client optional (provider server_side=optional, client_side=optional)
+        hiko::ModProviderEnvInfo provOpt;
+        provOpt.hasProjectMetadata = true;
+        provOpt.projectId = "proj_opt";
+        provOpt.clientSideRaw = "optional";
+        provOpt.serverSideRaw = "optional";
+        const auto rOpt = hiko::ServerModClassifier::classifyMod(mEp, fab26, provOpt);
+        CHECK(rOpt.classification == hiko::ServerModClassification::ServerCompatibleClientOptional && rOpt.recommendedInclude,
+              "Provider server_side=optional + client_side=optional classified ServerCompatibleClientOptional");
+
+        // Client & Server required (provider server_side=required, client_side=required)
+        hiko::ModProviderEnvInfo provBoth;
+        provBoth.hasProjectMetadata = true;
+        provBoth.projectId = "proj_both";
+        provBoth.clientSideRaw = "required";
+        provBoth.serverSideRaw = "required";
+        const auto rBoth = hiko::ServerModClassifier::classifyMod(mEp, fab26, provBoth);
+        CHECK(rBoth.classification == hiko::ServerModClassification::ClientAndServerCompatible && rBoth.recommendedInclude,
+              "Provider server_side=required + client_side=required classified ClientAndServerCompatible");
+
+        // Embedded dependency classification
+        const auto rEmb = hiko::ServerModClassifier::classifyMod(mEp, fab26, {}, true);
+        CHECK(rEmb.classification == hiko::ServerModClassification::EmbeddedDependency && rEmb.confidence == hiko::ClassificationConfidence::High,
+              "Embedded entry classified EmbeddedDependency (High)");
+
+        // Project supports servers, but specific matched release targets Forge instead of Fabric (§8)
+        hiko::ModProviderEnvInfo provRelMismatch = provBoth;
+        provRelMismatch.hasReleaseMetadata = true;
+        provRelMismatch.versionId = "ver_forge";
+        provRelMismatch.versionNumber = "1.0.0-forge";
+        provRelMismatch.releaseLoaders = {"Forge"};
+        provRelMismatch.releaseMcVersions = {"26.3"};
+        const auto rRelMis = hiko::ServerModClassifier::classifyMod(mEp, fab26, provRelMismatch);
+        CHECK(rRelMis.classification == hiko::ServerModClassification::Incompatible && !rRelMis.recommendedInclude,
+              "Specific release loader mismatch overrides project-level support and classifies Incompatible");
+    }
+
+    // 125. Stage 4.1A — Contradictory Evidence, Duplicate Mod ID & Breaks Detection (§8)
+    {
+        QTemporaryDir d;
+        const QString gameDir = d.path() + "/game";
+        QDir().mkpath(gameDir + "/mods");
+        const hiko::ServerTargetSpec fab21{"1.21.1", hiko::LoaderType::Fabric, "0.18.0"};
+
+        const QString cJar = gameDir + "/mods/local_client.jar";
+        CHECK(makeZipArchive(cJar, {{"fabric.mod.json",
+            R"({"schemaVersion":1,"id":"localclient","version":"1.0.0","environment":"client"})"}}), "local_client jar");
+        const auto mLocalClient = hiko::ContentMetadataParser::parseModFile("p1", gameDir, cJar);
+
+        // Contradiction: local JAR says environment="client" while provider claims server_side="optional"
+        hiko::ModProviderEnvInfo provClaimsServer;
+        provClaimsServer.hasProjectMetadata = true;
+        provClaimsServer.projectId = "contradict_proj";
+        provClaimsServer.clientSideRaw = "required";
+        provClaimsServer.serverSideRaw = "optional";
+        const auto rContra = hiko::ServerModClassifier::classifyMod(mLocalClient, fab21, provClaimsServer);
+        CHECK(rContra.classification == hiko::ServerModClassification::Conflicting
+                  && rContra.hasConflictingEvidence && !rContra.recommendedInclude
+                  && rContra.evidence.size() >= 2,
+              "Contradictory local environment='client' vs provider server_side='optional' exposes Conflicting & excludes conservatively");
+
+        // Whole-set duplicate mod ID & Fabric breaks conflict detection
+        const QString dup1 = gameDir + "/mods/dup_a.jar";
+        const QString dup2 = gameDir + "/mods/dup_b.jar";
+        const QString brk  = gameDir + "/mods/breaker.jar";
+        const QString vict = gameDir + "/mods/victim.jar";
+        CHECK(makeZipArchive(dup1, {{"fabric.mod.json", R"({"schemaVersion":1,"id":"dupmod","version":"1.0.0","environment":"*","entrypoints":{"main":["a.A"]}})"}}), "dup1");
+        CHECK(makeZipArchive(dup2, {{"fabric.mod.json", R"({"schemaVersion":1,"id":"dupmod","version":"1.1.0","environment":"*","entrypoints":{"main":["a.B"]}})"}}), "dup2");
+        CHECK(makeZipArchive(brk,  {{"fabric.mod.json", R"({"schemaVersion":1,"id":"breaker","version":"1.0.0","environment":"*","entrypoints":{"main":["b.B"]},"breaks":{"victim":"<2.0.0"}})"}}), "brk");
+        CHECK(makeZipArchive(vict, {{"fabric.mod.json", R"({"schemaVersion":1,"id":"victim","version":"1.5.0","environment":"*","entrypoints":{"main":["v.V"]}})"}}), "vict");
+
+        const auto rep = hiko::ServerModClassifier::classifyModSet({
+            hiko::ContentMetadataParser::parseModFile("p1", gameDir, dup1),
+            hiko::ContentMetadataParser::parseModFile("p1", gameDir, dup2),
+            hiko::ContentMetadataParser::parseModFile("p1", gameDir, brk),
+            hiko::ContentMetadataParser::parseModFile("p1", gameDir, vict)
+        }, fab21);
+        CHECK(rep.results[0].classification == hiko::ServerModClassification::Conflicting
+                  && rep.results[1].classification == hiko::ServerModClassification::Conflicting,
+              "Duplicate enabled mod IDs flagged Conflicting across both JARs");
+        CHECK(rep.results[2].classification == hiko::ServerModClassification::Conflicting
+                  && rep.results[2].conflictingWithModIds.contains("victim"),
+              "Fabric breaks constraint against installed victim mod flagged Conflicting");
+    }
+
+    // 126. Stage 4.1A — Modrinth Batch API Parsers & Zero-Network Offline Cached Coordinator (§7, §21)
+    {
+        const QUrl batchUrl = hiko::ModrinthProvider::buildProjectsBatchUrl({"AANobbMI", "gvQqBUqZ"});
+        CHECK(batchUrl.toString().contains("/v2/projects") && batchUrl.toString().contains("AANobbMI"),
+              "buildProjectsBatchUrl encodes Modrinth batch projects endpoint");
+
+        const QByteArray projectsJson = R"([
+            {"id":"AANobbMI","slug":"sodium","title":"Sodium","client_side":"required","server_side":"unsupported","loaders":["fabric"],"game_versions":["1.21.1"]},
+            {"id":"gvQqBUqZ","slug":"lithium","title":"Lithium","client_side":"optional","server_side":"optional","loaders":["fabric"],"game_versions":["1.21.1"]}
+        ])";
+        const auto pMap = hiko::ModrinthProvider::parseProjectsBatchResponse(projectsJson);
+        CHECK(pMap.size() == 2
+                  && pMap.value("AANobbMI").serverSideRaw == "unsupported"
+                  && pMap.value("gvQqBUqZ").serverSideRaw == "optional",
+              "parseProjectsBatchResponse parses client_side & server_side for batched projects");
+
+        QTemporaryDir d;
+        hiko::AppState appSt(d.path(), false);
+        appSt.setOfflineMode(true);
+        // Seed ProviderCache with both hash->version and project details so offline coordinator makes 0 network calls!
+        const QString fakeHash = QString(128, 'a');
+        appSt.contentBrowserManager().cache().put(
+            "modrinth:vfile:sha512:" + fakeHash, hiko::ProviderId::Modrinth, "version_file",
+            R"({"id":"ver123","project_id":"gvQqBUqZ","version_number":"0.14.0","loaders":["fabric"],"game_versions":["1.21.1"],"files":[{"filename":"lithium.jar","url":"https://cdn.modrinth.com/lithium.jar","primary":true,"size":1024}]})",
+            3600000);
+        appSt.contentBrowserManager().cache().put(
+            "modrinth:project:gvQqBUqZ", hiko::ProviderId::Modrinth, "project_details",
+            R"({"id":"gvQqBUqZ","slug":"lithium","title":"Lithium","client_side":"optional","server_side":"optional","loaders":["fabric"],"game_versions":["1.21.1"]})",
+            3600000);
+
+        hiko::InstalledContentItem cachedMod;
+        cachedMod.type = hiko::LocalContentType::Mod;
+        cachedMod.relativePath = "mods/lithium.jar";
+        cachedMod.fileName = "lithium.jar";
+        cachedMod.modId = "lithium";
+        cachedMod.hasMetadata = true;
+        cachedMod.detectedLoader = "Fabric";
+        cachedMod.metadataSource = "fabric.mod.json";
+        cachedMod.sha512 = fakeHash;
+        cachedMod.enabled = true;
+
+        hiko::ServerModClassificationCoordinator coord(&appSt.contentBrowserManager());
+        hiko::ProfileClassificationReport offRep;
+        QEventLoop el;
+        QObject::connect(&coord, &hiko::ServerModClassificationCoordinator::classificationFinished,
+                         &el, [&](const hiko::ProfileClassificationReport& r) { offRep = r; el.quit(); });
+        QTimer::singleShot(5000, &el, &QEventLoop::quit);
+        coord.startClassification({cachedMod}, {"1.21.1", hiko::LoaderType::Fabric, "0.18.0"}, true, false);
+        el.exec();
+        CHECK(offRep.results.size() == 1
+                  && offRep.networkRequestsMade == 0
+                  && offRep.usedProviderCache
+                  && offRep.results.first().classification == hiko::ServerModClassification::ServerCompatibleClientOptional,
+              "Offline cached classification resolves authoritative Modrinth metadata with 0 network requests");
+    }
+
+    std::cout << "hiko_models_test PASSED (all 126 Milestone 2.0–4.1A suites verified)\n";
     return 0;
 }

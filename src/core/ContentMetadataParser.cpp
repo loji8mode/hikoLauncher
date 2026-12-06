@@ -700,7 +700,11 @@ InstalledContentItem ContentMetadataParser::parseModFile(const QString& profileI
                 const auto idObj = jo.value("identifier").toObject();
                 const QString artifact = idObj.value("artifact").toString().trimmed();
                 const QString artVer = jo.value("version").toObject().value("artifactVersion").toString().trimmed();
-                if (!artifact.isEmpty()) recordProvided(artifact, artVer);
+                if (!artifact.isEmpty()) {
+                    recordProvided(artifact, artVer);
+                    const QString lart = artifact.toLower();
+                    if (!item.envMeta.embeddedModIds.contains(lart)) item.envMeta.embeddedModIds << lart;
+                }
                 const QString jarRel = jo.value("path").toString().trimmed();
                 QString safeNested;
                 if (!jarRel.isEmpty() && ContentArchiveReader::isSafeZipEntryPath(jarRel, &safeNested)
@@ -733,7 +737,76 @@ InstalledContentItem ContentMetadataParser::parseModFile(const QString& profileI
                 item.providedModVersions.insert(item.modId.toLower(), item.version);
             }
             item.description = obj.value("description").toString().trimmed();
-            item.side = parseModSideString(obj.value("environment").toString("*"));
+            if (obj.contains("environment") && obj.value("environment").isString()) {
+                item.envMeta.hasExplicitFabricEnvironment = true;
+                item.envMeta.fabricEnvironmentRaw = obj.value("environment").toString().trimmed().toLower();
+                item.side = parseModSideString(item.envMeta.fabricEnvironmentRaw);
+            } else {
+                item.envMeta.hasExplicitFabricEnvironment = false;
+                item.envMeta.fabricEnvironmentRaw.clear();
+                item.side = ModSide::Unknown;
+            }
+
+            // Fabric entrypoints (main / preLaunch / server / client) — §5
+            if (obj.contains("entrypoints") && obj.value("entrypoints").isObject()) {
+                const auto eps = obj.value("entrypoints").toObject();
+                auto hasNonEmptyEp = [&](const QString& key) {
+                    const auto v = eps.value(key);
+                    if (v.isArray()) return !v.toArray().isEmpty();
+                    if (v.isString()) return !v.toString().trimmed().isEmpty();
+                    return v.isObject() && !v.toObject().isEmpty();
+                };
+                if (hasNonEmptyEp("main") || hasNonEmptyEp("preLaunch")) item.envMeta.hasMainEntrypoint = true;
+                if (hasNonEmptyEp("server")) item.envMeta.hasServerEntrypoint = true;
+                if (hasNonEmptyEp("client")) item.envMeta.hasClientEntrypoint = true;
+            }
+
+            // Fabric mixins declarations + bounded mixin config JSON inspection — §5
+            QStringList mixinJsonPathsToInspect;
+            if (obj.contains("mixins") && obj.value("mixins").isArray()) {
+                for (const auto& mv : obj.value("mixins").toArray()) {
+                    QString cfgPath;
+                    QString mEnv;
+                    if (mv.isString()) {
+                        cfgPath = mv.toString().trimmed();
+                    } else if (mv.isObject()) {
+                        const auto mo = mv.toObject();
+                        cfgPath = mo.value("config").toString().trimmed();
+                        mEnv = mo.value("environment").toString().trimmed().toLower();
+                    }
+                    if (!mEnv.isEmpty()) {
+                        if (!item.envMeta.mixinEnvironments.contains(mEnv)) item.envMeta.mixinEnvironments << mEnv;
+                        if (mEnv == "client") item.envMeta.hasClientOnlyMixinConfig = true;
+                        else if (mEnv == "server" || mEnv == "*") item.envMeta.hasCommonOrServerMixinConfig = true;
+                    } else if (!cfgPath.isEmpty()) {
+                        QString safeCfg;
+                        if (ContentArchiveReader::isSafeZipEntryPath(cfgPath, &safeCfg)
+                            && mixinJsonPathsToInspect.size() < 16
+                            && !mixinJsonPathsToInspect.contains(safeCfg)) {
+                            mixinJsonPathsToInspect << safeCfg;
+                        }
+                    }
+                }
+            }
+            if (!mixinJsonPathsToInspect.isEmpty()) {
+                const auto mixinFiles = ContentArchiveReader::readZipEntriesBatch(
+                    absolutePath, mixinJsonPathsToInspect, 256LL * 1024);
+                for (auto mit = mixinFiles.constBegin(); mit != mixinFiles.constEnd(); ++mit) {
+                    const auto mdoc = parseLenientJson(mit.value());
+                    if (!mdoc.isObject()) continue;
+                    const auto mo = mdoc.object();
+                    const bool hasClientArr = mo.value("client").isArray() && !mo.value("client").toArray().isEmpty();
+                    const bool hasCommonArr = (mo.value("mixins").isArray() && !mo.value("mixins").toArray().isEmpty())
+                                              || (mo.value("server").isArray() && !mo.value("server").toArray().isEmpty());
+                    if (hasCommonArr) {
+                        item.envMeta.hasCommonOrServerMixinConfig = true;
+                        if (!item.envMeta.mixinEnvironments.contains("*")) item.envMeta.mixinEnvironments << "*";
+                    } else if (hasClientArr) {
+                        item.envMeta.hasClientOnlyMixinConfig = true;
+                        if (!item.envMeta.mixinEnvironments.contains("client")) item.envMeta.mixinEnvironments << "client";
+                    }
+                }
+            }
 
             const auto authors = obj.value("authors").toArray();
             for (const auto& a : authors) {
@@ -780,7 +853,11 @@ InstalledContentItem ContentMetadataParser::parseModFile(const QString& profileI
                     QString pid;
                     if (pv.isString()) pid = pv.toString().trimmed();
                     else if (pv.isObject()) pid = pv.toObject().value("id").toString().trimmed();
-                    if (!pid.isEmpty()) recordProvided(pid, item.version);
+                    if (!pid.isEmpty()) {
+                        recordProvided(pid, item.version);
+                        const QString lowPid = pid.toLower();
+                        if (!item.envMeta.providedAliasIds.contains(lowPid)) item.envMeta.providedAliasIds << lowPid;
+                    }
                 }
             }
 
@@ -826,6 +903,51 @@ InstalledContentItem ContentMetadataParser::parseModFile(const QString& profileI
                     item.dependencies.push_back(dep);
                 }
             }
+
+            // Optional dependencies (recommends / suggests)
+            auto parseOptionalMap = [&](const char* key) {
+                if (!obj.contains(key) || !obj.value(key).isObject()) return;
+                const auto optObj = obj.value(key).toObject();
+                for (auto it = optObj.begin(); it != optObj.end(); ++it) {
+                    const QString depId = it.key().trimmed();
+                    if (depId.isEmpty()) continue;
+                    QString rangeStr;
+                    if (it.value().isString()) rangeStr = it.value().toString().trimmed();
+                    else if (it.value().isArray()) {
+                        QStringList alts;
+                        for (const auto& v : it.value().toArray()) if (v.isString()) alts << v.toString().trimmed();
+                        rangeStr = alts.join(" || ");
+                    }
+                    DeclaredDependency dep;
+                    dep.modId = depId;
+                    dep.versionRange = rangeStr;
+                    dep.required = false;
+                    dep.side = item.side;
+                    item.dependencies.push_back(dep);
+                }
+            };
+            parseOptionalMap("recommends");
+            parseOptionalMap("suggests");
+
+            // Breaks & Conflicts maps (§5)
+            auto parseConstraintMap = [&](const char* key, QHash<QString, QString>& dest) {
+                if (!obj.contains(key) || !obj.value(key).isObject()) return;
+                const auto cObj = obj.value(key).toObject();
+                for (auto it = cObj.begin(); it != cObj.end(); ++it) {
+                    const QString cid = it.key().trimmed().toLower();
+                    if (cid.isEmpty()) continue;
+                    QString rangeStr = "*";
+                    if (it.value().isString()) rangeStr = it.value().toString().trimmed();
+                    else if (it.value().isArray()) {
+                        QStringList alts;
+                        for (const auto& v : it.value().toArray()) if (v.isString()) alts << v.toString().trimmed();
+                        if (!alts.isEmpty()) rangeStr = alts.join(" || ");
+                    }
+                    dest.insert(cid, rangeStr.isEmpty() ? QStringLiteral("*") : rangeStr);
+                }
+            };
+            parseConstraintMap("breaks", item.envMeta.breaksConstraints);
+            parseConstraintMap("conflicts", item.envMeta.conflictsConstraints);
         }
     }
 
@@ -878,7 +1000,19 @@ InstalledContentItem ContentMetadataParser::parseModFile(const QString& profileI
                 item.providedModVersions.insert(firstModId.toLower(), ver);
             }
             item.description = firstMod.value("description").trimmed();
-            item.side = ModSide::Both;
+            // Forge / NeoForge root clientSideOnly & displayTest (§6):
+            // Never assume Both when clientSideOnly is omitted; leave side Unknown so conservative classifier
+            // uses provider metadata or flags UnknownEnvironment rather than assuming server compatibility.
+            const QString cso = td.rootStrings.value("clientSideOnly").trimmed().toLower();
+            if (cso == "true") {
+                item.envMeta.hasTomlClientSideOnlyFlag = true;
+                item.side = ModSide::Client;
+            } else {
+                item.side = ModSide::Unknown;
+            }
+            QString dispTest = firstMod.value("displayTest").trimmed();
+            if (dispTest.isEmpty()) dispTest = td.rootStrings.value("displayTest").trimmed();
+            item.envMeta.tomlDisplayTest = dispTest;
 
             QString auth = firstMod.value("authors").trimmed();
             if (auth.isEmpty()) auth = td.rootStrings.value("authors").trimmed();
@@ -905,6 +1039,11 @@ InstalledContentItem ContentMetadataParser::parseModFile(const QString& profileI
                 if (depId.isEmpty()) continue;
                 const QString typeStr = depMap.value("type").trimmed().toLower();
                 const QString mandStr = depMap.value("mandatory").trimmed().toLower();
+                const QString range = depMap.value("versionRange").trimmed();
+                if (typeStr == "incompatible") {
+                    item.envMeta.conflictsConstraints.insert(depId.toLower(), range.isEmpty() ? QStringLiteral("*") : range);
+                    continue;
+                }
                 bool required = false;
                 if (!typeStr.isEmpty()) {
                     required = (typeStr == "required");
@@ -913,7 +1052,6 @@ InstalledContentItem ContentMetadataParser::parseModFile(const QString& profileI
                 } else {
                     required = true;
                 }
-                const QString range = depMap.value("versionRange").trimmed();
                 const ModSide dSide = parseModSideString(depMap.value("side", "BOTH"));
 
                 DeclaredDependency dep;
@@ -923,6 +1061,10 @@ InstalledContentItem ContentMetadataParser::parseModFile(const QString& profileI
                 dep.side = dSide;
                 const QString lowId = depId.toLower();
                 dep.isPlatformConstraint = (lowId == "minecraft" || lowId == "forge" || lowId == "neoforge" || lowId == "java");
+                if (required && !dep.isPlatformConstraint) {
+                    if (dSide == ModSide::Client) item.envMeta.hasClientSideRequiredDeps = true;
+                    else if (dSide == ModSide::Server) item.envMeta.hasServerSideRequiredDeps = true;
+                }
                 if (lowId == "minecraft" && item.declaredMcVersionRange.isEmpty()) {
                     item.declaredMcVersionRange = range;
                 } else if ((lowId == "forge" || lowId == "neoforge") && item.declaredLoaderRange.isEmpty()) {
@@ -1032,12 +1174,20 @@ InstalledContentItem ContentMetadataParser::parseModFile(const QString& profileI
                         const auto nobj = ndoc.object();
                         const QString nid = nobj.value("id").toString().trimmed();
                         const QString nver = nobj.value("version").toString().trimmed();
-                        if (!nid.isEmpty()) recordProvided(nid, nver);
+                        if (!nid.isEmpty()) {
+                            recordProvided(nid, nver);
+                            const QString lnid = nid.toLower();
+                            if (!item.envMeta.embeddedModIds.contains(lnid)) item.envMeta.embeddedModIds << lnid;
+                        }
                         if (nobj.contains("provides") && nobj.value("provides").isArray()) {
                             for (const auto& pv : nobj.value("provides").toArray()) {
                                 const QString pid = pv.isString() ? pv.toString().trimmed()
                                                                   : pv.toObject().value("id").toString().trimmed();
-                                if (!pid.isEmpty()) recordProvided(pid, nver);
+                                if (!pid.isEmpty()) {
+                                    recordProvided(pid, nver);
+                                    const QString lpid = pid.toLower();
+                                    if (!item.envMeta.embeddedModIds.contains(lpid)) item.envMeta.embeddedModIds << lpid;
+                                }
                             }
                         }
                     }
@@ -1055,7 +1205,11 @@ InstalledContentItem ContentMetadataParser::parseModFile(const QString& profileI
                         const QString nid = nm.value("modId").trimmed();
                         QString nver = nm.value("version").trimmed();
                         if (nver == "${file.jarVersion}") nver = nManifestVer;
-                        if (!nid.isEmpty()) recordProvided(nid, nver);
+                        if (!nid.isEmpty()) {
+                            recordProvided(nid, nver);
+                            const QString lnid = nid.toLower();
+                            if (!item.envMeta.embeddedModIds.contains(lnid)) item.envMeta.embeddedModIds << lnid;
+                        }
                     }
                 }
             }

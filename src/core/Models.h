@@ -933,6 +933,34 @@ struct DeclaredDependency {
     bool isPlatformConstraint = false; // minecraft, fabricloader, forge, neoforge, java
 };
 
+// Rich static environment metadata extracted from JAR manifests (Milestone 4.1A, §§5-6).
+// Never executes mod bytecode; cached alongside InstalledContentItem in SQLite (parserVersion=3).
+struct LocalModEnvironmentMetadata {
+    // Fabric (fabric.mod.json)
+    bool hasExplicitFabricEnvironment = false; // True when "environment" key was explicitly declared
+    QString fabricEnvironmentRaw;              // "client", "server", "*", or ""
+    bool hasMainEntrypoint = false;            // entrypoints.main or preLaunch non-empty
+    bool hasServerEntrypoint = false;          // entrypoints.server non-empty
+    bool hasClientEntrypoint = false;          // entrypoints.client non-empty
+    bool hasClientOnlyMixinConfig = false;     // mixin entry environment=="client" or mixin JSON only has "client"
+    bool hasCommonOrServerMixinConfig = false; // mixin entry "*"/"server" or mixin JSON has "mixins"/"server"
+    QStringList mixinEnvironments;             // Distinct normalized mixin environments seen
+
+    // Forge / NeoForge (META-INF/mods.toml / META-INF/neoforge.mods.toml)
+    bool hasTomlClientSideOnlyFlag = false;    // Root clientSideOnly = true
+    QString tomlDisplayTest;                   // Advisory only — never sole proof of physical side
+    bool hasClientSideRequiredDeps = false;
+    bool hasServerSideRequiredDeps = false;
+
+    // Provenance of additional provided IDs
+    QStringList embeddedModIds;                // Lowercased mod IDs from nested Jar-in-Jar
+    QStringList providedAliasIds;              // Lowercased Fabric "provides" aliases
+
+    // Declared incompatibilities / breaks / conflicts (lowercased modId -> versionRange)
+    QHash<QString, QString> breaksConstraints;
+    QHash<QString, QString> conflictsConstraints;
+};
+
 struct InstalledContentItem {
     QString id;                   // Stable key within profile: relativePath
     QString profileId;
@@ -969,6 +997,7 @@ struct InstalledContentItem {
     QString declaredMcVersionRange;
     QString declaredLoaderRange;
     QVector<DeclaredDependency> dependencies;
+    LocalModEnvironmentMetadata envMeta;
 
     // Resource / Data pack format metadata
     int packFormat = -1;

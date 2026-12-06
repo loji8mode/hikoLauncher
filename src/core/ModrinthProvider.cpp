@@ -5,7 +5,10 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSet>
+#include <QTimer>
 #include <QUrlQuery>
+#include <memory>
 
 namespace hiko {
 
@@ -843,6 +846,247 @@ void ModrinthProvider::testConnection() {
         emit stateChanged(ProviderId::Modrinth);
         emit connectionTestFinished(res);
     });
+}
+
+QUrl ModrinthProvider::buildProjectsBatchUrl(const QStringList& projectIds) {
+    QJsonArray arr;
+    for (const QString& id : projectIds) {
+        const QString c = id.trimmed();
+        if (!c.isEmpty()) arr.push_back(c);
+    }
+    QUrl url(QString::fromLatin1(kBaseUrl) + "/projects");
+    QUrlQuery q;
+    q.addQueryItem("ids", QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact)));
+    url.setQuery(q);
+    return url;
+}
+
+QHash<QString, RemoteProjectSummary> ModrinthProvider::parseProjectsBatchResponse(const QByteArray& projectsJson) {
+    QHash<QString, RemoteProjectSummary> out;
+    const auto doc = QJsonDocument::fromJson(projectsJson);
+    if (!doc.isArray()) return out;
+    for (const auto& pv : doc.array()) {
+        if (!pv.isObject()) continue;
+        const QByteArray single = QJsonDocument(pv.toObject()).toJson(QJsonDocument::Compact);
+        const auto det = parseProjectDetailsResponse(single);
+        if (!det.summary.projectId.isEmpty()) {
+            out.insert(det.summary.projectId, det.summary);
+        }
+    }
+    return out;
+}
+
+QHash<QString, RemoteVersionInfo> ModrinthProvider::parseVersionFilesDetailedResponse(const QByteArray& versionFilesJson) {
+    QHash<QString, RemoteVersionInfo> out;
+    const auto doc = QJsonDocument::fromJson(versionFilesJson);
+    if (!doc.isObject()) return out;
+    const auto root = doc.object();
+    for (auto it = root.begin(); it != root.end(); ++it) {
+        const QString hashKey = it.key().trimmed().toLower();
+        if (hashKey.isEmpty() || !it.value().isObject()) continue;
+        QJsonArray singleArr;
+        singleArr.push_back(it.value().toObject());
+        const auto parsed = parseVersionsResponse(QJsonDocument(singleArr).toJson(QJsonDocument::Compact));
+        if (!parsed.isEmpty()) {
+            out.insert(hashKey, parsed.first());
+        }
+    }
+    return out;
+}
+
+void ModrinthProvider::fetchVersionFilesBySha512Batch(const QStringList& sha512Hashes, bool bypassCache) {
+    QStringList uniqueHashes;
+    QSet<QString> seen;
+    for (const QString& h : sha512Hashes) {
+        const QString low = h.trimmed().toLower();
+        if (!low.isEmpty() && !seen.contains(low)) {
+            seen.insert(low);
+            uniqueHashes.push_back(low);
+        }
+    }
+
+    auto resultMap = std::make_shared<QHash<QString, RemoteVersionInfo>>();
+    QStringList missing;
+    bool usedCache = false;
+    for (const QString& h : uniqueHashes) {
+        const QString cKey = "modrinth:vfile:sha512:" + h;
+        const CachedApiEntry cached = m_cache ? m_cache->get(cKey) : CachedApiEntry{};
+        if (cached.found && (!cached.expired || m_offlineMode) && !bypassCache) {
+            usedCache = true;
+            if (!cached.payload.isEmpty() && cached.payload != "{}") {
+                QJsonObject wrap;
+                wrap.insert(h, QJsonDocument::fromJson(cached.payload).object());
+                const auto parsed = parseVersionFilesDetailedResponse(QJsonDocument(wrap).toJson(QJsonDocument::Compact));
+                if (parsed.contains(h)) resultMap->insert(h, parsed.value(h));
+            }
+        } else if (!m_offlineMode) {
+            missing.push_back(h);
+        }
+    }
+
+    if (missing.isEmpty() || m_offlineMode) {
+        const QString notice = m_offlineMode
+                                   ? QString("Offline mode: used cached hash metadata (%1 matched).").arg(resultMap->size())
+                                   : QString();
+        QTimer::singleShot(0, this, [this, resultMap, usedCache, notice]() {
+            if (!m_destroying) emit versionFilesBatchFinished(*resultMap, 0, usedCache, notice);
+        });
+        return;
+    }
+
+    // Chunk into batches of <=100 hashes per Modrinth POST /v2/version_files call (§21)
+    static constexpr int kBatchSize = 100;
+    QVector<QStringList> chunks;
+    for (int i = 0; i < missing.size(); i += kBatchSize) {
+        chunks.push_back(missing.mid(i, kBatchSize));
+    }
+
+    struct State {
+        int remaining = 0;
+        int requestsMade = 0;
+        bool usedCache = false;
+        QStringList notices;
+    };
+    auto st = std::make_shared<State>();
+    st->remaining = chunks.size();
+    st->usedCache = usedCache;
+
+    for (const QStringList& chunk : chunks) {
+        QJsonObject reqBody;
+        reqBody["hashes"] = QJsonArray::fromStringList(chunk);
+        reqBody["algorithm"] = "sha512";
+
+        const QUrl url(QString::fromLatin1(kBaseUrl) + "/version_files");
+        QNetworkRequest req = makeRequest(url);
+        req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+        ++st->requestsMade;
+
+        QNetworkReply* reply = m_nam.post(req, QJsonDocument(reqBody).toJson(QJsonDocument::Compact));
+        connect(reply, &QNetworkReply::finished, this, [this, reply, chunk, resultMap, st]() {
+            if (m_destroying) { reply->deleteLater(); return; }
+            const auto err = reply->error();
+            const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            const QByteArray body = reply->readAll();
+            updateRateLimitFromReply(reply);
+            reply->deleteLater();
+
+            if (err == QNetworkReply::NoError && status >= 200 && status < 300) {
+                const auto parsed = parseVersionFilesDetailedResponse(body);
+                const auto rootObj = QJsonDocument::fromJson(body).object();
+                for (const QString& h : chunk) {
+                    if (parsed.contains(h)) {
+                        resultMap->insert(h, parsed.value(h));
+                        if (m_cache && rootObj.value(h).isObject()) {
+                            m_cache->put("modrinth:vfile:sha512:" + h, ProviderId::Modrinth, "version_file",
+                                         QJsonDocument(rootObj.value(h).toObject()).toJson(QJsonDocument::Compact),
+                                         ProviderCache::kDetailsTtlMs);
+                        }
+                    } else if (m_cache) {
+                        // Cache negative hash miss briefly (6h) to avoid re-querying local custom JARs repeatedly
+                        m_cache->put("modrinth:vfile:sha512:" + h, ProviderId::Modrinth, "version_file",
+                                     QByteArray("{}"), 6LL * 3600LL * 1000LL);
+                    }
+                }
+            } else {
+                st->notices << QString("Modrinth hash lookup batch returned HTTP %1.").arg(status);
+            }
+
+            if (--st->remaining == 0) {
+                emit versionFilesBatchFinished(*resultMap, st->requestsMade, st->usedCache, st->notices.join(" "));
+            }
+        });
+    }
+}
+
+void ModrinthProvider::fetchProjectsBatch(const QStringList& projectIds, bool bypassCache) {
+    QStringList uniqueIds;
+    QSet<QString> seen;
+    for (const QString& id : projectIds) {
+        const QString c = id.trimmed();
+        if (!c.isEmpty() && !seen.contains(c)) {
+            seen.insert(c);
+            uniqueIds.push_back(c);
+        }
+    }
+
+    auto resultMap = std::make_shared<QHash<QString, RemoteProjectSummary>>();
+    QStringList missing;
+    bool usedCache = false;
+    for (const QString& id : uniqueIds) {
+        const QString cKey = "modrinth:project:" + id;
+        const CachedApiEntry cached = m_cache ? m_cache->get(cKey) : CachedApiEntry{};
+        if (cached.found && (!cached.expired || m_offlineMode) && !bypassCache) {
+            usedCache = true;
+            const auto det = parseProjectDetailsResponse(cached.payload);
+            if (!det.summary.projectId.isEmpty()) resultMap->insert(det.summary.projectId, det.summary);
+        } else if (!m_offlineMode) {
+            missing.push_back(id);
+        }
+    }
+
+    if (missing.isEmpty() || m_offlineMode) {
+        const QString notice = m_offlineMode
+                                   ? QString("Offline mode: used cached project metadata (%1 loaded).").arg(resultMap->size())
+                                   : QString();
+        QTimer::singleShot(0, this, [this, resultMap, usedCache, notice]() {
+            if (!m_destroying) emit projectsBatchFinished(*resultMap, 0, usedCache, notice);
+        });
+        return;
+    }
+
+    static constexpr int kBatchSize = 100;
+    QVector<QStringList> chunks;
+    for (int i = 0; i < missing.size(); i += kBatchSize) {
+        chunks.push_back(missing.mid(i, kBatchSize));
+    }
+
+    struct State {
+        int remaining = 0;
+        int requestsMade = 0;
+        bool usedCache = false;
+        QStringList notices;
+    };
+    auto st = std::make_shared<State>();
+    st->remaining = chunks.size();
+    st->usedCache = usedCache;
+
+    for (const QStringList& chunk : chunks) {
+        const QUrl url = buildProjectsBatchUrl(chunk);
+        ++st->requestsMade;
+        QNetworkReply* reply = m_nam.get(makeRequest(url));
+        connect(reply, &QNetworkReply::finished, this, [this, reply, resultMap, st]() {
+            if (m_destroying) { reply->deleteLater(); return; }
+            const auto err = reply->error();
+            const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            const QByteArray body = reply->readAll();
+            updateRateLimitFromReply(reply);
+            reply->deleteLater();
+
+            if (err == QNetworkReply::NoError && status >= 200 && status < 300) {
+                const auto parsed = parseProjectsBatchResponse(body);
+                const auto arr = QJsonDocument::fromJson(body).array();
+                for (const auto& pv : arr) {
+                    if (!pv.isObject()) continue;
+                    const auto po = pv.toObject();
+                    const QString pid = po.value("id").toString().trimmed();
+                    if (!pid.isEmpty() && m_cache) {
+                        m_cache->put("modrinth:project:" + pid, ProviderId::Modrinth, "project_details",
+                                     QJsonDocument(po).toJson(QJsonDocument::Compact),
+                                     ProviderCache::kDetailsTtlMs);
+                    }
+                }
+                for (auto it = parsed.constBegin(); it != parsed.constEnd(); ++it) {
+                    resultMap->insert(it.key(), it.value());
+                }
+            } else {
+                st->notices << QString("Modrinth batch projects lookup returned HTTP %1.").arg(status);
+            }
+
+            if (--st->remaining == 0) {
+                emit projectsBatchFinished(*resultMap, st->requestsMade, st->usedCache, st->notices.join(" "));
+            }
+        });
+    }
 }
 
 } // namespace hiko

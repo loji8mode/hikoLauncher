@@ -1,4 +1,5 @@
 #include "ServerConfigService.h"
+#include "ServerModClassifier.h"
 
 #include "ContentArchiveReader.h"
 #include "DependencyResolver.h"
@@ -538,20 +539,18 @@ QVector<ServerWorldInspection> ServerConfigService::listServerWorlds(const QStri
 
 QVector<ProfileModCopyCandidate> ServerConfigService::analyzeProfileModsForServerCopy(
     const QVector<InstalledContentItem>& installedMods) {
-    // Conservative, metadata-backed client-only identification (full automatic filtering is Milestone 4.1).
-    static const QSet<QString> kKnownClientOnlyModIds = {
-        "sodium", "iris", "reeses-sodium-options", "sodium-extra", "indium",
-        "entityculling", "immediatelyfast", "lambdynamiclights", "modmenu",
-        "customskinloader", "continuity", "zoomify", "appleskin", "xaerominimap",
-        "xaeroworldmap", "journeymap", "oculus", "embeddium", "rubidium",
-        "sound_physics_remastered", "presencefootsteps", "visuality", "eatinganimationid",
-        "chat_heads", "blur", "dynamic_fps", "controlify", "freecam", "litematica"
-    };
-
+    // Delegate to the evidence-based ServerModClassifier (zero hardcoded popular-mod lists, §4).
     QVector<ProfileModCopyCandidate> out;
     out.reserve(installedMods.size());
     for (const auto& mod : installedMods) {
         if (mod.type != LocalContentType::Mod) continue;
+        ServerTargetSpec target;
+        if (mod.detectedLoader.contains("NeoForge", Qt::CaseInsensitive)) target.loader = LoaderType::NeoForge;
+        else if (mod.detectedLoader.contains("Forge", Qt::CaseInsensitive)) target.loader = LoaderType::Forge;
+        else target.loader = LoaderType::Fabric;
+
+        const auto classified = ServerModClassifier::classifyMod(mod, target);
+
         ProfileModCopyCandidate c;
         c.relativePath = mod.relativePath;
         c.absolutePath = mod.absolutePath;
@@ -560,19 +559,22 @@ QVector<ProfileModCopyCandidate> ServerConfigService::analyzeProfileModsForServe
         c.version = mod.version;
         c.enabled = mod.enabled;
 
-        const QString lowId = mod.modId.trimmed().toLower();
-        if (kKnownClientOnlyModIds.contains(lowId)) {
+        if (classified.classification == ServerModClassification::ConfirmedClientOnly) {
             c.hint = ProfileModServerSideHint::LikelyClientOnly;
-            c.reason = "Known client-side rendering/UI mod — unchecked by default (dedicated servers do not render graphics).";
+            c.reason = classified.summaryReason;
             c.selectedByDefault = false;
         } else if (!mod.enabled) {
             c.hint = ProfileModServerSideHint::UnknownReview;
             c.reason = "Disabled in source client profile — unchecked by default.";
             c.selectedByDefault = false;
+        } else if (isServerCompatibleClassification(classified.classification)) {
+            c.hint = ProfileModServerSideHint::RecommendedServer;
+            c.reason = classified.summaryReason;
+            c.selectedByDefault = true;
         } else {
             c.hint = ProfileModServerSideHint::UnknownReview;
-            c.reason = "Review server compatibility before starting (conservative copy; full automatic server filtering is scheduled for Milestone 4.1).";
-            c.selectedByDefault = true;
+            c.reason = classified.summaryReason;
+            c.selectedByDefault = false;
         }
         out.push_back(c);
     }

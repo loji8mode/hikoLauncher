@@ -35,23 +35,43 @@ public:
                                 const QVector<InstalledContentItem>& items) override;
     void testConnection() override;
 
+    // Batched, ProviderCache-backed lookups for scalable mod classification (Milestone 4.1A, §§7, 21).
+    // Chunked into batches of <=100 per HTTP request; warm & offline runs make 0 network requests.
+    void fetchVersionFilesBySha512Batch(const QStringList& sha512Hashes,
+                                        bool bypassCache = false);
+    void fetchProjectsBatch(const QStringList& projectIds,
+                            bool bypassCache = false);
+
     // Pure deterministic helpers exposed for unit testing
     static QUrl buildSearchUrl(const ProviderSearchQuery& query);
     static QUrl buildVersionsUrl(const QString& projectId,
                                  const QString& mcVersionFilter = QString(),
                                  const QString& loaderFilter = QString());
+    static QUrl buildProjectsBatchUrl(const QStringList& projectIds);
     static ProviderSearchPage parseSearchResponse(const QByteArray& json,
                                                   const ProviderSearchQuery& query,
                                                   QString* errorOut = nullptr);
     static RemoteProjectDetails parseProjectDetailsResponse(const QByteArray& projectJson,
                                                             const QByteArray& membersJson = QByteArray(),
                                                             QString* errorOut = nullptr);
+    static QHash<QString, RemoteProjectSummary> parseProjectsBatchResponse(const QByteArray& projectsJson);
+    static QHash<QString, RemoteVersionInfo> parseVersionFilesDetailedResponse(const QByteArray& versionFilesJson);
     static QVector<RemoteVersionInfo> parseVersionsResponse(const QByteArray& versionsJson,
                                                             const QString& fallbackProjectId = QString(),
                                                             QString* errorOut = nullptr);
     static QVector<IdentifiedFileMatch> parseVersionFilesHashResponse(
         const QByteArray& versionFilesJson,
         const QHash<QString, InstalledContentItem>& hashToItem);
+
+signals:
+    void versionFilesBatchFinished(const QHash<QString, RemoteVersionInfo>& bySha512,
+                                   int networkRequestsMade,
+                                   bool usedCache,
+                                   const QString& notice);
+    void projectsBatchFinished(const QHash<QString, RemoteProjectSummary>& byProjectId,
+                               int networkRequestsMade,
+                               bool usedCache,
+                               const QString& notice);
 
 private:
     QNetworkRequest makeRequest(const QUrl& url) const;
