@@ -284,7 +284,7 @@ void ServerInstallerService::stepFetchMojangVersionJson() {
 
     emitProgress(6, "Fetching official Mojang server metadata...");
     QNetworkRequest req{QUrl(entry->url)};
-    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.4.1");
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.4.2");
     req.setTransferTimeout(25000);
     m_metaReply = m_nam.get(req);
     connect(m_metaReply, &QNetworkReply::finished, this, [this, jsonPath, handleJson]() {

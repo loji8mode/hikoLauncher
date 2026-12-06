@@ -117,6 +117,8 @@ public:
 
     void cancelActiveOperation();
     void stopRunningGame(bool forceKill = false);
+    // Detach any running Minecraft client before GUI exit so it stays alive & connected (§12, §29).
+    void detachRunningGameForGuiExit();
 
     // Pure disk-check helper (also unit-tested directly)
     static QVector<DownloadRequest> collectRequiredDownloads(const VersionPackageMetadata& meta,

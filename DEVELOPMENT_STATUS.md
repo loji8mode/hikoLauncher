@@ -1,105 +1,101 @@
 # hikoLauncher — Development Status (`DEVELOPMENT_STATUS.md`)
 
-**Date:** 2026-12-06  
-**Current Milestone:** Milestone 4.1 — Automatic Server Mod Classification, Dependency Resolution & Compatibility Validation (`v0.4.1`)  
-**Status:** Complete, Automated-Tested (**133 Suites + 180-File & 50/100/250/500-Mod Benchmarks**), Live End-to-End Verified on Arch Linux (**4 Loaders: Fabric `26.3`, Fabric `1.21.1`, Forge `1.20.1`, NeoForge `1.21.1`** with real mods, real dedicated servers, automatic transitive server dependency resolution, real multiplayer client joins, SHA-1 isolation proofs, and visible-vs-hidden CPU % measurement under inherited `SIGCHLD=SIG_IGN`), Visually Inspected (**7 Polished Screenshots** across Dark/Light/Narrow `1024×640`), Independent Source-Archive Build-Verified, & Gitleaks-Audited — Ready for User Review Before Milestone 4.2
+**Date:** 2026-12-07  
+**Current Milestone:** Milestone 4.2 — ZeroTier Networking, Persistent Background Hosting & Real-Time Resource Monitoring (`v0.4.2`)  
+**Status:** Complete, Automated-Tested (**150 Suites + 180-File & 50/100/250/500-Mod Benchmarks**), Live Two-Process Verified on Arch Linux (Real Simultaneous **Vanilla `1.21.4` + Fabric `26.3`** Background Servers + Live Connected Minecraft Client Surviving Complete GUI Exit + Fresh GUI #2 Reconnection, Independent `ps` RSS Cross-Check, Separate GUI vs Supervisor CPU/RSS Benchmarks, Non-Destructive ZeroTier Host Inspection, and `0` Hidden Graph Repaints under Inherited `SIGCHLD=SIG_IGN`), Visually Inspected (**9 Polished & Privacy-Redacted Screenshots**), Independent Source-Archive Clean-Build Verified, & Gitleaks-Audited — Ready for User Review Before Milestone 5.0
 
 ---
 
 ## 1. Verified Build & Automated Test Results
 
-- **Environment:** Arch Linux, X11 (KohikoDE), AMD Ryzen 3 3200G (Radeon Vega 8 iGPU), 13.9 GB RAM
+- **Environment:** Arch Linux, X11 (KohikoDE), AMD Ryzen 3 3200G (4 cores / 4 threads, Radeon Vega 8 iGPU), 16 GB RAM (`13.9 GB` usable after iGPU reservation)
 - **Toolchain:** GCC 16.2.1 (`-std=c++20 -Wall -Wextra`), CMake, Ninja, Qt 6.12.1 (`Core`, `Gui`, `Widgets`, `Svg`, `Sql`, `Network` + OpenSSL TLS), `zlib`, `minizip`
+- **Executables Built:**
+  - `build/hikoLauncher` — Native Qt 6 Widgets desktop launcher
+  - `build/hikoServerSupervisor` — Headless native C++20 background server supervisor (`ldd` verified: **zero** `Qt6Widgets`, `Qt6Gui`, or `libX11` dependencies)
 - **Build Command:**
   ```bash
   cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo && cmake --build build -j4
   ```
-- **Build Result:** Clean compilation — **0 errors, 0 warnings** (also independently verified by extracting `archives/hikoLauncher-milestone4.1-src.tar.gz` into a clean temporary directory and running full configure + build + `ctest`)
+- **Build Result:** Clean compilation — **0 errors, 0 warnings** (also independently verified by extracting `archives/hikoLauncher-milestone4.2-src.tar.gz` into a clean temporary directory and running full configure + build + `ctest`)
 - **Test Command:**
   ```bash
   ctest --test-dir build --output-on-failure -V
   ```
-- **Test Result:** `1/1 Test #1: hiko_models_test — Passed` — **133/133 automated suites passed, 0 runtime warnings**:
-  - Suites 1–121: All Milestone 2.0–4.0 client persistence, accounts/skins, `SIGCHLD` guard, Java discovery/Adoptium, KohikoDE `DirectoryOpener`, Mojang metadata, `DownloadManager`, Vanilla/Fabric/Forge/NeoForge launching, nested Jar-in-Jar analysis, 180-archive benchmark, multi-provider browsing, dependency solver, journaled transactions, safe updates/pinning, modpacks, presets, authentic 9-character default skins, 3D Z-buffered skin preview, Browse `Install Missing Dependencies`, native Linux system tray policy, and dedicated server core retained and passing.
-  - Suites 122–126 (**Stage 4.1A — Mod Environment Metadata & Classification Engine**):
-    - Suite 122: Rich static Fabric metadata (`environment`, entrypoints, bounded mixin JSON `mixins`/`client`/`server` configs, `depends`/`recommends`/`suggests`/`breaks`/`conflicts`, `provides`, nested `jars`) & Forge/NeoForge metadata (`mods.toml`/`neoforge.mods.toml` `clientSideOnly`, advisory `displayTest`, dependency `side`/`type`, `jarjar`).
-    - Suite 123: All 8 `ServerModClassification` outcomes (`ConfirmedClientOnly`, `ConfirmedServerOnly`, `ClientAndServerCompatible`, `ServerCompatibleClientOptional`, `EmbeddedDependency`, `UnknownEnvironment`, `Incompatible`, `Conflicting`), 3 confidence levels, zero hardcoded mod lists, graphical server-capable mods (`Distant Horizons`), and client-entrypoint-only ambiguity (`UnknownEnvironment`).
-    - Suite 124: Contradictory evidence exposure (provider server-compatible vs local `environment="client"`, project vs specific release mismatch, optional client-only dependency on common mod) & conservative policy.
-    - Suite 125: Batched Modrinth lookup chunking (≤100/request), exact SHA-512 identity binding, SQLite `ProviderCache` warm-cache reuse (`0` network requests), and offline classification using local JARs + cache.
-    - Suite 126: `kMetadataCacheParserVersion = 3` cache invalidation & removal of legacy `kKnownClientOnlyModIds`.
-  - Suites 127–132 (**Stage 4.1B — Server Dependency Planning, Transactions, Audits, Diagnostics & Benchmarks**):
-    - Suite 127: Environment-aware server dependency graph (`buildServerInstallPlan`): required/optional/transitive/shared/provided-alias/embedded/built-in components, version constraints, disabled deps, client-only dep filtering, server-only dep resolution, cycles, duplicate mod IDs, and blocking unresolved mandatory conflicts.
-    - Suite 128: Safe mod-linked config recommendations (`recommendConfigFilesForIncludedMods`) excluding client-only/shader/keybind configs (`options.txt`, `iris.properties`, `sodium-options.json`).
-    - Suite 129: Existing server audit (`analyzeExistingServer`), confirmed repair plan execution, running-server lock protection, and advisory client-to-server compatibility (`analyzeClientServerCompatibility`).
-    - Suite 130: 9-category server startup failure diagnostics (`analyzeStartupFailure`: `ClientOnlyModCrash`, `MissingDependency`, `DuplicateModId`, `IncompatibleJava`, `PortAlreadyInUse`, `OutOfMemory`, `EulaNotAccepted`, `CorruptedWorldOrConfig`, `UnknownCrash`).
-    - Suite 131: Journaled server install & repair transactions (`executeServerInstallPlanSync`, `executeServerRepairPlanSync`), SHA-512/ZIP verification, mid-commit rollback safety, and startup crash recovery (`recoverInterruptedServerTransactions`).
-    - Suite 132: Large-profile scalability benchmarks (`50`, `100`, `250`, `500` mods) measuring cold/warm timings, dependency graph latency, delta RSS, and batched provider request budgets.
-  - Suite 133 (**Stage 4.1D — Milestone 4.0 Gap Closure**):
-    - Settings & account preservation across Schema v9 reload, multi-game simultaneous tray restoration (stays hidden until final game exits), and hidden-launcher dedicated-server quit confirmation protection.
+- **Test Result:** `1/1 Test #1: hiko_models_test — Passed` — **150/150 automated suites passed, 0 runtime warnings**:
+  - Suites 1–133: All Milestone 2.0–4.1 client, accounts/skins, `SIGCHLD`, Java, Mojang/Fabric/Forge/NeoForge, local content, multi-provider browsing, dependency solver, transactions, updates/pins, modpacks, presets, 3D skin preview, tray visibility policy, dedicated server hosting, and evidence-based server mod classification suites retained and passing.
+  - Suites 134–138 (**Stage 4.2A — Real-Time Server Resource Monitoring**):
+    - Suite 134: Linux `/proc/<pid>/stat` & `/proc/<pid>/status` parsing, child process aggregation, PID-reuse protection via `startTimeTicks`, exact Process Core CPU % vs Host Total CPU % calculation, and Process RSS vs `-Xmx` separation.
+    - Suite 135: Player join/leave/max-players log parsing, non-intrusive Minecraft SLP status ping parsing, explicit `/tick query` TPS/MSPT parsing, and honest `Unavailable` distinction when unmeasured.
+    - Suite 136: Bounded 1-hour (`3,600`-point) ring-buffer retention and window slicing (`1m / 5m / 15m / 1h`).
+    - Suite 137: Debounced resource warning evaluation (sustained CPU, low available RAM, excessive heap allocation, low TPS / high MSPT when measured, low disk space, simultaneous client+server memory pressure).
+    - Suite 138: Live process monitoring end-to-end against real spawned Linux processes + clean zeroing on stop.
+  - Suites 139–144 (**Stage 4.2B — Persistent Background Hosting & Supervisor IPC**):
+    - Suite 139: `ServerSupervisorProtocol` bounded (`≤1 MiB`) versioned JSON framing, malformed/oversized frame rejection, and strict command allowlist.
+    - Suite 140: Local Unix-domain socket directory (`0700`), socket permissions (`0600`), and Linux `SO_PEERCRED` same-user UID verification.
+    - Suite 141: Single-supervisor lock enforcement preventing duplicate supervisors per `--data-dir`.
+    - Suite 142: Real headless `hikoServerSupervisor` spawn, `ServerProcessManager` delegation, live console/metrics streaming, and idle shutdown.
+    - Suite 143: Complete client disconnect + fresh second `ServerSupervisorClient` reconnection restoring running server state, PID, `startTimeTicks`, uptime, logs, and metrics history.
+    - Suite 144: `BackgroundHostingPreferences` settings persistence and exit policy behavior.
+  - Suites 145–150 (**Stage 4.2C — ZeroTier Integration & Safe Server Networking**):
+    - Suite 145: Additive SQLite **Schema v9 → v10** migration (`network_mode`, `zerotier_network_id`, `zerotier_interface`) preserving all prior servers, accounts, skins, and profiles.
+    - Suite 146: `ZeroTierService` CLI JSON parsing (`listnetworks -j` / `info -j`), permission-denied Arch Linux `0600 authtoken.secret` classification, read-only `identity.public` parsing, and 16-hex network ID validation.
+    - Suite 147: Localhost, LAN, ZeroTier, and Manual bind address resolution + strict refusal of silent `0.0.0.0` fallback when a ZeroTier/LAN IP disappears.
+    - Suite 148: `online-mode=false` safety warnings when hosting beyond localhost + running-server network/Leave warnings.
+    - Suite 149: Secret-free `ServerInvitationDialog` text generation (verifying zero tokens/private keys/paths leaked).
+    - Suite 150: `ConnectToServerDialog` advisory compatibility wiring & Quick Play support.
 
 ---
 
-## 2. Live Stage 4.1D Real-Mod Classification & 4-Loader Verification (`--verify-m41`, 738.2 s, Exit Code 0)
+## 2. Live Stage 4.2D Two-Process Persistent Hosting, Monitoring & ZeroTier Verification (`Exit Code 0`)
 
-All live tests executed in completely isolated `--data-dir` temporary directories inside `xvfb-run` under inherited `SIGCHLD=SIG_IGN` (cleaned up afterward), **never modifying** `~/.minecraft`, `~/.tlauncher`, Prism Launcher, `~/.local/share/hikoLauncher-dev`, system Java, or `~/.config/kohiko/kohiko.conf`.
+Executed in completely isolated `--data-dir` temporary storage under inherited `SIGCHLD=SIG_IGN` (cleaned up afterward), **never modifying** `~/.minecraft`, `~/.tlauncher`, Prism Launcher, `~/.local/share/hikoLauncher-dev`, system Java, KohikoDE configuration, or the user's ZeroTier memberships.
 
-### 2.1 Primary Real-Mod Classification Results on Minecraft `26.3` Fabric (Zero Hardcoded Lists)
+### 2.1 Non-Destructive Real Host ZeroTier Discovery (Arch Linux)
+- Detected `/usr/bin/zerotier-cli` (`cliInstalled=1`), `/usr/bin/zerotier-one` (`daemonInstalled=1`), active `zerotier-one.service` (`serviceRunning=1`).
+- Accurately detected Arch Linux's `0600 zerotier-one:zerotier-one` protection on `/var/lib/zerotier-one/authtoken.secret` (`availability='Running (CLI Requires Elevation)'`, `cliPermDenied=1`) **without weakening permissions, reading `authtoken.secret`, running `sudo`, or touching any existing network memberships**.
+- Read Node ID read-only from `0644 /var/lib/zerotier-one/identity.public` and discovered live `zt*` virtual interfaces (`ztInterfaces=2`) plus real LAN interface (`lanInterfaces=1`) via `QNetworkInterface`.
 
-| Real Mod (Minecraft `26.3` Fabric) | Local JAR `environment` | Modrinth `(client, server)` | Classification (Confidence) | Recommended | Verified Behavior |
-|---|---|---|---|---|---|
-| `Sodium` (`mc26.3-0.9.4-beta.3-fabric`) | `client` | `(required, unsupported)` | **Client-Only (High)** | Excluded | Excluded from server; caught immediately when dropped into `ServerCompatibilityDialog` |
-| `Iris` (`1.12.3+26.3-fabric`) | `client` | `(required, unsupported)` | **Client-Only (High)** | Excluded | Excluded from server |
-| `ImmediatelyFast` (`1.17.1+26.3-fabric`) | `client` | `(required, unsupported)` | **Client-Only (High)** | Excluded | Excluded from server |
-| `CustomSkinLoader` (`15.1-Universal`) | `client` | `(required, unsupported)` | **Client-Only (High)** | Excluded | Excluded from server |
-| `Distant Horizons` (`3.4.0-26.3`, graphical LOD mod) | `*` | `(optional, optional)` | **Server (Client Optional) (High)** | **Included** | **Not falsely assumed client-only!** Loaded cleanly on dedicated server |
-| `Fabric API` (`0.169.0+26.3`) | `*` | `(optional, optional)` | **Server (Client Optional) (Medium)** | **Included** | Loaded cleanly on dedicated server |
-| `Lithium` (`mc26.3-0.26.5-fabric`) | `*` | `(optional, optional)` | **Server (Client Optional) (High)** | **Included** | Loaded cleanly on dedicated server |
-| `FerriteCore` (`9.0.0-fabric`) | `*` | `(optional, optional)` | **Server (Client Optional) (High)** | **Included** | Loaded cleanly on dedicated server + matched `config/ferritecore-common.toml` |
-| `Waystones` (`26.3.0.4+fabric-26.3`) | `*` | `(required, required)` | **Client & Server (High)** | **Included** | Auto-resolved & downloaded transitive server deps **`Balm` (`26.3.0.4+fabric-26.3`)** + **`Shogi` (`26.3.0.3+fabric-26.3`)** |
-| `Ambiguous Local Mod` (client entrypoint only, no `environment`, not on Modrinth) | *(none)* | *(none)* | **Unknown Environment (Low)** | Flagged (Excluded) | Conservatively flagged for user review |
+### 2.2 Separate GUI vs Supervisor Performance Benchmarks (`2.0s–2.5s` Linux `/proc` Windows)
 
-### 2.2 Full 4-Loader Mixed-Profile Dedicated Server + Real Client Multiplayer Matrix
-
-| Part | Target Loader & Version | Auto-Classification & Dependency Resolution Observed | Live Server + Client + Isolation Result |
+| Process & Workload | Measured Host CPU % | Measured Core CPU % | Resident Memory (RSS) |
 |---|---|---|---|
-| **1** | **Fabric `26.3`** (10-mod mixed profile) | Excluded 4 confirmed client-only mods (`Sodium`, `Iris`, `ImmediatelyFast`, `CustomSkinLoader`) + flagged 1 unknown local mod; included 5 server-safe mods (`Distant Horizons`, `Fabric API`, `Lithium`, `FerriteCore`, `Waystones`); auto-resolved & downloaded 2 transitive server dependencies (`Balm` + `Shogi`) | Dedicated server booted to `Done!`, responded cleanly to console commands **while launcher was hidden to tray**, **real Fabric `26.3` client joined into world**, SHA-1 client profile isolation 100% intact, graceful `stop` exited `0` — **PASS** |
-| **2** | **Fabric `1.21.1`** (7-mod mixed profile) | Excluded 4 confirmed client-only mods (`Sodium`, `Iris`, `ImmediatelyFast`, `CustomSkinLoader`); included `Fabric API`, `Lithium`, `Waystones`; auto-downloaded missing `Balm` | Dedicated server booted, **real Fabric `1.21.1` client joined**, SHA-1 client isolation verified — **PASS** |
-| **3** | **Forge `1.20.1`** (4-mod mixed profile, Managed Java 17) | Excluded 2 client-only mods (`Embeddium`, `ImmediatelyFast`); included `FerriteCore`, `Waystones`; auto-downloaded missing `Balm` | Managed Java 17 + Forge `--installServer` + `@unix_args.txt` booted, **real Forge `1.20.1` client joined**, SHA-1 client isolation verified — **PASS** |
-| **4** | **NeoForge `1.21.1`** (5-mod mixed profile, Java 21) | Excluded 2 client-only mods (`Sodium`, `ImmediatelyFast`) + caught **`Iris` (`1.8.14-beta.1+1.21.1-neoforge`) as `Incompatible (High)`** because its own `META-INF/neoforge.mods.toml` literally declares `minecraft` range `[1.21,1.21.1)` (exclusive of `1.21.1`!); included `FerriteCore`, `Waystones`; auto-downloaded missing `Balm` | NeoForge `--installServer` + `@unix_args.txt` booted, **real NeoForge `1.21.1` client joined**, SHA-1 client isolation verified — **PASS** |
+| **`hikoLauncher` GUI (Visible Idle)** | **`0.00%`** | `0.00%` | `97,108 KB` (`94.8 MB`) |
+| **`hikoLauncher` GUI (Hidden / Suspended)** | **`0.00%`** | `0.00%` | `97,108 KB` (`94.8 MB`) |
+| **`hikoServerSupervisor` (Idle, 0 servers)** | **`0.00%`** | `0.00%` | `26,416 KB` (`25.8 MB`) |
+| **`hikoServerSupervisor` (Active, hosting 2 live MC servers)** | **`0.00%`** *(≤0.11% across runs)* | `0.00%` *(≤0.42% across runs)* | `27,332 KB` (`26.7 MB`) |
+
+- **Hidden GUI Repaint Verification:** `ServerResourceGraphWidget` (CPU graph) performed exactly **`0` `paintEvent`s** over a `2.5 s` active-server monitoring window while hidden/suspended.
+
+### 2.3 Simultaneous Background Servers, Independent `ps` Cross-Check & Real Two-Process Reconnection
+
+| Verification Check | Observed Live Result | Status |
+|---|---|---|
+| **Simultaneous Vanilla `1.21.4` Server** | `PID=489827`, `5.3% host / 21.0% core`, `RSS=743.8 MiB (-Xmx 1024 MiB)`, `41` threads, explicit `/tick query` = **`20.0 TPS` / `10.8 ms/tick`** | **PASS** |
+| **Simultaneous Fabric `26.3` Server** | `PID=489829`, `0.8% host / 3.0% core`, `RSS=796.5 MiB (-Xmx 1024 MiB)`, `41` threads, explicit `/tick query` = **`20.0 TPS` / `3.6 ms/tick`** | **PASS** |
+| **Independent Linux `ps` Cross-Check** | `ps -p 489827 -o rss=,nlwp=` reported **`743.9 MiB` / `41` threads** vs `ServerMetricsService` **`743.8 MiB` / `41` threads** (**`0.0%` difference**) | **PASS** |
+| **Real Vanilla `1.21.4` Client Join** | Client (`PID=492853`) connected live into background Vanilla server; live monitoring updated **`0 → 1 / 5` (`HikoM42Player`)** | **PASS** |
+| **Complete GUI #1 Exit + OS Survival Proof** | GUI #1 (`PID=489359`) executed `Keep Servers Running & Exit` and terminated; external Python check verified `kill -0 489359` FAILED (GUI #1 dead) while `hikoServerSupervisor` (`489545`), Vanilla (`489827`), Fabric `26.3` (`489829`), and Live Client (`492853`) **ALL SURVIVED** | **PASS** |
+| **Fresh GUI #2 Reconnection** | Brand-new `hikoLauncher` (`PID=493613`) launched, auto-connected to Supervisor `489545`, restored identical PIDs (`489827`, `489829`), advancing uptime (`162s → 169s`), graph history, console history, running locks, and confirmed live client still connected (`players=1`, `clientAlive=1`) | **PASS** |
+| **Post-Reconnection Control & Graceful Stop** | Delivered live console commands to **both** reconnected servers, observed player count drop **`1 → 0`** upon client exit, gracefully stopped both servers with verified `world/level.dat` persistence, confirmed stopped metrics cleared to `0`, and cleanly stopped idle supervisor | **PASS** |
 
 ---
 
-## 3. Measured Performance, CPU % & Large-Profile Scalability Benchmarks
+## 3. Visual Polish Fixes Caught During Screenshot Inspection
 
-### 3.1 Launcher Visible vs Hidden-to-Tray CPU % & Memory (`--verify-m41`, `/proc/self/stat` + `/proc/self/status`)
-- **Visible Idle Launcher:** **`0.00%` CPU** (`RSS = 98,828 KB` / `~96.5 MB`)
-- **Hidden-to-Tray Launcher (UI refresh suspended):** **`0.00%` CPU** (`RSS = 98,832 KB` / `~96.5 MB`)
-- **Dedicated Server While Hidden:** Confirmed responsive to stdin console commands (`say hidden-launcher-server-alive`) with zero interruption while main window was hidden.
-
-### 3.2 Large-Profile Mod Classification & Dependency Planning Benchmarks (Suite 132)
-
-| Profile Size | Cold Classification | Dependency Graph Build | Warm Cached Classification | Delta VmRSS | Max Batched Provider Requests (Cold / Warm) |
-|---|---|---|---|---|---|
-| **50 mods** | `3 ms` | `0 ms` | `1 ms` | `0 KB` | `2` / `0` |
-| **100 mods** | `6 ms` | `0 ms` | `2 ms` | `0 KB` | `2` / `0` |
-| **250 mods** | `15 ms` | `0 ms` | `5 ms` | `+492 KB` | `6` / `0` |
-| **500 mods** | `30 ms` | `2 ms` | `12 ms` | `+1,676 KB` | `10` / `0` |
+Visual inspection of all 9 Stage 4.2D screenshots (`m42_01..09.png`) caught and fixed 4 UI & privacy details before final checkpointing:
+1. **Unescaped Mnemonic (`SettingsPage.cpp`):** `"Work Offline (use cached Minecraft version & mod metadata...)"` rendered `& mod` as `_mod` → escaped to `&&`.
+2. **Reactive Supervisor Status (`SettingsPage.cpp`):** Wired `Supervisor Status` label to update live on `AppState::serversChanged` (showing `Connected • PID <N> (2 active server(s))`).
+3. **ZeroTier Action Buttons Visibility (`SettingsPage.cpp`):** Adjusted `ztTable` max height (`130 px`) so `Join Network...`, `Copy Network ID`, `Copy Assigned IP`, and `Leave Selected...` remain immediately visible without scrolling.
+4. **Compact Header/Graph Layout & Privacy Redaction (`LocalServersPage.cpp`, `ServerResourceGraphWidget.h`, `VerifyM42.cpp`):** Tightened header button padding (`Force`, `Copy`) and graph minimum hints, and cleanly redacted the host Node ID, local `zt*` interface names/IPs, and LAN IP in `m42_03_settings_zerotier_network.png`.
 
 ---
 
-## 4. Visual Polish Fixes Caught During Screenshot Inspection
+## 4. Known Remaining Limitations (Honest)
 
-Visual inspection of the Stage 4.1D screenshots (`m41_01..07.png`) caught and fixed 3 real UI issues before final checkpointing:
-1. **Unescaped Mnemonic (`CreateServerWizard.cpp`):** `"Confirm & Create Server"` rendered as `Confirm _Create Server` → escaped to `"Confirm && Create Server"`.
-2. **Narrow `1024×640` Mods Toolbar Clipping (`LocalServersPage.cpp`):** Reorganized Row 1 (`Analyze Compatibility`, `Client Compatibility...`, `Missing Deps (N)`) and Row 2 (`Modrinth...`, `+ Local JAR...`, `Enable / Disable`, `Remove`, `Folder`) so every button fits cleanly at `1024×640` with zero clipping.
-3. **Table Column Breathing Room (`CreateServerWizard.cpp`, `ServerCompatibilityDialog.cpp`, `LocalServersPage.cpp`):** Hid vertical row-number gutters on analysis/audit/comparison/mods tables so `Confidence`, `Evidence / Reason`, `Notes`, and `Compatibility / Dependencies` columns remain spacious and readable.
-
----
-
-## 5. Known Remaining Limitations (Honest)
-
-- **Metadata vs Runtime Protocol Compatibility:** Client-to-server connection compatibility (`Client Compatibility...`) is intentionally diagnostic and advisory; metadata inspection cannot guarantee full runtime multiplayer network packet compatibility when mods omit or misstate metadata.
-- **Ambiguous Forge/NeoForge JARs Offline:** Forge/NeoForge JARs that omit `clientSideOnly` and are analyzed completely offline without prior cached provider metadata remain conservatively classified as `Unknown Environment` until reviewed or analyzed with cached/live provider metadata.
-- **CurseForge Live API:** Remains implemented and unit-tested, gated cleanly until the user supplies a personal CurseForge API key in **Settings → Content Sources** (zero unauthorized scraping).
-- **Online Authentication (`online-mode=true`):** Production servers default to `online-mode=true`; local offline accounts require `online-mode=false` on loopback (`127.0.0.1`) or trusted private LAN until Microsoft OAuth is implemented.
-- **Scheduled for Milestone 4.2+:** ZeroTier/LAN remote sharing, UPnP/port forwarding, detached server hosting after launcher exit, live server CPU/RAM telemetry graphs, player management UI (`ops`/`whitelist`/`bans`), scheduled backups, and Microsoft OAuth.
+- **Remote Second-Peer ZeroTier Multiplayer (Explicitly Unverified):** Non-destructive ZeroTier detection, Arch Linux `0600 authtoken.secret` permission handling, live `zt*` interface discovery, strict bind validation, and secret-free invitations were verified locally. **A live multiplayer join from a remote second peer over an authorized test ZeroTier network was NOT executed** because no authorized test ZeroTier network and second remote machine were available without modifying the user's personal ZeroTier memberships.
+- **Persistent Hosting Session Scope:** `hikoServerSupervisor` runs strictly inside the current Linux user session without root privileges or silent `loginctl enable-linger` changes. Closing or exiting `hikoLauncher` keeps dedicated servers running; logging out of the Linux desktop session or rebooting the machine terminates user-session processes.
+- **Live JVM Heap vs Process RSS:** Linux `/proc` accurately reports OS Process Resident Set Size (RSS) and configured `-Xms`/`-Xmx` bounds, not internal live JVM Eden/Old-Gen heap occupancy (which would require JMX/JVMTI instrumentation that hikoLauncher intentionally does not enable silently). The UI explicitly labels Process RSS separately from `-Xmx`.
+- **TPS/MSPT Without `/tick query`:** Modern Minecraft (`1.20.3+`) supports explicit user-triggered `/tick query`. Older versions or servers where `/tick query` is unavailable honestly display `Unavailable` rather than fabricated tick rates.
+- **Forge/NeoForge Background Hosting:** Forge `1.20.1` and NeoForge `1.21.1` server invocation (`@unix_args.txt nogui`) executes through the exact same `ServerProcessManager` owned by `hikoServerSupervisor` (already live-verified across all 4 loaders in Milestones 4.0 and 4.1; Stage 4.2D live two-process testing focused on simultaneous Vanilla `1.21.4` + Fabric `26.3`).
+- **Scheduled for Milestone 5.0+:** Microsoft OAuth device-code sign-in, scheduled world/server backups, player management UI (`ops`/`whitelist`/`bans`), and CurseForge live API verification once personal API access is configured.

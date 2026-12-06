@@ -40,7 +40,8 @@ public:
 
 protected:
     void paintEvent(QPaintEvent* event) override;
-    QSize sizeHint() const override { return {380, 148}; }
+    QSize sizeHint() const override { return {260, 144}; }
+    QSize minimumSizeHint() const override { return {200, 128}; }
 
 private:
     void onMetricsTick(const QString& serverId);

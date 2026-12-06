@@ -561,7 +561,7 @@ bool PresetService::exportPreset(const QString& presetId, const QString& destZip
     QJsonObject root;
     root.insert("format", "hikoLauncher.preset");
     root.insert("formatVersion", 1);
-    root.insert("exportedBy", "hikoLauncher/0.4.1");
+    root.insert("exportedBy", "hikoLauncher/0.4.2");
     root.insert("exportedAt", QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
     root.insert("name", p->name);
     root.insert("description", p->description);

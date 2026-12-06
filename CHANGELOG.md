@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.4.2] — 2026-12-07 — Milestone 4.2: ZeroTier Networking, Persistent Background Hosting & Real-Time Resource Monitoring
+
+### Added
+- **Real-Time Dedicated Server Resource Monitoring (`ServerMetricsService.h/.cpp`, `ServerResourceGraphWidget.h/.cpp`, `LocalServersPage.h/.cpp`):**
+  - Implemented widget-free Linux `/proc` process metrics collection in `hiko_core` tracking PID, PID-reuse-safe `startTimeTicks`, **Process Core CPU %** (`100% = 1 full core`) vs **Host Total CPU %**, **Process RSS** vs configured `-Xms`/`-Xmx` (never falsely presenting RSS or `-Xmx` as live JVM heap consumption), child process aggregation, uptime, thread count, and server filesystem free disk space.
+  - Added non-intrusive player tracking via server log parsing + local Minecraft Server List Ping (SLP) status probes (`127.0.0.1`/bound IP) and explicit user-triggered `/tick query` TPS/MSPT sampling (`Sample TPS/MSPT (/tick query)`), displaying honest `Unavailable` whenever TPS/MSPT is unmeasured (zero fabricated metrics, zero console spam).
+  - Replaced legacy fake sine-wave graph timer with bounded 1-hour (`3,600`-sample) ring buffers, debounced multi-condition resource warnings (CPU saturation, low available RAM, excessive heap allocation, low TPS / high MSPT, low disk space, simultaneous client+server memory pressure), and 4 native `QPainter` charts (**CPU Usage**, **Process RSS vs `-Xmx`**, **Server TPS**, **Tick Time (MSPT)**) in **Local Servers → Monitoring** with `1m / 5m / 15m / 1h` range selectors and **0 hidden repaints** when the GUI is hidden or minimized.
+- **Persistent Background Server Hosting (`src/supervisor/*`, `ServerSupervisorProtocol.h/.cpp`, `ServerSupervisorClient.h/.cpp`, `ServerProcessManager.*`, `MainWindow.*`, `TrayManager.*`, `MinecraftLauncherService.*`):**
+  - Built independent headless native C++20 supervisor executable **`hikoServerSupervisor`** reusing `hiko_core` with **zero `Qt6::Widgets`, `Qt6::Gui`, or `X11` dependencies** and early `SIGCHLD` normalization.
+  - Secured local IPC with a `0700` runtime directory, `0600` Unix-domain socket, Linux `SO_PEERCRED` same-user UID authentication, single-supervisor lock (`supervisor.lock`), versioned bounded (`≤1 MiB`) JSON framing, and a strict command allowlist (zero root privileges required).
+  - Added clear launcher exit choices when dedicated servers are running (**Keep Servers Running & Exit**, **Stop Servers & Exit**, **Cancel**), detached active Minecraft client sessions cleanly on `Keep Servers Running & Exit` (`detachRunningGameForGuiExit()`) so live clients stay connected across GUI exit, and implemented automatic GUI reconnection restoring server PIDs, advancing uptime, live console history, bounded resource graph history, and running-server locks.
+  - Added **Persistent Background Hosting** settings and reactive live **Supervisor Status** in **Settings → Local Servers**, plus `[Background]` badges in the system tray menu.
+- **Optional ZeroTier Private Virtual Networking & Multiplayer Workflows (`ZeroTierService.h/.cpp`, `ServerNetworkDialogs.h/.cpp`, SQLite Schema v10, `LocalServersPage.*`, `SettingsPage.*`):**
+  - Added additive transactional SQLite **schema v9 → v10** migration adding `network_mode`, `zerotier_network_id`, and `zerotier_interface` to `dedicated_servers` while preserving all existing data.
+  - Implemented non-destructive Linux ZeroTier discovery respecting Arch Linux's `0600 zerotier-one` `authtoken.secret` protection (never weakening permissions, reading `authtoken.secret`, running `sudo` automatically, or modifying user memberships), reading `0644 identity.public` and live `zt*` & LAN interfaces read-only, with explicit user-confirmed `pkexec` Join/Leave actions in **Settings → Network & ZeroTier**.
+  - Added 4-mode server network binding (**Localhost**, **LAN**, **ZeroTier**, **Manual**) with strict pre-launch bind validation (refusing silent `0.0.0.0` fallback if a configured ZeroTier/LAN IP disappears), explicit `online-mode=false` warnings when hosting beyond localhost, secret-free **`ServerInvitationDialog`** (`Share...`), and advisory **`ConnectToServerDialog`** (`Connect`) with Quick Play support (`--quickPlayMultiplayer`).
+- **Automated Tests & Live Two-Process Verification Harness (`tests/test_models.cpp`, `src/VerifyM42.h/.cpp`):**
+  - Expanded automated suite from 133 to **150 suites** (`0` compiler warnings, `0` runtime warnings).
+  - Added `--verify-m42-phase1 <dir>` and `--verify-m42-phase2 <dir>` two-process persistent background hosting, monitoring, ZeroTier discovery, and reconnection verification runners.
+
+### Fixed
+- Fixed UI polish & privacy items caught by visual inspection (`SettingsPage` `&&` Work Offline mnemonic escaping, reactive Supervisor Status label, `ztTable` max height keeping ZeroTier buttons visible, compact `LocalServersPage` header buttons & `ServerResourceGraphWidget` minimum hints, minimized-window UI suspension, and clean screenshot redaction of local Node ID / `zt*` & LAN IPs).
+
+### Verified Live (Arch Linux / KohikoDE — 9 Visually Inspected Screenshots)
+- Verified separate idle & active performance: `hikoLauncher` Visible Idle **`0.00%` host CPU** (`94.8 MB` RSS), Hidden Idle **`0.00%` host CPU** (`94.8 MB` RSS), `hikoServerSupervisor` Idle **`0.00%` host CPU** (`25.8 MB` RSS), Active supervising 2 live Minecraft servers **`0.00%`–`0.11%` host CPU** (`26.7 MB` RSS), and **`0` hidden graph repaints** over `2.5 s`.
+- Verified real simultaneous **Vanilla `1.21.4`** (`743.8 MiB` RSS vs independent `ps` `743.9 MiB` = `0.0%` diff, `41/41` threads, `20.0 TPS` / `10.8 ms/tick`) and **Fabric `26.3`** (`796.5 MiB` RSS, `41` threads, `20.0 TPS` / `3.6 ms/tick`) background servers + live connected **Vanilla `1.21.4` client** surviving complete GUI #1 termination and reconnecting seamlessly in fresh GUI #2 with preserved PIDs, advancing uptime, restored graph & console history, live command delivery, and graceful shutdown.
+- Verified non-destructive Arch Linux ZeroTier discovery (`zerotier-one` active, `0600 authtoken.secret` respected, `2` live `zt*` interfaces + `1` LAN interface discovered read-only). *Honest limitation:* remote second-peer WAN ZeroTier multiplayer was not live-tested due to absence of an authorized test ZeroTier network + remote second host.
+- Independently extracted `archives/hikoLauncher-milestone4.2-src.tar.gz` into a clean directory and verified full clean CMake/Ninja build (0 warnings, both binaries) and `150/150` passing automated tests.
+- Archived all 9 verified screenshots in `archives/screenshots-m4.2/`.
+
 ## [0.4.1] — 2026-12-06 — Milestone 4.1: Automatic Server Mod Classification, Dependency Resolution & Compatibility Validation
 
 ### Added

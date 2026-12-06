@@ -190,6 +190,19 @@ MinecraftLauncherService::~MinecraftLauncherService() {
     closeGameLogFile();
 }
 
+void MinecraftLauncherService::detachRunningGameForGuiExit() {
+    m_readinessFallbackTimer.stop();
+    if (m_gameProcess) {
+        m_gameProcess->disconnect();
+        m_gameProcess->setParent(nullptr);
+        // Intentionally release without calling ~QProcess() (which would kill the child)
+        // right before GUI process exit; OS reclaims process memory immediately while
+        // the live Minecraft JVM stays alive and connected to the background server.
+        m_gameProcess = nullptr;
+    }
+    closeGameLogFile();
+}
+
 const QVector<LogEntry>& MinecraftLauncherService::gameLogsForProfile(const QString& profileId) const {
     const auto it = m_profileGameLogs.constFind(profileId);
     return (it != m_profileGameLogs.constEnd()) ? it.value() : m_emptyLogs;
@@ -397,7 +410,7 @@ void MinecraftLauncherService::stepLoadOrFetchVersionJson() {
     QNetworkRequest req((QUrl(manifestEntry->url)));
     req.setTransferTimeout(20000);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.4.1");
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.4.2");
 
     const QString expectedSha1 = manifestEntry->sha1;
     m_metaReply = m_nam.get(req);
@@ -601,7 +614,7 @@ void MinecraftLauncherService::stepLoadOrFetchAssetIndex() {
     QNetworkRequest req((QUrl(ai.url)));
     req.setTransferTimeout(20000);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.4.1");
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.4.2");
 
     m_metaReply = m_nam.get(req);
     connect(m_metaReply, &QNetworkReply::finished, this, [this, ai, indexPath]() {

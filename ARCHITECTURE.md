@@ -1,8 +1,10 @@
 # hikoLauncher — Architecture Document
 
-## 1. Current Architecture Overview (`v0.4.1`, Milestone 4.1)
+## 1. Current Architecture Overview (`v0.4.2`, Milestone 4.2)
 
-`hikoLauncher` separates all non-UI business logic, persistence, networking, archive inspection, dependency solving, evidence-based server mod classification, server compatibility planning & startup failure diagnostics, modpack/preset engines, process launching, skin geometry/management, tray visibility policy, and dedicated server management into a strictly widget-free **`hiko_core`** static library (`Qt6::Core + Qt6::Sql + Qt6::Network + zlib + minizip`; **zero `Qt6::Widgets` and zero `Qt6::Gui`**), consumed by a native **Qt 6 Widgets** frontend (`hikoLauncher`) with **4 permanent top-level tabs**, **native Linux system tray integration**, **zero web views**, and **zero AI heuristics**.
+`hikoLauncher` separates all non-UI business logic, persistence, networking, archive inspection, dependency solving, evidence-based server mod classification, server compatibility planning & startup failure diagnostics, Linux `/proc` server resource monitoring, authenticated supervisor IPC, non-destructive ZeroTier networking, modpack/preset engines, process launching, skin geometry/management, tray visibility policy, and dedicated server management into a strictly widget-free **`hiko_core`** static library (`Qt6::Core + Qt6::Sql + Qt6::Network + zlib + minizip`; **zero `Qt6::Widgets` and zero `Qt6::Gui`**), consumed by TWO native executables:
+- **`hikoLauncher`** — Native **Qt 6 Widgets** desktop frontend with **4 permanent top-level tabs**, **native Linux system tray integration**, **zero web views**, and **zero AI heuristics**.
+- **`hikoServerSupervisor`** — Independent headless C++20 background server supervisor (`Qt6::Core + Qt6::Sql + Qt6::Network` via `hiko_core`; **zero `Qt6::Widgets`, zero `Qt6::Gui`, and zero `X11`**) owning dedicated server processes independently of the launcher GUI lifecycle.
 
 ```text
 hikoLauncher/
@@ -16,22 +18,30 @@ hikoLauncher/
 │   └── install-desktop-entry.sh          # No-sudo user-local desktop entry & icon installer
 ├── src/
 │   ├── main.cpp                          # Early SIGCHLD normalization BEFORE QApplication, CLI verification flags
+│   ├── VerifyM42.h / .cpp                # Stage 4.2D two-process persistent hosting, monitoring, ZeroTier & reconnection harness (--verify-m42-phase1 / --verify-m42-phase2)
 │   ├── VerifyM41.h / .cpp                # Stage 4.1D real-mod classification, 4-loader server/client, CPU % & GUI harness (--verify-m41 / --verify-m41-gui)
 │   ├── VerifyM40D.h / .cpp               # Stage 4.0D multi-loader dedicated server, real multiplayer & isolation harness (--verify-m40d)
 │   ├── VerifyM40A.h / .cpp               # Stage 4.0A native KohikoDE system tray & no-tray fallback harness (--verify-tray / --verify-tray-notray)
 │   ├── VerifyM34.h / .cpp                # Milestone 3.4 live verification harness (--verify-m34)
 │   ├── VerifyM33.h / .cpp                # Milestone 3.3 live verification harness (--verify-m33)
+│   ├── supervisor/                       # Headless hikoServerSupervisor executable (ZERO Qt6::Widgets / Qt6::Gui / X11)
+│   │   ├── main_supervisor.cpp           # Early SIGCHLD normalization, QCoreApplication, single-instance lock, clean SIGTERM/SIGINT shutdown
+│   │   └── ServerSupervisorDaemon.h/.cpp # Authenticated QLocalServer (0700 dir / 0600 sock / SO_PEERCRED UID auth), ServerProcessManager & ServerMetricsService owner, live event broadcast, idle exit
 │   ├── core/                             # hiko_core (ZERO Qt6::Widgets / Qt6::Gui)
+│   │   ├── ServerMetricsService.h / .cpp # Linux /proc CPU/RSS/uptime/threads/disk collector (PID-reuse safe), log+SLP player tracking, explicit /tick query TPS/MSPT, 1h bounded ring buffers, debounced resource warnings
+│   │   ├── ServerSupervisorProtocol.*    # Versioned bounded (<=1 MiB) JSON framing, strict command allowlist, Linux SO_PEERCRED UID authentication & 0700/0600 socket helpers
+│   │   ├── ServerSupervisorClient.*      # GUI-side QLocalSocket IPC client, on-demand headless supervisor spawn, reconnection state hydration, clean disconnect
+│   │   ├── ZeroTierService.h / .cpp      # Non-destructive Linux ZeroTier discovery (Arch 0600 authtoken.secret handling, read-only identity.public + zt* & LAN interfaces), 16-hex validation, pkexec Join/Leave, strict bind resolution
 │   │   ├── ServerModClassifier.h / .cpp  # Evidence-based server mod classifier (8 outcomes, 3 confidence levels, contradiction exposure, zero hardcoded lists) + async batched ServerModClassificationCoordinator
 │   │   ├── ServerCompatibilityService.*  # Environment-aware server dependency planner, safe config recommender, existing server audit/repair, advisory client-server compatibility, 9-category startup diagnostics, journaled transactional executor & startup recovery
 │   │   ├── TrayVisibilityPolicy.h        # Pure widget-free state machine for gameplay auto-hide, multi-game tracking, manual restore respect, no-tray fallback & active-op close protection
-│   │   ├── ServerModels.h                # DedicatedServerRecord (Schema v9), ServerPropertiesDocument, ServerWorldInspection, ProfileModCopyCandidate, ServerConsoleLine, ServerLaunchCommand
-│   │   ├── ServerRepository.h / .cpp     # SQLite dedicated_servers CRUD, rename without moving dir, deep duplicate, metadata-only vs delete-files removal, interrupted-install recovery
+│   │   ├── ServerModels.h                # DedicatedServerRecord (Schema v10 with network_mode/zerotier_*), ServerPropertiesDocument, ServerWorldInspection, ProfileModCopyCandidate, ServerConsoleLine, ServerLaunchCommand
+│   │   ├── ServerRepository.h / .cpp     # SQLite dedicated_servers CRUD (Schema v10), rename without moving dir, deep duplicate, metadata-only vs delete-files removal, interrupted-install recovery
 │   │   ├── ServerConfigService.h / .cpp  # Round-trip server.properties (comments + unknown keys), explicit EULA read/write, QTcpServer port check, world inspect/downgrade guard/copy/ZIP export, safe profile config listing, server mod management
 │   │   ├── ServerInstallerService.*      # Official Vanilla server.jar, Fabric server launcher, Forge & NeoForge --installServer processor runner + unix_args.txt verification, rollback preserving worlds/configs
-│   │   ├── ServerProcessManager.*        # Multi-server QProcess lifecycle, structured @unix_args.txt launch, Done! readiness detection, stdin console (1,500-line ring buffer + full disk logs), graceful stop & single-PID force-kill
+│   │   ├── ServerProcessManager.*        # Multi-server lifecycle (delegates to hikoServerSupervisor when enabled, or in-process fallback), structured @unix_args.txt launch, ZeroTier/LAN strict bind validation, Done! readiness, stdin console, graceful stop & single-PID force-kill
 │   │   ├── ProcessSignalGuard.h / .cpp   # POSIX SIGCHLD normalization (SIG_IGN/SA_NOCLDWAIT/blocked -> SIG_DFL unblocked) & QProcess failure diagnostics
-│   │   ├── Models.h                      # Core domain models (profiles, local content + LocalModEnvironmentMetadata, skins/SkinSource, accounts, tasks)
+│   │   ├── Models.h                      # Core domain models (profiles, local content + LocalModEnvironmentMetadata, skins/SkinSource, accounts, BackgroundHostingPreferences, tasks)
 │   │   ├── SkinModelGeometry.h           # Widget-free exact Minecraft Java Edition PlayerModel geometry (32u tall) & ModelPart$Cube 6-face UV mapping
 │   │   ├── LocalSkinService.h / .cpp     # Pure-zlib PNG validator, 64x32->64x64 Mojang UV converter, 9-character official default skin extraction from local/Mojang client JARs, Mojang DefaultPlayerSkin UUID hash, atomic skins/ storage, CustomSkinLoader sync
 │   │   ├── ContentArchiveReader.h / .cpp # Bounded minizip ZIP reader/writer + in-memory nested ZIP reader (unzOpen2_64) + zlib GZip + Minecraft level.dat NBT parser
@@ -49,16 +59,16 @@ hikoLauncher/
 │   │   ├── DownloadManager.h / .cpp      # Bounded-concurrency async downloader (streaming SHA-1 + SHA-512, custom headers, safe destructor cleanup)
 │   │   ├── MinecraftVersionService / LoaderMetadataService / ForgeInstallerProcessor / MinecraftLaunchBuilder / MinecraftLauncherService
 │   │   ├── JavaRuntimeService / JavaInstallerService / ArchiveExtractor / ProfileRepository / AccountRepository / LaunchConfig / DirectoryOpener
-│   │   ├── DataPaths.h / .cpp            # Isolated XDG layout including serversDir(), serverRootDir(), serverRuntimeDir(), serverStagingDir(), sharedVersionServerJarPath(), skinsDir(), defaultSkinsDir(), modpackStagingDir(), contentStagingDir(), contentJournalsDir()
-│   │   ├── Database.h / .cpp             # Versioned SQLite engine (schema v9), WAL, PRAGMA quick_check, additive v1->v9 migrations
-│   │   └── AppState.h / .cpp             # Reactive central state coordinator (clients + servers + ServerCompatibilityService + startup journal recovery + UI tray suspension)
+│   │   ├── DataPaths.h / .cpp            # Isolated XDG layout including runtimeDir() (0700), supervisorSocketPath(), supervisorLockPath(), serversDir(), sharedVersionServerJarPath(), skinsDir(), modpackStagingDir(), contentJournalsDir()
+│   │   ├── Database.h / .cpp             # Versioned SQLite engine (schema v10), WAL, PRAGMA quick_check, additive v1->v10 migrations
+│   │   └── AppState.h / .cpp             # Reactive central state coordinator (clients + servers + supervisor auto-reconnect + metrics + ZeroTier + startup journal recovery + UI tray suspension)
 │   ├── theme/                            # Dark (default), Light, System themes + QSS
-│   ├── widgets/                          # TrayManager (native QSystemTrayIcon), SkinPreviewWidget, IconFactory, ProfileMediaManager, Badge, LogViewerWidget, etc.
-│   ├── dialogs/                          # CreateServerWizard (3-mode + auto mod classification & plan confirmation), ServerCompatibilityDialog, ClientServerCompatDialog, AccountSkinDialog, MissingDependenciesDialog, DependencyDialog, ContentUpdateDialog, ContentDetailDialog, ModpackInstallDialog, ProfileExportDialog, TemplateEditorDialog, InstanceVersionEditorDialog, etc.
+│   ├── widgets/                          # TrayManager (native QSystemTrayIcon), ServerResourceGraphWidget (native QPainter CPU/RSS/TPS/MSPT charts), SkinPreviewWidget, IconFactory, ProfileMediaManager, Badge, LogViewerWidget, etc.
+│   ├── dialogs/                          # CreateServerWizard, ServerCompatibilityDialog, ClientServerCompatDialog, ServerNetworkDialogs (ServerInvitationDialog + ConnectToServerDialog), AccountSkinDialog, MissingDependenciesDialog, DependencyDialog, ContentUpdateDialog, etc.
 │   ├── pages/                            # ONLY 4 permanent top-level pages (HomePlayPage, ContentBrowserPage, LocalServersPage, SettingsPage)
-│   └── mainwindow/                       # 4-tab sidebar + persistent bottom launch panel + native tray lifecycle wiring
+│   └── mainwindow/                       # 4-tab sidebar + persistent bottom launch panel + native tray lifecycle + persistent server exit prompt wiring
 └── tests/
-    └── test_models.cpp                   # 133-suite automated test suite + 180-file & 50/100/250/500-mod benchmarks
+    └── test_models.cpp                   # 150-suite automated test suite + 180-file & 50/100/250/500-mod benchmarks
 ```
 
 ---
@@ -191,13 +201,76 @@ hikoLauncher/
 
 ---
 
-## 9. Upstream Technical References & Attribution
+## 9. Real-Time Server Resource Monitoring (`ServerMetricsService`, `ServerResourceGraphWidget`, `v0.4.2`)
+
+- **Widget-Free Linux `/proc` Collector (`ServerMetricsService` in `hiko_core`):**
+  - Samples real Linux process metrics at `1 Hz` while servers are running (`0` sampling overhead when no servers are running) using `/proc/<pid>/stat`, `/proc/<pid>/status`, `/proc/stat`, `/proc/meminfo`, and `QStorageInfo` on the server directory.
+  - **PID-Reuse Safety:** Records the kernel process `startTimeTicks` (field 22 of `/proc/<pid>/stat`) on process attachment and validates it on every tick so a recycled OS PID can never silently contaminate a stopped server's metrics.
+  - **Child Process Aggregation:** Traverses `/proc/<pid>/task/*/children` (bounded) so helper subprocesses spawned by a server are accounted for in CPU and RSS totals.
+  - **Exact Metric Definitions (Never Conflated):**
+    - **Process Core CPU %:** `Δ(utime + stime + child_cpu) / Δ(wall_ticks) × 100%`, where `100%` represents one fully occupied logical CPU core (up to `400%` on a 4-thread CPU like AMD Ryzen 3 3200G).
+    - **Host Total CPU %:** `Process Core CPU % / logicalCoreCount` (clamped `0..100%`), representing the fraction of total machine compute capacity.
+    - **Process RSS (MiB):** OS Resident Set Size (`VmRSS` from `/proc/<pid>/status`), explicitly labeled as process memory and **never** presented as live JVM heap consumption.
+    - **Configured `-Xms` / `-Xmx` (MiB):** Configured JVM heap bounds shown as a reference line on the RSS chart (explicitly noting that `-Xmx` is a configured ceiling, not proof of live heap usage).
+    - **Live JVM Heap:** Marked unavailable unless an explicit instrumentation interface exists (hikoLauncher never silently enables public JMX or RCON).
+  - **Server Performance & Player Tracking:**
+    - Tracks player joins/leaves and `max-players` non-intrusively from server stdout logs supplemented by local Minecraft Server List Ping (SLP) status probes against the bound local/ZeroTier address.
+    - Supports explicit user-initiated **`Sample TPS/MSPT (/tick query)`** (`Minecraft 1.20.3+` Vanilla/Fabric/Forge/NeoForge) without periodic console spam; whenever TPS/MSPT has not been legitimately measured, both KPI cards and graphs display **`Unavailable`** honestly rather than fabricated values.
+  - **Bounded Memory & Zero Hidden Repaints:**
+    - Retains strictly bounded 1-hour (`3,600`-sample) circular ring buffers per server (viewable at `1m`, `5m`, `15m`, and `1h` intervals).
+    - Evaluates debounced resource warnings (sustained CPU saturation, low system available RAM, excessive heap allocation, low TPS / high MSPT when actually measured, low disk space, and simultaneous client + server RAM pressure) without ever auto-killing a server or auto-mutating JVM flags.
+    - `ServerResourceGraphWidget` uses lightweight native `QPainter` rendering (zero Qt WebEngine or charting frameworks) and skips all repaints when hidden, minimized, or when another page/tab is active (`0` hidden repaints verified over `2.5 s`).
+
+---
+
+## 10. Persistent Background Hosting & Supervisor Architecture (`hikoServerSupervisor`, `v0.4.2`)
+
+### Architectural Decision & Alternatives Considered
+- **Chosen Architecture:** A dedicated, lightweight, headless C++20 native executable (**`hikoServerSupervisor`**) reusing `hiko_core` (`Qt6::Core + Qt6::Sql + Qt6::Network`; zero `Qt6::Widgets`, zero `Qt6::Gui`, zero `X11`) paired with an authenticated per-`dataDir` local Unix-domain socket.
+- **Alternatives Considered & Rejected:**
+  - *`systemd --user` transient/persistent units:* Fragile across non-systemd or minimal X11 sessions, complicates `--data-dir` isolation for testing, and requires silently enabling `loginctl enable-linger` (which alters OS session policy without consent).
+  - *Detached shell scripts / `nohup` / `screen` / `tmux`:* Brittle process lifecycle tracking, poor stdout/stdin multiplexing, zombie/orphan hazards, and weak access control.
+  - *Containers (Docker/Podman):* Heavy runtime overhead unacceptable on a 16 GB desktop hosting client + server simultaneously.
+  - *Keeping the GUI process alive hidden in tray:* Not true persistent hosting — exiting the GUI still terminates servers and retains `~95 MB` of Qt Widgets/X11 memory instead of `~26 MB` headless.
+
+### Process Ownership, Security & IPC Protocol (`ServerSupervisorProtocol`)
+- **Single-Supervisor Lock:** Acquires an exclusive `QLockFile` (`<dataRoot>/runtime/supervisor.lock`) per data directory so only one supervisor owns dedicated servers for a given data root; simultaneous GUI + supervisor ownership is prevented by `ServerProcessManager` delegation.
+- **Early `SIGCHLD` Normalization:** `src/supervisor/main_supervisor.cpp` invokes `ProcessSignalGuard::normalizeSigchldForChildProcesses()` before `QCoreApplication` initialization so Qt's `QProcess` child reaping works reliably with zero zombie processes and zero competing handlers.
+- **Authenticated Local Unix-Domain Socket:**
+  - Runtime directory created strictly with `0700` permissions; Unix socket (`<dataRoot>/runtime/supervisor.sock`) set to `0600`.
+  - Every incoming client connection is authenticated using Linux **`SO_PEERCRED`** (`getsockopt(fd, SOL_SOCKET, SO_PEERCRED, ...)`), immediately rejecting any peer whose `cred.uid != geteuid()`.
+  - Framed binary length-prefixed JSON protocol (`v1`), capped at `≤1 MiB` per frame, with a strict command allowlist (`hello`, `list_servers`, `start_server`, `stop_server`, `restart_server`, `force_stop_server`, `send_command`, `request_tps_sample`, `get_logs`, `get_metrics_history`, `shutdown_if_idle`) — zero arbitrary shell execution or public network listener.
+- **Launcher Exit, Client Survival & Reconnection:**
+  - Closing `hikoLauncher` with active servers presents explicit choices (**Keep Servers Running & Exit**, **Stop Servers & Exit**, **Cancel**), configurable in **Settings → Local Servers**.
+  - On **Keep Servers Running & Exit**, `hikoLauncher` disconnects cleanly from the Unix socket without stopping servers and detaches any running Minecraft client (`MinecraftLauncherService::detachRunningGameForGuiExit()`) so active multiplayer sessions stay connected across GUI exit.
+  - On relaunch, `AppState` discovers the live socket, reconnects securely, hydrates active server states, PIDs, `startTimeTicks`, advancing uptime, bounded recent console logs, bounded 1-hour metric history, and running-server modification locks.
+  - **Explicit OS Session Scope:** Servers survive complete `hikoLauncher` GUI exit within the current Linux user session; logging out of the desktop session or rebooting terminates user-session processes (hikoLauncher never silently installs OS autostart or enables systemd lingering).
+
+---
+
+## 11. Optional ZeroTier Integration & Safe Server Networking (`ZeroTierService`, Schema v10, `v0.4.2`)
+
+- **Strictly Optional & Non-Destructive Discovery (`ZeroTierService` in `hiko_core`):**
+  - Localhost (`127.0.0.1`) and LAN hosting work identically when ZeroTier is absent or unused.
+  - Inspects `/usr/bin/zerotier-cli`, `/usr/bin/zerotier-one`, systemd service state, `0644 /var/lib/zerotier-one/identity.public` (read-only Node ID), and live `QNetworkInterface` `zt*` / LAN interfaces **without ever modifying existing network memberships, weakening `/var/lib/zerotier-one/authtoken.secret` (`0600 zerotier-one:zerotier-one`) permissions, reading `authtoken.secret`, or running `sudo` automatically**.
+  - When unprivileged `zerotier-cli` returns permission denied (standard Arch Linux hardening), `ZeroTierService` honestly classifies `Running (CLI Requires Elevation)`, surfaces discovered `zt*` interfaces/IPs read-only, explains the permission model clearly in **Settings → Network & ZeroTier**, and requires explicit user confirmation before invoking `pkexec zerotier-cli join|leave <16-hex-id>` (or instructs the user how to run it in a terminal).
+  - Network creation and member authorization remain exclusively on official **ZeroTier Central** (`https://my.zerotier.com`) — hikoLauncher never requests ZeroTier Central API tokens or credentials.
+- **Additive SQLite Schema Migration (`v9 → v10`) & Strict Bind Validation:**
+  - Adds `network_mode` (`localhost` | `lan` | `zerotier` | `manual`, defaulting to `localhost`), `zerotier_network_id`, and `zerotier_interface` to `dedicated_servers`.
+  - Pre-launch bind validation resolves the configured interface IP and **refuses to start with a clear error rather than silently falling back to `0.0.0.0`** if a configured ZeroTier or LAN IP disappears.
+  - Hosting beyond `127.0.0.1` with `online-mode=false` triggers explicit security warnings explaining offline authentication exposure.
+- **Secret-Free Invitations & Advisory Quick Play (`ServerNetworkDialogs`):**
+  - `ServerInvitationDialog` (`Share...`) generates a clean, copyable invitation (server name, MC version, loader, network mode, IP:port, ZeroTier Network ID if applicable, auth mode notice, mod summary) strictly omitting any tokens, `authtoken.secret`, host paths, or credentials.
+  - `ConnectToServerDialog` (`Connect`) lets the player choose a client profile, reviews advisory client-server mod compatibility, and launches directly via `--quickPlayMultiplayer` (Minecraft `1.20+`) or copies the address cleanly.
+
+---
+
+## 12. Upstream Technical References & Attribution
 
 Official **Prism Launcher** (`https://github.com/PrismLauncher/PrismLauncher`, GPL-3.0-only, with MultiMC Apache-2.0 heritage) commits `5c7ad67daa624687dc9a2e798f498af0082216fb`, `19b7e82232d4993633a6075bd77506efec4cf298`, and `da6a4bb22b831e35ef7290f608e6a38c40039c4c` were studied in read-only checkouts (removed after study). Zero Prism credentials, API secrets, or verbatim upstream source files were copied into `hikoLauncher`. Optional in-game local skin rendering integrates with **CustomSkinLoader** (`https://github.com/xfl03/MCCustomSkinLoader`, GPL-3.0-only).
 
 ---
 
-## 10. Next Milestones (Milestone 4.2+)
+## 13. Next Milestones (Milestone 5.0+)
 
-- **Milestone 4.2:** ZeroTier/LAN remote hosting helpers, real-time server CPU/RAM telemetry graphs, player management UI (`ops`/`whitelist`/`bans`), scheduled backups, and optional detached hosting.
-- **Future:** Microsoft OAuth device-code authentication and CurseForge live API verification once official API access is granted.
+- **Milestone 5.0+:** Microsoft OAuth device-code authentication, player management UI (`ops.json`/`whitelist.json`/`banned-players.json`), scheduled local server/world backups, and CurseForge live API verification once personal API access is configured.

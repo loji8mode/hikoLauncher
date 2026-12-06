@@ -590,6 +590,9 @@ void MainWindow::requestQuitWithConfirmation() {
     }
     if (keepBgServers) {
         m_state->serverSupervisorClient().disconnectCleanly();
+        if (m_state->launcherService().hasStartedGameProcess()) {
+            m_state->launcherService().detachRunningGameForGuiExit();
+        }
     } else {
         m_state->stopAllDedicatedServersGracefully();
     }
@@ -603,6 +606,9 @@ void MainWindow::requestQuitWithConfirmation() {
 void MainWindow::changeEvent(QEvent* event) {
     QMainWindow::changeEvent(event);
     if (event && event->type() == QEvent::WindowStateChange) {
+        if (m_state && !isHidden()) {
+            m_state->setUiSuspendedForTray(isMinimized());
+        }
         if (isMinimized()) {
             if (m_ignoreNextMinimizeEvent) {
                 m_ignoreNextMinimizeEvent = false;
@@ -667,6 +673,9 @@ void MainWindow::closeEvent(QCloseEvent* event) {
 
     if (keepBgServers) {
         m_state->serverSupervisorClient().disconnectCleanly();
+        if (m_state->launcherService().hasStartedGameProcess()) {
+            m_state->launcherService().detachRunningGameForGuiExit();
+        }
     } else {
         m_state->stopAllDedicatedServersGracefully();
     }

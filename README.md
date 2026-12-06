@@ -2,32 +2,38 @@
 
 **hikoLauncher** is a lightweight, native, Linux-first Minecraft launcher written in **C++20** and **Qt 6 Widgets**.
 
-Its goal is to combine streamlined Minecraft launching with unified profile management, real Fabric/Forge/NeoForge mod loader support, real local installed-content management, simultaneous multi-source online content browsing, deterministic automatic dependency resolution, safe compatible updates, modpack & preset management, accurate 3D Minecraft skin rendering, native Linux system tray integration, and integrated local dedicated Minecraft server hosting with automatic evidence-based server mod classification — without ads, news feeds, Electron wrappers, web views, or AI assistants.
+Its goal is to combine streamlined Minecraft launching with unified profile management, real Fabric/Forge/NeoForge mod loader support, real local installed-content management, simultaneous multi-source online content browsing, deterministic automatic dependency resolution, safe compatible updates, modpack & preset management, accurate 3D Minecraft skin rendering, native Linux system tray integration, and integrated local dedicated Minecraft server hosting with evidence-based mod classification, real-time Linux resource monitoring, persistent headless background supervision, and optional ZeroTier private virtual networking — without ads, news feeds, Electron wrappers, web views, or AI assistants.
 
-## Current Milestone — Automatic Server Mod Classification, Dependency Resolution & Compatibility Validation (`v0.4.1`, Milestone 4.1)
+## Current Milestone — ZeroTier Networking, Persistent Background Hosting & Real-Time Resource Monitoring (`v0.4.2`, Milestone 4.2)
 
-Milestone 4.1 upgrades local dedicated server creation and management so users can turn any modded client profile into a clean, working dedicated server without manually researching every installed mod — while preserving the approved **4-tab** Qt 6 Widgets GUI and all existing client functionality:
+Milestone 4.2 transforms hikoLauncher's local dedicated servers into a complete, lightweight Linux self-hosting environment while preserving the approved **4-tab** Qt 6 Widgets GUI and all previously verified client and dedicated server features:
 
 1. **Home / Play** — Real SQLite-backed unified profile library (Vanilla, Fabric, Forge, NeoForge, and Modpack profiles), live synced mod/world/resource-pack/shader counts, validated custom icons/covers, safe duplication & deletion, `Import` / `Export Profile...` (`.hikoprofile.zip` and `.mrpack`), **Verify / Repair Minecraft Files**, **View Game Logs...**, and persistent Bottom Launch Panel with authentic default or custom skin head avatar, real **Install & Play / Play / Cancel / Stop Game**, live **Downloads** queue, and automatic hiding into the native Linux system tray once Minecraft starts.
 2. **Browse** — Independent destination profile selector persisted separately from Home, `+ New Profile`, right-eliding **Preset** selector (`Apply` + `Presets ▾`), **Repo / URL...** button, debounced live online search across **Modrinth** (and **CurseForge** when configured with a personal API key), compatibility filtering, async thumbnails (`RemoteMediaCache`), native **Project Details**, **Automatic Dependency Resolution & Transactional Install Preview**, **Modpack Installation**, and the independent right-side **Installed Content** panel with **`Install Missing Dependencies (N)`**, **`Check Updates`**, **`Update All (N)`**, **`[Pinned]`**, and release-channel controls.
-3. **Local Servers** — Real, independent local dedicated Minecraft server management with **Evidence-Based Mod Classification & Compatibility Validation (`v0.4.1`)**:
-   - **Evidence-Based Server Mod Classification (`ServerModClassifier`):** Zero hardcoded mod lists. Statically inspects Fabric (`fabric.mod.json` `environment`, entrypoints, mixin configs, `depends`/`breaks`/`conflicts`, `provides`, nested `jars`) and Forge/NeoForge (`mods.toml`/`neoforge.mods.toml` `clientSideOnly`, advisory `displayTest`, dependency `side`/`type`, `jarjar`) JAR metadata combined with batched, hash-verified, cached **Modrinth** provider metadata (`POST /v2/version_files` + `GET /v2/projects?ids=[...]`, ≤100 per request, offline-capable). Classifies every mod into one of **8 explicit outcomes** (`ConfirmedClientOnly`, `ConfirmedServerOnly`, `ClientAndServerCompatible`, `ServerCompatibleClientOptional`, `EmbeddedDependency`, `UnknownEnvironment`, `Incompatible`, `Conflicting`) with confidence (`High`/`Medium`/`Low`), structured evidence audit trails, and conservative handling of contradictory or ambiguous evidence.
-   - **3 Creation Modes (`CreateServerWizard`):**
-     - **Create New Server from Scratch** (Vanilla, Fabric, Forge, NeoForge),
-     - **Create from Existing Client Profile (Automatic Mod Analysis)** — 7-column analysis table, 7 filters (`All Mods`, `Included`, `Excluded`, `Client-Only`, `Unknown`, `Conflicts`, `Missing Dependencies`), quick actions (`Select Recommended`, `Exclude Client-Only`, `Review Unknown`, `Resolve Missing Deps`, `Re-Analyze`), environment-aware server dependency resolution (auto-downloading missing server dependencies like `Balm`/`Shogi` without modifying the source profile), safe mod-linked config recommendations, manual override warnings, full **Step 3 Installation Plan Confirmation** (copied files, provider downloads, excluded client-only mods, storage/download estimates), and journaled transactional execution with crash recovery,
-     - **Create from Existing World** (from a hikoLauncher profile world, local folder, or `.zip` archive with NBT `level.dat` inspection, version/dimension detection, and explicit unsafe-downgrade warnings).
-   - **Independent Server Audit, Advisory Client Compatibility & Startup Diagnostics (`ServerCompatibilityDialog`, `ClientServerCompatDialog`, `LocalServersPage`):**
-     - **`Analyze Compatibility`** audits any existing dedicated server for accidentally installed client-only mods, missing/disabled dependencies, duplicates, version/loader mismatches, and unknown environments, proposing an explicit confirmed repair plan (blocked while server is running).
-     - **`Client Compatibility...`** provides diagnostic, advisory comparison between a selected client profile and a dedicated server (distinguishing matching common mods, client-only mods OK on client only, server-only mods OK on server only, version differences, and missing required mods without ever mutating client content).
-     - **Server Startup Failure Diagnostics:** Detects client-only mod crashes (`NoClassDefFoundError` / `InvalidEnvironmentException`), missing mods/dependencies, duplicate mod IDs, incompatible Java versions, port binding conflicts, memory errors, EULA rejections, and world/mod errors in server logs with one-click recovery actions.
-   - **Official Dedicated Server Installation & Supervision (`ServerInstallerService`, `ServerProcessManager`):** Official Mojang `server.jar` (SHA-1 verified), official Fabric server launcher (`fabric-server-launch.jar`), and official Forge/NeoForge `--installServer` processors (`@unix_args.txt nogui`); explicit Minecraft EULA (`https://aka.ms/MinecraftEULA`); loopback-only `127.0.0.1` + `online-mode=true` defaults; `QTcpServer` port conflict checks; round-trip `server.properties` preserving comments/unknown keys; bounded `1,500`-line console ring buffer + disk logs; Worlds management; and independent Server Mods management.
-4. **Settings** — Two-pane 15-category Settings featuring **General** (5 native Linux System Tray Integration preferences), **Accounts** (authentic 9-character default skins, perspective-correct Z-buffered 3D preview, custom PNG/HTTPS skins, optional `CustomSkinLoader` sync), **Java & Performance** (non-blocking Linux JVM discovery + verified Adoptium Temurin installer), and **Content Sources, Network & Storage** (`Schema v9 (Healthy)`, optional `0600` CurseForge API key, Offline Mode, staging cleanup, KohikoDE-safe `DirectoryOpener`).
+3. **Local Servers** — Real, independent local dedicated Minecraft server management with **Real-Time Monitoring, Persistent Background Hosting & ZeroTier Integration (`v0.4.2`)**:
+   - **Native Real-Time Linux Resource Monitoring (`ServerMetricsService`, `ServerResourceGraphWidget`, Tab 7 `Monitoring`):**
+     - Collects live Linux `/proc` process metrics (`PID`, PID-reuse-safe `startTimeTicks`, **Process Core CPU %** where `100% = 1 core` vs **Host Total CPU %**, **Process RSS** vs configured `-Xmx` — never falsely equating RSS or `-Xmx` with live JVM heap usage — uptime, thread count, and server filesystem free disk space).
+     - Tracks connected players non-intrusively via server log parsing + local Minecraft Server List Ping (SLP) status probe (`127.0.0.1`/bound IP).
+     - Displays `Unavailable` honestly for TPS/MSPT unless explicitly measured via user-initiated Minecraft `/tick query` (`Sample TPS/MSPT (/tick query)`) — zero synthetic or fabricated server metrics and zero console spam.
+     - Renders 4 native `QPainter` graphs (**CPU Usage**, **Process RSS vs `-Xmx`**, **Server TPS**, **Tick Time (MSPT)**) backed by bounded 1-hour (`3,600`-sample) ring buffers with `1m / 5m / 15m / 1h` range selectors, debounced resource warnings, and **0 hidden repaints** when the GUI is hidden or suspended.
+   - **Persistent Background Hosting (`hikoServerSupervisor`, `ServerSupervisorClient`, `ServerSupervisorProtocol`):**
+     - Independent headless C++20 supervisor executable (`hikoServerSupervisor` — links **zero** `Qt6::Widgets`, `Qt6::Gui`, or `X11`) owns dedicated server processes directly so servers stay online even after completely exiting `hikoLauncher`.
+     - Authenticated local Unix-domain socket inside a `0700` runtime directory (`0600` socket) with Linux `SO_PEERCRED` same-user UID verification, single-supervisor lock, versioned bounded (`≤1 MiB`) JSON framing, strict command allowlist, and zero root privileges required.
+     - Exiting `hikoLauncher` with running servers presents clear choices (**Keep Servers Running & Exit**, **Stop Servers & Exit**, **Cancel**), preserves live Minecraft client sessions across GUI exit, and automatically reconnects when `hikoLauncher` launches again — restoring server PIDs, advancing uptime, live console history, graph history, and running-server locks.
+     - Explicit lifecycle scope: closing/exiting the launcher GUI keeps servers running inside the current Linux user session; logging out of the OS session or rebooting terminates user-session processes (hikoLauncher never silently enables `loginctl enable-linger` or OS autostart).
+   - **Optional ZeroTier Private Virtual Networking (`ZeroTierService`, `ServerInvitationDialog`, `ConnectToServerDialog`, SQLite Schema v10):**
+     - Strictly optional — Localhost (`127.0.0.1`) and LAN remain fully usable without ZeroTier.
+     - Non-destructive multi-layer Linux discovery respects `0600 zerotier-one` `authtoken.secret` permissions (never weakening permissions, never reading `authtoken.secret`, never running `sudo` automatically, and never modifying existing user ZeroTier memberships) while reading `0644 identity.public` and live `zt*` interfaces read-only.
+     - Per-server 4-mode network binding (**Localhost**, **LAN**, **ZeroTier**, **Manual**) with strict bind validation (refuses silent `0.0.0.0` fallback if a configured ZeroTier/LAN IP disappears), explicit `online-mode=false` warnings when hosting beyond localhost, secret-free shareable connection invitations (`Share...`), and one-click Quick Play client launching with advisory compatibility checks (`Connect`).
+   - **Evidence-Based Server Mod Classification & 3-Mode Creation (`ServerModClassifier`, `ServerCompatibilityService`, `CreateServerWizard`):**
+     - Preserves all Milestone 4.0 & 4.1 capabilities across Vanilla, Fabric, Forge, and NeoForge dedicated servers: zero hardcoded mod lists, 8-outcome static JAR + batched cached Modrinth classification, environment-aware transitive server dependency planning, transactional install/repair with rollback, advisory client-server compatibility, and 9-category startup diagnostics.
+4. **Settings** — Two-pane 15-category Settings featuring **General** (native Linux System Tray preferences), **Accounts** (authentic 9-character default skins, perspective-correct Z-buffered 3D preview, custom PNG/HTTPS skins, optional `CustomSkinLoader` sync), **Java & Performance**, **Local Servers** (Multi-Server Resource Policy + **Persistent Background Hosting** supervisor controls & live status), **Network & ZeroTier** (Offline Mode, real LAN interface discovery, non-destructive ZeroTier status/table, explicit user-confirmed `pkexec` Join/Leave actions, official ZeroTier Central link), and **Storage** (`Schema v10 (Healthy)`, staging cleanup, KohikoDE-safe `DirectoryOpener`).
 
 ### Data Safety, Privacy & Isolation
-- **No existing `~/.minecraft`, `~/.tlauncher`, Prism Launcher, system Java, or desktop-environment configuration files are ever modified or deleted.**
-- **Strict Client/Server Isolation:** Dedicated servers live independently under `<dataRoot>/servers/<server-uuid>/server/` (never sharing or symlinking client profile `mods/`, `config/`, or `saves/`). Source client profiles are never mutated during server creation, dependency resolution, or compatibility checks.
+- **No existing `~/.minecraft`, `~/.tlauncher`, Prism Launcher, system Java, desktop-environment configuration, or existing ZeroTier network memberships are ever modified or deleted.**
+- **Strict Client/Server Isolation:** Dedicated servers live independently under `<dataRoot>/servers/<server-uuid>/server/` (never sharing or symlinking client profile `mods/`, `config/`, or `saves/`).
 - **Zero proprietary Minecraft textures or embedded API keys in the GPL repository or source archives.**
-- Default data is isolated in `~/.local/share/hikoLauncher-dev/` (`database/hiko.sqlite` **schema v9**, `servers/<uuid>/server/`, `profiles/<uuid>/`, `shared/`, `skins/`, `presets/`, `cache/`, `logs/`; overridable with `--data-dir <path>`).
+- Default data is isolated in `~/.local/share/hikoLauncher-dev/` (`database/hiko.sqlite` **schema v10**, `servers/<uuid>/server/`, `profiles/<uuid>/`, `shared/`, `skins/`, `presets/`, `cache/`, `logs/`; overridable with `--data-dir <path>`).
 - **Zero web views & zero AI heuristics.**
 
 ## Build & Run (Arch Linux / Qt 6)
@@ -38,8 +44,9 @@ Milestone 4.1 upgrades local dedicated server creation and management so users c
 - Qt 6 (`Core`, `Gui`, `Widgets`, `Svg`, `Sql`, `Network` with OpenSSL TLS)
 - `zlib` and `minizip`
 - `tar` and `unzip`
+- *(Optional)* `zerotier-one` if you want ZeroTier private virtual networking
 
-### Build
+### Build (Builds both `hikoLauncher` and headless `hikoServerSupervisor`)
 ```bash
 git clone https://github.com/loji8mode/hikoLauncher.git
 cd hikoLauncher
@@ -47,7 +54,7 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build -j4
 ```
 
-### Run Automated Tests (133 Suites + Large-Profile 50–500 Mod Benchmarks)
+### Run Automated Tests (150 Suites + Large-Profile 50–500 Mod Benchmarks)
 ```bash
 ctest --test-dir build --output-on-failure -V
 ```
@@ -64,20 +71,20 @@ ctest --test-dir build --output-on-failure -V
 ```
 
 ### Optional CLI Flags
-- `--data-dir <path>` — Use a completely isolated data, database, servers, profiles, cache, skins, secrets, and settings directory.
-- `--verify-m41 <dir>` / `--verify-m41-gui <dir>` — Stage 4.1D real-mod classification, automatic server dependency resolution, 4-loader mixed-profile server + multiplayer client verification, visible-vs-hidden CPU % measurement & GUI screenshot runner (run inside `xvfb-run` with an isolated `--data-dir`).
+- `--data-dir <path>` — Use a completely isolated data, database, servers, supervisor runtime socket, profiles, cache, skins, secrets, and settings directory.
+- `--verify-m42-phase1 <dir>` / `--verify-m42-phase2 <dir>` — Stage 4.2D two-process live persistent background hosting, monitoring, ZeroTier discovery, live client survival, and GUI reconnection verification runners (run with an isolated `--data-dir`).
+- `--verify-m41 <dir>` / `--verify-m41-gui <dir>` — Milestone 4.1 real-mod classification, 4-loader server + client verification runner.
 - `--verify-m40d <dir>` / `--verify-tray <dir>` / `--verify-tray-notray <dir>` — Milestone 4.0 dedicated server & native KohikoDE tray verification runners.
 - `--verify-sigchld [--test-managed-java25]` — Verify `SIGCHLD` normalization, Java discovery, and optional isolated managed Java 25 installation.
-- `--verify-m34 <dir>` / `--verify-m33 <dir>` / `--verify-m32 <dir>` / `--verify-m31 <dir>` / `--verify-browser <dir>` / `--verify-content <dir>` — Earlier milestone verification runners.
 
 ## Documentation Index
 
-- [ARCHITECTURE.md](ARCHITECTURE.md) — Complete `v0.4.1` architecture (`ServerModClassifier`, `ServerCompatibilityService`, batched provider lookups, dedicated server services, `TrayVisibilityPolicy`, SQLite schema v9, skin renderer, dependency resolver)
+- [ARCHITECTURE.md](ARCHITECTURE.md) — Complete `v0.4.2` architecture (`ServerMetricsService`, `hikoServerSupervisor` IPC & security, `ZeroTierService`, SQLite schema v10, `ServerModClassifier`, `ServerCompatibilityService`, `TrayVisibilityPolicy`, skin renderer, dependency resolver)
 - [GUI_MAP.md](GUI_MAP.md) — Exact GUI location of every feature in the 4-tab layout + native system tray
 - [FEATURE_MATRIX.md](FEATURE_MATRIX.md) — Honest status matrix (Implemented vs Unit-Tested vs Planned vs Deferred)
-- [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) — Verified `v0.4.1` build, 133-suite test results, real-mod 4-loader classification & live multiplayer matrix, 50–500 mod benchmarks, visible vs hidden CPU % metrics, and honest limitations
+- [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) — Verified `v0.4.2` build, 150-suite test results, separate GUI vs supervisor CPU/RSS metrics, real two-process persistent hosting & reconnection proof, ZeroTier discovery findings, and honest unverified limitations
 - [CHANGELOG.md](CHANGELOG.md) — Full milestone changelog
-- [HANDOFF.md](HANDOFF.md) — Fast-start handoff guide for Milestone 4.2+
+- [HANDOFF.md](HANDOFF.md) — Fast-start handoff guide for Milestone 5.0+
 - [AGENTS.md](AGENTS.md) — Repository rules and safety boundaries for coding agents
 
 ## License & Attribution

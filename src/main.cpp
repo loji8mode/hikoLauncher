@@ -23,6 +23,7 @@
 #include "VerifyM40A.h"
 #include "VerifyM40D.h"
 #include "VerifyM41.h"
+#include "VerifyM42.h"
 #include "widgets/ProfileMediaManager.h"
 
 #include <QApplication>
@@ -57,12 +58,12 @@ int main(int argc, char* argv[]) {
 
     QApplication app(argc, argv);
     app.setApplicationName("hikoLauncher");
-    app.setApplicationVersion("0.4.1");
+    app.setApplicationVersion("0.4.2");
     app.setOrganizationName("hikoLauncher-dev");
     app.setDesktopFileName("org.hikolauncher.hikoLauncher");
 
     QCommandLineParser parser;
-    parser.setApplicationDescription("hikoLauncher — Native Linux-first Minecraft Launcher (v0.4.1)");
+    parser.setApplicationDescription("hikoLauncher — Native Linux-first Minecraft Launcher (v0.4.2)");
     parser.addHelpOption();
     parser.addVersionOption();
 
@@ -119,6 +120,12 @@ int main(int argc, char* argv[]) {
     QCommandLineOption verifyM41GuiOpt("verify-m41-gui",
                                        "Run Stage 4.1D GUI screenshot verification only (run inside xvfb-run with isolated --data-dir).",
                                        "dir");
+    QCommandLineOption verifyM42P1Opt("verify-m42-phase1",
+                                      "Run Stage 4.2D live Phase 1 (monitoring, 2 persistent servers, real client, screenshots & complete GUI exit).",
+                                      "dir");
+    QCommandLineOption verifyM42P2Opt("verify-m42-phase2",
+                                      "Run Stage 4.2D live Phase 2 (fresh GUI reconnection, console commands, player leave & graceful shutdown).",
+                                      "dir");
     QCommandLineOption verifySigchldOpt("verify-sigchld",
                                         "Verify inherited SIGCHLD normalization, Java 21/25/27 detection, and optional isolated managed Java 25 installation.");
     QCommandLineOption testManagedJava25Opt("test-managed-java25",
@@ -131,6 +138,8 @@ int main(int argc, char* argv[]) {
     parser.addOption(verifyM40DOpt);
     parser.addOption(verifyM41Opt);
     parser.addOption(verifyM41GuiOpt);
+    parser.addOption(verifyM42P1Opt);
+    parser.addOption(verifyM42P2Opt);
     parser.addOption(verifySigchldOpt);
     parser.addOption(testManagedJava25Opt);
     parser.addOption(dataDirOpt);
@@ -4133,6 +4142,18 @@ int main(int argc, char* argv[]) {
         const QString outDir41 = parser.value(verifyM41GuiOpt);
         QDir().mkpath(outDir41);
         QTimer::singleShot(450, [&, outDir41]() { runVerifyM41(app, state, win, themeManager, outDir41, true); });
+    }
+
+    if (parser.isSet(verifyM42P1Opt)) {
+        const QString outDir42 = parser.value(verifyM42P1Opt);
+        QDir().mkpath(outDir42);
+        QTimer::singleShot(450, [&, outDir42]() { runVerifyM42Phase1(app, state, win, themeManager, outDir42); });
+    }
+
+    if (parser.isSet(verifyM42P2Opt)) {
+        const QString outDir42 = parser.value(verifyM42P2Opt);
+        QDir().mkpath(outDir42);
+        QTimer::singleShot(450, [&, outDir42]() { runVerifyM42Phase2(app, state, win, themeManager, outDir42); });
     }
 
     return app.exec();

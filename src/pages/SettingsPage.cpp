@@ -1216,15 +1216,19 @@ QWidget* SettingsPage::buildLocalServersPage() {
     });
     bgSec->addRow("Idle Cleanup", "Exits the background supervisor cleanly once 0 servers and 0 launcher windows remain.", idleStopChk);
 
-    const bool supUp = m_state->serverSupervisorClient().isConnected();
-    auto* supStatusLbl = new QLabel(
-        supUp ? QString("Connected • PID %1 (%2 active server(s))")
-                    .arg(m_state->serverSupervisorClient().supervisorPid())
-                    .arg(m_state->serverProcessManager().backgroundHostedServerCount())
-              : QStringLiteral("Idle — Not currently running (starts on demand when launching a server)"),
-        bgSec);
+    auto* supStatusLbl = new QLabel(bgSec);
     supStatusLbl->setWordWrap(true);
     supStatusLbl->setObjectName("SecondaryText");
+    auto updateSupStatus = [this, supStatusLbl]() {
+        const bool supUp = m_state->serverSupervisorClient().isConnected();
+        supStatusLbl->setText(
+            supUp ? QString("Connected • PID %1 (%2 active server(s))")
+                        .arg(m_state->serverSupervisorClient().supervisorPid())
+                        .arg(m_state->serverProcessManager().backgroundHostedServerCount())
+                  : QStringLiteral("Idle — Not currently running (starts on demand when launching a server)"));
+    };
+    updateSupStatus();
+    connect(m_state, &AppState::serversChanged, supStatusLbl, updateSupStatus);
     bgSec->addRow("Supervisor Status",
                   "Scope: closing the launcher window or exiting the GUI keeps servers alive; logging out of your Linux session or rebooting stops user-session processes.",
                   supStatusLbl);
@@ -1245,7 +1249,7 @@ QWidget* SettingsPage::buildNetworkPage() {
         "ZeroTier is strictly optional — Localhost (127.0.0.1) and LAN remain fully usable without ZeroTier.",
         w);
 
-    auto* offlineChk = new QCheckBox("Work Offline (use cached Minecraft version & mod metadata without network requests)", sec);
+    auto* offlineChk = new QCheckBox("Work Offline (use cached Minecraft version && mod metadata without network requests)", sec);
     offlineChk->setChecked(m_state->isOfflineMode());
     connect(offlineChk, &QCheckBox::toggled, this, [this](bool off) {
         m_state->setOfflineMode(off);
@@ -1300,7 +1304,8 @@ QWidget* SettingsPage::buildNetworkPage() {
     ztTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     ztTable->setSelectionMode(QAbstractItemView::SingleSelection);
     ztTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    ztTable->setMinimumHeight(135);
+    ztTable->setMinimumHeight(96);
+    ztTable->setMaximumHeight(130);
     ztSec->addFullWidget(ztTable);
 
     auto* ztNetBtns = new QWidget(ztSec);
@@ -1663,7 +1668,7 @@ QWidget* SettingsPage::buildAboutPage() {
     info->setSpacing(6);
     auto* name = new QLabel("hikoLauncher", hero);
     name->setObjectName("HeroTitle");
-    auto* ver = new QLabel("Version 0.4.1 — Automatic Server Mod Classification & Compatibility Validation", hero);
+    auto* ver = new QLabel("Version 0.4.2 — ZeroTier Networking, Persistent Background Hosting & Real-Time Resource Monitoring", hero);
     ver->setObjectName("SecondaryText");
     auto* desc = new QLabel(
         "Lightweight, native, Linux-first Minecraft launcher built with C++20 and Qt 6 Widgets.\n"

@@ -159,7 +159,7 @@ LocalServersPage::LocalServersPage(AppState* state, QWidget* parent)
     hcLay->addWidget(m_srvMetaLbl);
 
     auto* hRow2 = new QHBoxLayout();
-    hRow2->setSpacing(6);
+    hRow2->setSpacing(4);
     m_installBtn = new QPushButton("Install Server", hdrCard);
     m_installBtn->setObjectName("PrimaryBtn");
     m_startBtn = new QPushButton("Start", hdrCard);
@@ -170,16 +170,18 @@ LocalServersPage::LocalServersPage(AppState* state, QWidget* parent)
     m_stopBtn = new QPushButton("Stop", hdrCard);
     m_stopBtn->setObjectName("DangerBtn");
     m_restartBtn = new QPushButton("Restart", hdrCard);
-    m_forceStopBtn = new QPushButton("Force Stop", hdrCard);
+    m_forceStopBtn = new QPushButton("Force", hdrCard);
+    m_forceStopBtn->setToolTip("Force Stop — immediately terminates ONLY this dedicated server PID");
     m_openFolderBtn = new QPushButton("Folder", hdrCard);
     m_openFolderBtn->setToolTip("Open dedicated server directory in file manager");
     m_renameBtn = new QPushButton("Rename", hdrCard);
-    m_dupBtn = new QPushButton("Duplicate", hdrCard);
+    m_dupBtn = new QPushButton("Copy", hdrCard);
+    m_dupBtn->setToolTip("Duplicate this dedicated server into a new isolated server directory");
     m_deleteBtn = new QPushButton("Delete", hdrCard);
     for (QPushButton* b : {m_installBtn, m_startBtn, m_connectBtn, m_stopBtn, m_restartBtn, m_forceStopBtn,
                            m_openFolderBtn, m_renameBtn, m_dupBtn, m_deleteBtn}) {
         b->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
-        b->setStyleSheet("padding: 4px 8px;");
+        b->setStyleSheet("padding: 4px 6px;");
     }
 
     hRow2->addWidget(m_installBtn);

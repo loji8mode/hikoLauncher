@@ -5,25 +5,29 @@ Use this document to resume development cleanly in any new conversation without 
 ## 1. Project Overview & Checkpoints
 
 - **Repository:** `https://github.com/loji8mode/hikoLauncher` (official website maintained separately in `gh-pages`; **nothing pushed yet** pending user review)
-- **Current Version & Tag:** **`v0.4.1`** — `milestone-4.1-server-mod-compatibility`
-- **Milestone 4.1 Local Stage Checkpoints on `main`:**
-  - `milestone-4.1a-mod-classification` (`91015ea`) — Rich static Fabric (`fabric.mod.json` `environment`, entrypoints, mixin configs, `depends`/`breaks`/`conflicts`, `provides`, nested `jars`) & Forge/NeoForge (`mods.toml`/`neoforge.mods.toml` `clientSideOnly`, advisory `displayTest`, dependency `side`/`type`, `jarjar`) metadata parsing (`parserVersion = 3`), batched ProviderCache-backed Modrinth lookups (`POST /v2/version_files` + `GET /v2/projects?ids=[...]`, ≤100/request), widget-free `ServerModClassifier` + `ServerModClassificationCoordinator` (8 outcomes, 3 confidence levels, contradiction detection, zero hardcoded mod lists), removal of legacy `kKnownClientOnlyModIds` (`126` suites)
-  - `milestone-4.1b-server-dependency-planning` (`61f1ed0`) — Widget-free `ServerCompatibilityService` (`buildServerInstallPlan`, `recommendConfigFilesForIncludedMods`, `analyzeExistingServer`, `analyzeClientServerCompatibility`, 9-category `analyzeStartupFailure`, journaled `executeServerInstallPlanSync` / `executeServerRepairPlanSync` with SHA-512/SHA-1 & ZIP/JAR checks, rollback & startup crash recovery wired into `AppState`) (`132` suites + 50–500 mod benchmarks)
-  - `milestone-4.1c-compatibility-gui` (`ca6db6a`) — Upgraded `CreateServerWizard` (7-column automatic analysis table, 7 filters, quick actions, manual override warnings, safe config checklist, Step 3 Installation Plan Confirmation, transactional execution), `ServerCompatibilityDialog` (`Analyze Compatibility`), advisory `ClientServerCompatDialog` (`Client Compatibility...`), and actionable `ServerStartupDiagnostic` banner in `LocalServersPage` (`132` suites)
-  - `milestone-4.1-server-mod-compatibility` (`v0.4.1`) — Version bump to `0.4.1`, Suite 133 (v0.4.0 gap closure: settings/account preservation across Schema v9 reload, multi-game tray restore, hidden-launcher server quit protection), peak-RSS & batched-provider-request metrics in Suite 132, UI polish caught via visual inspection (`Confirm && Create Server` mnemonic fix, compact non-clipping `1024×640` Mods toolbar, hidden table row-number gutters), full 4-loader live verification (`--verify-m41` across Fabric `26.3`, Fabric `1.21.1`, Forge `1.20.1`, NeoForge `1.21.1` with real mods, real servers & real multiplayer joins + `0.00%` visible/hidden CPU metrics), 7 visually inspected screenshots, independent source-archive clean build verification, updated docs, clean source archive, and full-history Gitleaks audit (`133` suites)
-- **Isolated Data Directory:** `~/.local/share/hikoLauncher-dev/` (`database/hiko.sqlite` **schema v9**; `servers/<uuid>/server/`; `profiles/<uuid>/{game,natives,logs}/`; `shared/{versions,libraries,assets,log_configs,java,loaders/}/`; `skins/`; `presets/`; `cache/`; `logs/`; overridable with `--data-dir <path>`)
+- **Current Version & Tag:** **`v0.4.2`** — `milestone-4.2-networking-background-monitoring`
+- **Milestone 4.2 Local Stage Checkpoints on `main`:**
+  - `milestone-4.2a-server-monitoring` (`92cdb1e`) — Widget-free Linux `/proc` `ServerMetricsService` (PID-reuse `startTimeTicks` validation, Process Core CPU % vs Host CPU %, Process RSS vs `-Xmx`, uptime, threads, free disk space, non-intrusive log + SLP player tracking, explicit on-demand `/tick query` TPS/MSPT, debounced resource warnings, bounded 1-hour `3,600`-point ring buffers), upgraded native `QPainter` `ServerResourceGraphWidget` (zero hidden repaints), Monitoring tab in `LocalServersPage`, removal of fake sine-wave mock timer (`138` suites)
+  - `milestone-4.2b-background-hosting` (`e71c42a`) — Independent headless C++20 `hikoServerSupervisor` executable (zero `Qt6::Widgets`/`Qt6::Gui`/`X11`), `ServerSupervisorProtocol` (`0700` dir, `0600` Unix socket, `SO_PEERCRED` UID auth, bounded `≤1 MiB` v1 JSON framing, command allowlist), single-supervisor lock, `ServerSupervisorClient`, `ServerProcessManager` delegation, `MainWindow` exit choices (`Keep Servers Running & Exit`, `Stop Servers & Exit`, `Cancel`), `AppState` auto-reconnection, `TrayManager` `[Background]` badges, and `Settings → Local Servers` controls (`144` suites)
+  - `milestone-4.2c-zerotier-integration` (`a7bd890`) — Widget-free `ZeroTierService` (non-destructive multi-layer Linux discovery handling Arch `0600 authtoken.secret` cleanly without weakening permissions, read-only `identity.public` + `zt*` & LAN discovery, explicit user-confirmed `pkexec` Join/Leave), additive SQLite **Schema v9 → v10** migration (`network_mode`, `zerotier_network_id`, `zerotier_interface`), strict bind validation refusing silent `0.0.0.0` fallback, `ServerInvitationDialog` (secret-free), `ConnectToServerDialog` (Quick Play + advisory compatibility), 4-mode server network config in `LocalServersPage`, and real ZeroTier management in `Settings → Network & ZeroTier` (`150` suites)
+  - `milestone-4.2-networking-background-monitoring` (`v0.4.2`) — Version bump to `0.4.2`, `MinecraftLauncherService::detachRunningGameForGuiExit()` so active Minecraft clients stay connected across GUI exit, minimized-window UI suspension, UI polish & privacy redaction caught via screenshot inspection, full two-process live verification (`--verify-m42-phase1` / `--verify-m42-phase2` across simultaneous Vanilla `1.21.4` + Fabric `26.3` + live client survival + fresh GUI #2 reconnection + `ps` cross-check + separate GUI/supervisor benchmarks), 9 visually inspected screenshots, independent source-archive clean build + test verification, updated docs, clean source archive, and full-history Gitleaks audit (`150` suites)
+- **Isolated Data Directory:** `~/.local/share/hikoLauncher-dev/` (`database/hiko.sqlite` **schema v10**; `runtime/` (`0700`) for `supervisor.sock` & `supervisor.lock`; `servers/<uuid>/server/`; `profiles/<uuid>/{game,natives,logs}/`; `shared/{versions,libraries,assets,log_configs,java,loaders/}/`; `skins/`; `presets/`; `cache/`; `logs/`; overridable with `--data-dir <path>`)
 - **Local Source Archives (`archives/`, gitignored):**
-  - `archives/hikoLauncher-milestone4.1a-src.tar.gz`
-  - `archives/hikoLauncher-milestone4.1b-src.tar.gz`
-  - `archives/hikoLauncher-milestone4.1c-src.tar.gz`
-  - `archives/hikoLauncher-milestone4.1-src.tar.gz` (Final `v0.4.1` clean source archive — audited zero JARs, DBs, proprietary textures, worlds, credentials, or build artifacts, and independently extracted + built + tested cleanly)
-- **Milestone 4.1 Verification Screenshots (`archives/screenshots-m4.1/`, gitignored):**
-  - `m41_01_wizard_26_3_analysis_dark.png`, `m41_02_wizard_narrow_1024x640.png`, `m41_03_wizard_plan_confirmation.png`, `m41_04_server_compat_audit_dark.png`, `m41_05_client_server_compat.png`, `m41_06_local_servers_mods_light.png`, `m41_07_local_servers_mods_narrow_1024x640.png`
+  - `archives/hikoLauncher-milestone4.2a-src.tar.gz`
+  - `archives/hikoLauncher-milestone4.2b-src.tar.gz`
+  - `archives/hikoLauncher-milestone4.2c-src.tar.gz`
+  - `archives/hikoLauncher-milestone4.2-src.tar.gz` (Final `v0.4.2` clean source archive — audited zero JARs, DBs, proprietary textures, worlds, credentials, PNGs, or build artifacts, and independently extracted + built + tested cleanly)
+- **Milestone 4.2 Verification Screenshots (`archives/screenshots-m4.2/`, gitignored):**
+  - `m42_01_monitoring_running_dark.png`, `m42_02_settings_background_hosting.png`, `m42_03_settings_zerotier_network.png` *(privacy-redacted)*, `m42_04_server_config_network.png`, `m42_05_share_invitation_dialog.png`, `m42_06_connect_dialog.png`, `m42_07_local_servers_light.png`, `m42_08_local_servers_narrow_1024x640.png`, `m42_09_reconnected_after_gui_restart.png`
 
-## 2. Exact Current State (`v0.4.1`)
+## 2. Exact Current State (`v0.4.2`)
 
-- **Automatic Server Mod Classification & Dependency Planning Complete:** Zero hardcoded mod lists; static JAR metadata + batched cached Modrinth evidence; 8 explicit outcomes + confidence + structured evidence + contradiction exposure; transitive server-only dependency resolution; journaled transactional execution & startup recovery; existing server audit & confirmed repair; advisory client-to-server compatibility; and 9-category server startup failure diagnostics.
-- **Verification Complete:** `133/133` automated suites (`0` compiler warnings, `0` runtime warnings), 50/100/250/500-mod benchmarks (`30 ms` cold / `12 ms` warm at 500 mods), live 4-loader verification (`Fabric 26.3`, `Fabric 1.21.1`, `Forge 1.20.1`, `NeoForge 1.21.1`) with real mods, real dedicated servers, real multiplayer client joins, SHA-1 isolation proofs, `0.00%` visible/hidden CPU measurements, 7 visually inspected screenshots, independent source-archive clean build + test pass, and clean full-history `gitleaks` audit.
+- **Real-Time Server Monitoring, Persistent Background Hosting & ZeroTier Integration Complete:**
+  - `hikoServerSupervisor` runs completely headless (`0.00%` idle / `≤0.11%` active host CPU, `~26.7 MB` RSS) and preserves running dedicated servers & live connected Minecraft clients across full `hikoLauncher` GUI exit and restart.
+  - `ServerMetricsService` measures true Linux `/proc` metrics (`0.0%` RSS diff vs `ps`), separates Core % vs Host % and RSS vs `-Xmx`, tracks live players, supports explicit `/tick query` TPS/MSPT (never fabricating values), and performs `0` hidden GUI repaints.
+  - `ZeroTierService` integrates non-destructively with Linux `zerotier-one` (respecting Arch `0600 authtoken.secret`), persists 4-mode server binding in SQLite Schema v10, refuses silent `0.0.0.0` fallback, and provides secret-free sharing & Quick Play connection dialogs.
+- **Verification Complete:** `150/150` automated suites (`0` compiler warnings, `0` runtime warnings), live two-process persistent hosting & reconnection proof, independent source-archive clean build + test pass, and clean full-history `gitleaks` audit.
+- **Explicitly Unverified Item:** Remote second-peer WAN multiplayer over an authorized test ZeroTier network was not tested because no authorized test ZeroTier network + remote second host was available without touching user memberships.
 
 ## 3. Quick Build, Test & Run Commands
 
@@ -35,16 +39,13 @@ ctest --test-dir build --output-on-failure -V
 ```
 
 Optional verification flags:
-- `--data-dir <path>` — Completely isolated SQLite DB, servers, profiles, skins, caches, journals, secrets, and `settings.ini`.
-- `--verify-m41 <dir>` / `--verify-m41-gui <dir>` — Full Milestone 4.1 real-mod classification, 4-loader server + client verification, CPU metrics & GUI screenshots (run inside `xvfb-run` with an isolated `--data-dir`).
+- `--data-dir <path>` — Completely isolated SQLite DB, supervisor runtime socket, servers, profiles, skins, caches, journals, secrets, and `settings.ini`.
+- `--verify-m42-phase1 <dir>` / `--verify-m42-phase2 <dir>` — Stage 4.2D two-process live persistent hosting, monitoring, ZeroTier discovery & GUI reconnection verification runners.
+- `--verify-m41 <dir>` / `--verify-m41-gui <dir>` — Milestone 4.1 real-mod classification & 4-loader server + client verification.
 - `--verify-m40d <dir>` / `--verify-tray <dir>` / `--verify-tray-notray <dir>` — Milestone 4.0 dedicated server & native KohikoDE tray verification.
 
-## 4. Next Milestones — Milestone 4.2+ (After User Review & Approval)
+## 4. Next Milestones — Milestone 5.0+ (After User Review & Approval)
 
-1. **Milestone 4.2 — Remote Local Server Sharing, Telemetry & Operations:**
-   - ZeroTier / LAN remote-play integration & connection sharing helpers.
-   - Real-time server-only CPU/RAM telemetry graphs & player management UI (`ops.json`, `whitelist.json`, `banned-players.json`).
-   - Scheduled world/server backups and optional detached server hosting policy.
-2. **Future Milestones:**
-   - Microsoft OAuth device-code authentication (enabling official online-mode multiplayer accounts without `online-mode=false`).
-   - CurseForge live API verification once official API access is approved.
+1. **Microsoft OAuth Device-Code Authentication:** Official Microsoft / Xbox Live / Minecraft Services sign-in enabling official online-mode multiplayer accounts without `online-mode=false`.
+2. **Server Operations Expansion:** Player management UI (`ops.json`, `whitelist.json`, `banned-players.json`) and scheduled local world/server backups.
+3. **CurseForge Live API Verification:** Once official API access / user API key is configured.
