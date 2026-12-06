@@ -48,6 +48,8 @@ private:
     void appendConsoleEntryToView(const ServerConsoleLine& line);
     void loadPropertiesIntoForm(const DedicatedServerRecord& srv);
     void savePropertiesFromForm();
+    void refreshNetworkInterfacePicker(const DedicatedServerRecord* srv = nullptr);
+    void updateNetworkBindingPreview();
     void loadJavaIntoForm(const DedicatedServerRecord& srv);
     void saveJavaFromForm();
     void refreshWorldsTable(const DedicatedServerRecord& srv);
@@ -81,6 +83,8 @@ private:
     QLabel* m_srvStatusBadge = nullptr;
     QLabel* m_srvAddrLbl = nullptr;
     QPushButton* m_copyAddrBtn = nullptr;
+    QPushButton* m_shareInviteBtn = nullptr;
+    QPushButton* m_connectBtn = nullptr;
 
     QPushButton* m_installBtn = nullptr;
     QPushButton* m_startBtn = nullptr;
@@ -117,7 +121,10 @@ private:
     QLineEdit* m_motdEdit = nullptr;
     QSpinBox* m_portSpin = nullptr;
     QComboBox* m_bindCombo = nullptr;
+    QComboBox* m_netIfaceCombo = nullptr;
+    QPushButton* m_netRefreshBtn = nullptr;
     QLineEdit* m_customBindEdit = nullptr;
+    QLabel* m_netEffectiveLbl = nullptr;
     QSpinBox* m_maxPlayersSpin = nullptr;
     QComboBox* m_diffCombo = nullptr;
     QComboBox* m_gmCombo = nullptr;

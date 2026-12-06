@@ -42,7 +42,8 @@ bool ServerRepository::loadAll(QString* errorOut) {
         "java_override_mode, java_path, min_ram_mb, max_ram_mb, jvm_args, "
         "bind_address, port, eula_accepted, eula_accepted_at, install_state, world_name, "
         "source_profile_id, source_profile_name, imported_world_source, "
-        "created_at, updated_at, last_launched_at "
+        "created_at, updated_at, last_launched_at, "
+        "network_mode, zerotier_network_id, zerotier_interface "
         "FROM dedicated_servers ORDER BY created_at ASC";
     if (!q.exec(sql)) {
         if (errorOut) *errorOut = "Failed to load dedicated servers: " + q.lastError().text();
@@ -76,6 +77,9 @@ bool ServerRepository::loadAll(QString* errorOut) {
         r.createdAt = q.value(20).toString();
         r.updatedAt = q.value(21).toString();
         r.lastLaunchedAt = q.value(22).toString();
+        r.networkMode = static_cast<ServerNetworkMode>(qBound(0, q.value(23).toInt(), 3));
+        r.zeroTierNetworkId = q.value(24).toString();
+        r.zeroTierInterface = q.value(25).toString();
         populateDerivedPaths(r);
         m_servers.push_back(r);
     }
@@ -193,8 +197,9 @@ QString ServerRepository::createServer(const DedicatedServerRecord& input, QStri
         "java_override_mode, java_path, min_ram_mb, max_ram_mb, jvm_args, "
         "bind_address, port, eula_accepted, eula_accepted_at, install_state, world_name, "
         "source_profile_id, source_profile_name, imported_world_source, "
-        "created_at, updated_at, last_launched_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+        "created_at, updated_at, last_launched_at, "
+        "network_mode, zerotier_network_id, zerotier_interface) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
     q.addBindValue(nonNullStr(rec.id));
     q.addBindValue(nonNullStr(rec.name));
     q.addBindValue(nonNullStr(rec.mcVersion));
@@ -218,6 +223,9 @@ QString ServerRepository::createServer(const DedicatedServerRecord& input, QStri
     q.addBindValue(nonNullStr(rec.createdAt));
     q.addBindValue(nonNullStr(rec.updatedAt));
     q.addBindValue(nonNullStr(rec.lastLaunchedAt));
+    q.addBindValue(static_cast<int>(rec.networkMode));
+    q.addBindValue(nonNullStr(rec.zeroTierNetworkId));
+    q.addBindValue(nonNullStr(rec.zeroTierInterface));
 
     if (!q.exec()) {
         if (errorOut) *errorOut = "Failed inserting dedicated server into SQLite: " + q.lastError().text();
@@ -264,7 +272,8 @@ bool ServerRepository::updateServer(const DedicatedServerRecord& updated, QStrin
         "java_override_mode=?, java_path=?, min_ram_mb=?, max_ram_mb=?, jvm_args=?, "
         "bind_address=?, port=?, eula_accepted=?, eula_accepted_at=?, install_state=?, world_name=?, "
         "source_profile_id=?, source_profile_name=?, imported_world_source=?, "
-        "updated_at=?, last_launched_at=? WHERE id=?");
+        "updated_at=?, last_launched_at=?, "
+        "network_mode=?, zerotier_network_id=?, zerotier_interface=? WHERE id=?");
     q.addBindValue(nonNullStr(rec.name));
     q.addBindValue(nonNullStr(rec.mcVersion));
     q.addBindValue(static_cast<int>(rec.loader));
@@ -285,6 +294,9 @@ bool ServerRepository::updateServer(const DedicatedServerRecord& updated, QStrin
     q.addBindValue(nonNullStr(rec.importedWorldSource));
     q.addBindValue(nonNullStr(rec.updatedAt));
     q.addBindValue(nonNullStr(rec.lastLaunchedAt));
+    q.addBindValue(static_cast<int>(rec.networkMode));
+    q.addBindValue(nonNullStr(rec.zeroTierNetworkId));
+    q.addBindValue(nonNullStr(rec.zeroTierInterface));
     q.addBindValue(nonNullStr(rec.id));
 
     if (!q.exec()) {

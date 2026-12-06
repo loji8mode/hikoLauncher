@@ -56,7 +56,25 @@ enum class ServerCreationMode {
     FromWorld = 2
 };
 
-// Persistent SQLite dedicated server record (Schema v9, §10).
+// Dedicated server network binding mode (Milestone 4.2C, §20 — persisted in SQLite Schema v10).
+enum class ServerNetworkMode {
+    Localhost = 0,  // Safe default: 127.0.0.1 loopback only
+    Lan = 1,        // Explicit local LAN interface IP
+    ZeroTier = 2,   // Explicit joined ZeroTier network & assigned local IP
+    Manual = 3      // Advanced manual bind IP
+};
+
+inline QString serverNetworkModeName(ServerNetworkMode m) {
+    switch (m) {
+        case ServerNetworkMode::Localhost: return "Localhost";
+        case ServerNetworkMode::Lan: return "LAN";
+        case ServerNetworkMode::ZeroTier: return "ZeroTier";
+        case ServerNetworkMode::Manual: return "Manual";
+    }
+    return "Localhost";
+}
+
+// Persistent SQLite dedicated server record (Schema v10).
 // Runtime 'Running' state is NEVER persisted to disk.
 struct DedicatedServerRecord {
     QString id;                         // Stable UUID (never changes on rename)
@@ -74,7 +92,10 @@ struct DedicatedServerRecord {
     int maxRamMb = 2048;                // Safe default for 16 GB desktop alongside client + OS (§20)
     QString jvmArgs;
 
-    QString bindAddress = "127.0.0.1";  // Loopback-only default (§19)
+    ServerNetworkMode networkMode = ServerNetworkMode::Localhost;
+    QString zeroTierNetworkId;
+    QString zeroTierInterface;
+    QString bindAddress = "127.0.0.1";  // Loopback-only default (§19, §20)
     int port = 25565;
 
     bool eulaAccepted = false;
@@ -91,9 +112,15 @@ struct DedicatedServerRecord {
     QString lastLaunchedAt;
 
     QString displayConnectAddress() const {
+        if (networkMode == ServerNetworkMode::Localhost) {
+            return QString("127.0.0.1:%1").arg(port);
+        }
         const QString host = (bindAddress.isEmpty() || bindAddress == "0.0.0.0")
                                  ? QStringLiteral("127.0.0.1 (LAN enabled)")
                                  : bindAddress;
+        if (host.contains(':') && !host.startsWith('[')) {
+            return QString("[%1]:%2").arg(host).arg(port);
+        }
         return QString("%1:%2").arg(host).arg(port);
     }
 };

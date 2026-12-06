@@ -391,6 +391,34 @@ bool Database::runMigrations(QString* errorOut) {
         currentVer = 9;
     }
 
+    if (currentVer < 10) {
+        if (!db.transaction()) {
+            m_lastError = "Failed to start schema v10 migration transaction: " + db.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            return false;
+        }
+        if (!applyMigrationV10(db, errorOut)) {
+            db.rollback();
+            return false;
+        }
+        QSqlQuery mark(db);
+        mark.prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)");
+        mark.addBindValue(10);
+        mark.addBindValue(QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+        if (!mark.exec()) {
+            m_lastError = "Failed to record schema v10 migration: " + mark.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            db.rollback();
+            return false;
+        }
+        if (!db.commit()) {
+            m_lastError = "Failed to commit schema v10 migration: " + db.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            return false;
+        }
+        currentVer = 10;
+    }
+
     m_schemaVersion = currentVer;
     return true;
 }
@@ -870,6 +898,34 @@ bool Database::applyMigrationV9(QSqlDatabase& db, QString* errorOut) {
     for (const QString& sql : ddl) {
         if (!q.exec(sql)) {
             m_lastError = "Schema migration v9 failed: " + q.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            return false;
+        }
+    }
+    return true;
+}
+
+bool Database::applyMigrationV10(QSqlDatabase& db, QString* errorOut) {
+    // Additive migration v9 -> v10 (Milestone 4.2C):
+    // Explicit server network mode (Localhost/LAN/ZeroTier/Manual) & ZeroTier network/interface association.
+    // Preserves safe Localhost default (0) for all existing dedicated servers.
+    QSet<QString> existingCols;
+    {
+        QSqlQuery info(db);
+        if (info.exec("PRAGMA table_info(dedicated_servers)")) {
+            while (info.next()) existingCols.insert(info.value(1).toString());
+        }
+    }
+    const QVector<QPair<QString, QString>> cols = {
+        {"network_mode", "ALTER TABLE dedicated_servers ADD COLUMN network_mode INTEGER NOT NULL DEFAULT 0"},
+        {"zerotier_network_id", "ALTER TABLE dedicated_servers ADD COLUMN zerotier_network_id TEXT NOT NULL DEFAULT ''"},
+        {"zerotier_interface", "ALTER TABLE dedicated_servers ADD COLUMN zerotier_interface TEXT NOT NULL DEFAULT ''"}
+    };
+    QSqlQuery q(db);
+    for (const auto& c : cols) {
+        if (existingCols.contains(c.first)) continue;
+        if (!q.exec(c.second)) {
+            m_lastError = "Schema migration v10 failed: " + q.lastError().text();
             if (errorOut) *errorOut = m_lastError;
             return false;
         }

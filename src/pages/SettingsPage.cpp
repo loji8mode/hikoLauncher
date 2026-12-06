@@ -9,8 +9,11 @@
 #include "../widgets/IconFactory.h"
 #include "../widgets/SettingsSection.h"
 
+#include <QApplication>
 #include <QCheckBox>
+#include <QClipboard>
 #include <QComboBox>
+#include <QDesktopServices>
 #include <QDialog>
 #include <QDir>
 #include <QFileDialog>
@@ -26,6 +29,8 @@
 #include <QScrollArea>
 #include <QSpinBox>
 #include <QSystemTrayIcon>
+#include <QTableWidget>
+#include <QUrl>
 #include <QVBoxLayout>
 
 namespace hiko {
@@ -1233,34 +1238,220 @@ QWidget* SettingsPage::buildNetworkPage() {
     auto* w = new QWidget(this);
     auto* lay = new QVBoxLayout(w);
     lay->setContentsMargins(0, 0, 8, 0);
-    auto* sec = new SettingsSection("Network & ZeroTier Integration (§32)", "ZeroTier is strictly optional — Localhost and LAN remain fully usable without it.", w);
+    lay->setSpacing(12);
 
-    auto* offlineChk = new QCheckBox("Work Offline (use cached Minecraft version metadata without network requests)", sec);
+    auto* sec = new SettingsSection(
+        "General Networking & LAN",
+        "ZeroTier is strictly optional — Localhost (127.0.0.1) and LAN remain fully usable without ZeroTier.",
+        w);
+
+    auto* offlineChk = new QCheckBox("Work Offline (use cached Minecraft version & mod metadata without network requests)", sec);
     offlineChk->setChecked(m_state->isOfflineMode());
     connect(offlineChk, &QCheckBox::toggled, this, [this](bool off) {
         m_state->setOfflineMode(off);
     });
     sec->addRow("Offline Mode", "Disables remote metadata fetches and uses the local SQLite/JSON cache.", offlineChk);
 
-    auto* lanChk = new QCheckBox("Enable LAN address auto-detection (" + m_state->systemInfo().localLanIp + ")", sec);
+    auto* lanChk = new QCheckBox("Enable LAN address discovery (" + ZeroTierService::detectPrimaryLanIp() + ")", sec);
     lanChk->setChecked(m_state->settings().lanDiscoveryEnabled);
-    sec->addRow("LAN Hosting", "Displays your local LAN IP for quick friend connections on the same network.", lanChk);
-
-    auto* ztChk = new QCheckBox(
-        m_state->systemInfo().hasZeroTier ? "Enable optional ZeroTier integration (zerotier-cli detected)" : "ZeroTier not installed (optional)", sec);
-    ztChk->setChecked(m_state->settings().zeroTierEnabled);
-    sec->addRow("ZeroTier Integration", "No network interfaces are modified during the GUI milestone.", ztChk);
-
-    auto* diagBtn = new QPushButton("Run Network Diagnostics (Mock)", sec);
-    connect(diagBtn, &QPushButton::clicked, this, [this]() {
-        QMessageBox::information(this, "Network Diagnostics (Mock)",
-                                 QString("Local LAN IP: %1\nZeroTier CLI: %2\nOffline Simulation Mode: %3")
-                                     .arg(m_state->systemInfo().localLanIp,
-                                          m_state->systemInfo().hasZeroTier ? "Available" : "Not installed",
-                                          m_state->isOfflineMode() ? "Enabled" : "Disabled"));
+    connect(lanChk, &QCheckBox::toggled, this, [this](bool v) {
+        m_state->settings().lanDiscoveryEnabled = v;
+        m_state->notifySettingsChanged();
     });
-    sec->addRow("Diagnostics", "Verify local ports and optional ZeroTier availability.", diagBtn);
+    sec->addRow("LAN Hosting", "Detects real local network interface IPs via Qt QNetworkInterface (no automatic 0.0.0.0 exposure).", lanChk);
     lay->addWidget(sec);
+
+    // ================= REAL ZEROTIER INTEGRATION SECTION (§§16-19) =================
+    auto* ztSec = new SettingsSection(
+        "ZeroTier Private Virtual Networking (Milestone 4.2)",
+        "Inspect installed ZeroTier status, joined networks, and assigned managed IPs without weakening ZeroTier permissions or modifying existing memberships.",
+        w);
+
+    auto* ztStatusLbl = new QLabel(ztSec);
+    ztStatusLbl->setWordWrap(true);
+    ztStatusLbl->setStyleSheet("font-weight: 600;");
+    auto* ztGuidLbl = new QLabel(ztSec);
+    ztGuidLbl->setWordWrap(true);
+    ztGuidLbl->setObjectName("SecondaryText");
+
+    auto* ztHdrBar = new QWidget(ztSec);
+    auto* zhl = new QHBoxLayout(ztHdrBar);
+    zhl->setContentsMargins(0, 0, 0, 0);
+    zhl->setSpacing(6);
+    auto* ztRefreshBtn = new QPushButton("Refresh Status", ztHdrBar);
+    auto* ztCopyNodeBtn = new QPushButton("Copy Node ID", ztHdrBar);
+    auto* ztCentralBtn = new QPushButton("Open ZeroTier Central", ztHdrBar);
+    zhl->addWidget(ztRefreshBtn);
+    zhl->addWidget(ztCopyNodeBtn);
+    zhl->addWidget(ztCentralBtn);
+    zhl->addStretch();
+
+    ztSec->addRow("Service & Node Status", "Non-destructive read-only detection of zerotier-one & local zt* interfaces.", ztStatusLbl);
+    ztSec->addRow("Permissions & Guidance", "hikoLauncher never reads authtoken.secret or runs sudo automatically.", ztGuidLbl);
+    ztSec->addRow("ZeroTier Actions", "Manage authorization and create private networks on official ZeroTier Central.", ztHdrBar);
+
+    auto* ztTable = new QTableWidget(0, 4, ztSec);
+    ztTable->setHorizontalHeaderLabels({"Network ID", "Name / Interface", "Status", "Assigned Managed IPs"});
+    ztTable->verticalHeader()->setVisible(false);
+    ztTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    ztTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    ztTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    ztTable->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
+    ztTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    ztTable->setSelectionMode(QAbstractItemView::SingleSelection);
+    ztTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    ztTable->setMinimumHeight(135);
+    ztSec->addFullWidget(ztTable);
+
+    auto* ztNetBtns = new QWidget(ztSec);
+    auto* znb = new QHBoxLayout(ztNetBtns);
+    znb->setContentsMargins(0, 0, 0, 0);
+    znb->setSpacing(6);
+    auto* ztJoinBtn = new QPushButton("Join Network...", ztNetBtns);
+    ztJoinBtn->setObjectName("PrimaryBtn");
+    auto* ztCopyNwidBtn = new QPushButton("Copy Network ID", ztNetBtns);
+    auto* ztCopyIpBtn = new QPushButton("Copy Assigned IP", ztNetBtns);
+    auto* ztLeaveBtn = new QPushButton("Leave Selected...", ztNetBtns);
+    ztLeaveBtn->setObjectName("DangerBtn");
+    znb->addWidget(ztJoinBtn);
+    znb->addWidget(ztCopyNwidBtn);
+    znb->addWidget(ztCopyIpBtn);
+    znb->addStretch();
+    znb->addWidget(ztLeaveBtn);
+    ztSec->addFullWidget(ztNetBtns);
+
+    auto currentNodeId = std::make_shared<QString>();
+    auto cliPermDenied = std::make_shared<bool>(false);
+
+    auto refreshZeroTierUi = [this, ztStatusLbl, ztGuidLbl, ztTable, ztCopyNodeBtn, ztJoinBtn, currentNodeId, cliPermDenied]() {
+        const auto st = m_state->zeroTierService().inspectSystemStatus(true);
+        *currentNodeId = st.nodeId;
+        *cliPermDenied = st.cliPermissionDenied;
+
+        QString hdr = zeroTierAvailabilityName(st.availability);
+        if (!st.nodeId.isEmpty()) hdr += QString("  •  Node ID: %1").arg(st.nodeId);
+        if (!st.version.isEmpty()) hdr += QString("  •  v%1").arg(st.version);
+        ztStatusLbl->setText(hdr + "\n" + st.statusMessage);
+        ztGuidLbl->setText(st.permissionGuidance.isEmpty()
+                               ? QStringLiteral("ZeroTier CLI access is ready. Local networks and assigned IPs are shown below.")
+                               : st.permissionGuidance);
+        ztCopyNodeBtn->setEnabled(!st.nodeId.isEmpty());
+        ztJoinBtn->setEnabled(st.cliInstalled && st.serviceRunning);
+
+        ztTable->setRowCount(0);
+        for (const auto& n : st.networks) {
+            const int row = ztTable->rowCount();
+            ztTable->insertRow(row);
+            auto* c0 = new QTableWidgetItem(n.networkId.isEmpty() ? QStringLiteral("(CLI elevation needed)") : n.networkId);
+            c0->setData(Qt::UserRole, n.networkId);
+            c0->setData(Qt::UserRole + 1, n.primaryIp());
+            QString nameIface = n.name;
+            if (!n.interfaceName.isEmpty() && !nameIface.contains(n.interfaceName)) {
+                nameIface += nameIface.isEmpty() ? n.interfaceName : QString(" (%1)").arg(n.interfaceName);
+            }
+            QStringList ips = n.assignedIpv4;
+            for (const QString& v6 : n.assignedIpv6) ips << v6;
+            ztTable->setItem(row, 0, c0);
+            ztTable->setItem(row, 1, new QTableWidgetItem(nameIface.isEmpty() ? QStringLiteral("—") : nameIface));
+            ztTable->setItem(row, 2, new QTableWidgetItem(zeroTierNetworkAuthStateName(n.authState)));
+            ztTable->setItem(row, 3, new QTableWidgetItem(ips.isEmpty() ? QStringLiteral("No managed IP assigned") : ips.join(", ")));
+        }
+    };
+
+    connect(ztRefreshBtn, &QPushButton::clicked, this, refreshZeroTierUi);
+    connect(ztCopyNodeBtn, &QPushButton::clicked, this, [this, currentNodeId]() {
+        if (!currentNodeId->isEmpty()) {
+            QApplication::clipboard()->setText(*currentNodeId);
+            emit m_state->toastRequested("ZeroTier Node ID Copied", *currentNodeId);
+        }
+    });
+    connect(ztCentralBtn, &QPushButton::clicked, this, []() {
+        QDesktopServices::openUrl(QUrl(QString::fromLatin1(ZeroTierService::kZeroTierCentralUrl)));
+    });
+    connect(ztCopyNwidBtn, &QPushButton::clicked, this, [this, ztTable]() {
+        const int r = ztTable->currentRow();
+        if (r < 0) return;
+        const QString nwid = ztTable->item(r, 0)->data(Qt::UserRole).toString();
+        if (nwid.isEmpty()) {
+            QMessageBox::information(this, "Network ID Unavailable",
+                                     "Network ID requires elevated zerotier-cli access on this system.");
+            return;
+        }
+        QApplication::clipboard()->setText(nwid);
+        emit m_state->toastRequested("Network ID Copied", nwid);
+    });
+    connect(ztCopyIpBtn, &QPushButton::clicked, this, [this, ztTable]() {
+        const int r = ztTable->currentRow();
+        if (r < 0) return;
+        const QString ip = ztTable->item(r, 0)->data(Qt::UserRole + 1).toString();
+        if (ip.isEmpty()) {
+            QMessageBox::information(this, "No Assigned IP", "Selected ZeroTier network has no assigned managed IP yet.");
+            return;
+        }
+        QApplication::clipboard()->setText(ip);
+        emit m_state->toastRequested("ZeroTier IP Copied", ip);
+    });
+    connect(ztJoinBtn, &QPushButton::clicked, this, [this, cliPermDenied, refreshZeroTierUi]() {
+        bool ok = false;
+        const QString nwid = QInputDialog::getText(
+            this, "Join ZeroTier Network",
+            "Enter the 16-character hexadecimal ZeroTier Network ID:\n"
+            "(Joining a private network still requires member authorization in ZeroTier Central.)",
+            QLineEdit::Normal, QString(), &ok).trimmed().toLower();
+        if (!ok || nwid.isEmpty()) return;
+        if (!ZeroTierService::isValidNetworkId(nwid)) {
+            QMessageBox::warning(this, "Invalid Network ID", "ZeroTier Network IDs must be exactly 16 hexadecimal characters.");
+            return;
+        }
+        bool usePkexec = false;
+        if (*cliPermDenied) {
+            const auto ans = QMessageBox::question(
+                this, "Privileged Authorization Required",
+                QString("ZeroTier CLI requires root authorization to join networks.\n\n"
+                        "Exact command to run via pkexec:\n  zerotier-cli join %1\n\n"
+                        "Proceed with pkexec authorization? (Choose No to run manually in your terminal.)")
+                    .arg(nwid),
+                QMessageBox::Yes | QMessageBox::No);
+            if (ans != QMessageBox::Yes) return;
+            usePkexec = true;
+        }
+        const auto res = ZeroTierService::joinNetwork(nwid, usePkexec);
+        if (res.ok) {
+            QMessageBox::information(this, "ZeroTier Join Requested", res.message);
+            refreshZeroTierUi();
+        } else {
+            QMessageBox::warning(this, "ZeroTier Join Failed",
+                                 res.message + "\n\nManual command: " + res.manualCommand);
+        }
+    });
+    connect(ztLeaveBtn, &QPushButton::clicked, this, [this, ztTable, cliPermDenied, refreshZeroTierUi]() {
+        const int r = ztTable->currentRow();
+        if (r < 0) return;
+        const QString nwid = ztTable->item(r, 0)->data(Qt::UserRole).toString();
+        if (!ZeroTierService::isValidNetworkId(nwid)) {
+            QMessageBox::information(this, "Network ID Required",
+                                     "Cannot leave a network whose 16-char Network ID is not accessible without CLI elevation.");
+            return;
+        }
+        if (QMessageBox::question(
+                this, "Confirm Leave ZeroTier Network",
+                QString("Are you sure you want to leave ZeroTier network '%1'?\n"
+                        "Any active connections using this ZeroTier network will disconnect.")
+                    .arg(nwid),
+                QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes) {
+            return;
+        }
+        const auto res = ZeroTierService::leaveNetwork(nwid, *cliPermDenied);
+        if (res.ok) {
+            QMessageBox::information(this, "Left ZeroTier Network", res.message);
+            refreshZeroTierUi();
+        } else {
+            QMessageBox::warning(this, "Leave Failed", res.message + "\n\nManual command: " + res.manualCommand);
+        }
+    });
+
+    refreshZeroTierUi();
+    lay->addWidget(ztSec);
     lay->addStretch();
     return w;
 }

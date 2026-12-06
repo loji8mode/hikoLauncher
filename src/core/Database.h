@@ -9,7 +9,7 @@ namespace hiko {
 // Never silently deletes or recreates a failing/corrupt database.
 class Database {
 public:
-    static constexpr int kCurrentSchemaVersion = 9;
+    static constexpr int kCurrentSchemaVersion = 10;
 
     Database() = default;
     ~Database();
@@ -50,6 +50,7 @@ private:
     bool applyMigrationV7(QSqlDatabase& db, QString* errorOut);
     bool applyMigrationV8(QSqlDatabase& db, QString* errorOut);
     bool applyMigrationV9(QSqlDatabase& db, QString* errorOut);
+    bool applyMigrationV10(QSqlDatabase& db, QString* errorOut);
 
     QString m_connectionName;
     QString m_dbPath;

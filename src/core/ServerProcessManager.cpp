@@ -5,6 +5,7 @@
 #include "ServerConfigService.h"
 #include "ServerMetricsService.h"
 #include "ServerSupervisorClient.h"
+#include "ZeroTierService.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -436,6 +437,17 @@ bool ServerProcessManager::startServer(const QString& serverId, QString* errorOu
         m_lastErrors[serverId] = msg;
         if (errorOut) *errorOut = msg;
         return false;
+    }
+
+    // 2b. Validate configured ZeroTier/LAN bind IP still exists locally (NEVER silently fall back to 0.0.0.0! §21)
+    if (rec->networkMode != ServerNetworkMode::Localhost) {
+        const auto liveIfaces = ZeroTierService::enumerateLocalInterfaces();
+        const auto bindVal = ZeroTierService::validateServerNetworkBinding(*rec, liveIfaces, false);
+        if (!bindVal.valid) {
+            m_lastErrors[serverId] = bindVal.errorMessage;
+            if (errorOut) *errorOut = bindVal.errorMessage;
+            return false;
+        }
     }
 
     // 3. Check port availability before launching (read actual server.properties port/ip ONLY if file exists, §19)

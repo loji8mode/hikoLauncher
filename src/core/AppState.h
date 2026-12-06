@@ -25,6 +25,7 @@
 #include "ServerProcessManager.h"
 #include "ServerRepository.h"
 #include "ServerSupervisorClient.h"
+#include "ZeroTierService.h"
 
 #include <QObject>
 #include <QSettings>
@@ -110,6 +111,8 @@ public:
     const ServerMetricsService& serverMetricsService() const { return *m_serverMetricsService; }
     ServerSupervisorClient& serverSupervisorClient() { return *m_serverSupervisorClient; }
     const ServerSupervisorClient& serverSupervisorClient() const { return *m_serverSupervisorClient; }
+    ZeroTierService& zeroTierService() { return m_zeroTierService; }
+    const ZeroTierService& zeroTierService() const { return m_zeroTierService; }
     ServerCompatibilityService& serverCompatibilityService() { return *m_serverCompatService; }
     const ServerCompatibilityService& serverCompatibilityService() const { return *m_serverCompatService; }
     const QVector<DedicatedServerRecord>& dedicatedServers() const { return m_serverRepo->servers(); }
@@ -303,6 +306,7 @@ private:
     std::unique_ptr<ServerProcessManager> m_serverProcessManager;
     std::unique_ptr<ServerMetricsService> m_serverMetricsService;
     std::unique_ptr<ServerSupervisorClient> m_serverSupervisorClient;
+    ZeroTierService m_zeroTierService;
     std::unique_ptr<ServerCompatibilityService> m_serverCompatService;
 
     SystemProbeInfo m_systemInfo;

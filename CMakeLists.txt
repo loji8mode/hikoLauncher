@@ -113,6 +113,8 @@ set(HIKO_CORE_SOURCES
     src/core/ServerSupervisorProtocol.cpp
     src/core/ServerSupervisorClient.h
     src/core/ServerSupervisorClient.cpp
+    src/core/ZeroTierService.h
+    src/core/ZeroTierService.cpp
     src/core/ServerProcessManager.h
     src/core/ServerProcessManager.cpp
     src/core/TrayVisibilityPolicy.h
@@ -172,6 +174,8 @@ set(HIKO_GUI_SOURCES
     src/dialogs/ServerModAnalysisDialog.cpp
     src/dialogs/ServerCompatibilityDialog.h
     src/dialogs/ServerCompatibilityDialog.cpp
+    src/dialogs/ServerNetworkDialogs.h
+    src/dialogs/ServerNetworkDialogs.cpp
     src/dialogs/CreateServerWizard.h
     src/dialogs/CreateServerWizard.cpp
     src/dialogs/ServerManagerDialog.h

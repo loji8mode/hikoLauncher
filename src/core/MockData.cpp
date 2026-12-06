@@ -1,4 +1,5 @@
 #include "MockData.h"
+#include "ZeroTierService.h"
 
 #include <QDir>
 #include <QFile>
@@ -46,7 +47,7 @@ SystemProbeInfo MockData::probeSystemReadOnly() {
     info.hasGameMode = !QStandardPaths::findExecutable("gamemoderun").isEmpty();
     info.hasMangoHud = !QStandardPaths::findExecutable("mangohud").isEmpty();
     info.hasZeroTier = !QStandardPaths::findExecutable("zerotier-cli").isEmpty();
-    info.localLanIp = "192.168.1.42";
+    info.localLanIp = ZeroTierService::detectPrimaryLanIp();
     return info;
 }
 

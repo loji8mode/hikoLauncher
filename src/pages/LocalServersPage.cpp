@@ -5,6 +5,7 @@
 #include "../core/ServerConfigService.h"
 #include "../dialogs/CreateServerWizard.h"
 #include "../dialogs/ServerCompatibilityDialog.h"
+#include "../dialogs/ServerNetworkDialogs.h"
 #include "../widgets/Badge.h"
 
 #include <QApplication>
@@ -141,11 +142,16 @@ LocalServersPage::LocalServersPage(AppState* state, QWidget* parent)
     m_srvAddrLbl = new QLabel(hdrCard);
     m_srvAddrLbl->setObjectName("SecondaryText");
     m_copyAddrBtn = new QPushButton("Copy Address", hdrCard);
+    m_copyAddrBtn->setStyleSheet("padding: 4px 8px;");
+    m_shareInviteBtn = new QPushButton("Share...", hdrCard);
+    m_shareInviteBtn->setToolTip("Share Connection Details & Multiplayer Invitation");
+    m_shareInviteBtn->setStyleSheet("padding: 4px 8px;");
     hRow1->addWidget(m_srvTitleLbl);
     hRow1->addWidget(m_srvStatusBadge);
     hRow1->addStretch();
     hRow1->addWidget(m_srvAddrLbl);
     hRow1->addWidget(m_copyAddrBtn);
+    hRow1->addWidget(m_shareInviteBtn);
     hcLay->addLayout(hRow1);
 
     m_srvMetaLbl = new QLabel(hdrCard);
@@ -158,6 +164,9 @@ LocalServersPage::LocalServersPage(AppState* state, QWidget* parent)
     m_installBtn->setObjectName("PrimaryBtn");
     m_startBtn = new QPushButton("Start", hdrCard);
     m_startBtn->setObjectName("PrimaryBtn");
+    m_connectBtn = new QPushButton("Connect", hdrCard);
+    m_connectBtn->setObjectName("AccentPinkBtn");
+    m_connectBtn->setToolTip("Launch a compatible client profile and connect to this running server");
     m_stopBtn = new QPushButton("Stop", hdrCard);
     m_stopBtn->setObjectName("DangerBtn");
     m_restartBtn = new QPushButton("Restart", hdrCard);
@@ -167,14 +176,15 @@ LocalServersPage::LocalServersPage(AppState* state, QWidget* parent)
     m_renameBtn = new QPushButton("Rename", hdrCard);
     m_dupBtn = new QPushButton("Duplicate", hdrCard);
     m_deleteBtn = new QPushButton("Delete", hdrCard);
-    for (QPushButton* b : {m_installBtn, m_startBtn, m_stopBtn, m_restartBtn, m_forceStopBtn,
+    for (QPushButton* b : {m_installBtn, m_startBtn, m_connectBtn, m_stopBtn, m_restartBtn, m_forceStopBtn,
                            m_openFolderBtn, m_renameBtn, m_dupBtn, m_deleteBtn}) {
         b->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
-        b->setStyleSheet("padding: 5px 9px;");
+        b->setStyleSheet("padding: 4px 8px;");
     }
 
     hRow2->addWidget(m_installBtn);
     hRow2->addWidget(m_startBtn);
+    hRow2->addWidget(m_connectBtn);
     hRow2->addWidget(m_stopBtn);
     hRow2->addWidget(m_restartBtn);
     hRow2->addWidget(m_forceStopBtn);
@@ -282,11 +292,31 @@ LocalServersPage::LocalServersPage(AppState* state, QWidget* parent)
     m_motdEdit = new QLineEdit(tabCfg); cf->addRow("Server MOTD:", m_motdEdit);
     m_portSpin = new QSpinBox(tabCfg); m_portSpin->setRange(1024, 65535); cf->addRow("Server Port:", m_portSpin);
     m_bindCombo = new QComboBox(tabCfg);
-    m_bindCombo->addItem("Loopback Only — 127.0.0.1 (Safe Default)", "127.0.0.1");
-    m_bindCombo->addItem("LAN Access — 0.0.0.0 (Explicit Local Network Binding)", "0.0.0.0");
-    m_bindCombo->addItem("Custom Bind IP", "custom");
-    cf->addRow("Bind Address:", m_bindCombo);
-    m_customBindEdit = new QLineEdit(tabCfg); m_customBindEdit->setVisible(false); cf->addRow("Custom IP:", m_customBindEdit);
+    m_bindCombo->addItem("Localhost Only — 127.0.0.1 (Safe Default)", static_cast<int>(ServerNetworkMode::Localhost));
+    m_bindCombo->addItem("LAN — Local Network Interface", static_cast<int>(ServerNetworkMode::Lan));
+    m_bindCombo->addItem("ZeroTier — Private Virtual Network", static_cast<int>(ServerNetworkMode::ZeroTier));
+    m_bindCombo->addItem("Manual / Advanced Bind IP", static_cast<int>(ServerNetworkMode::Manual));
+    cf->addRow("Network Mode:", m_bindCombo);
+
+    auto* ifaceWrap = new QWidget(tabCfg);
+    auto* ifh = new QHBoxLayout(ifaceWrap);
+    ifh->setContentsMargins(0, 0, 0, 0);
+    ifh->setSpacing(6);
+    m_netIfaceCombo = new QComboBox(ifaceWrap);
+    m_netRefreshBtn = new QPushButton("Refresh", ifaceWrap);
+    ifh->addWidget(m_netIfaceCombo, 1);
+    ifh->addWidget(m_netRefreshBtn);
+    cf->addRow("Interface / IP:", ifaceWrap);
+
+    m_customBindEdit = new QLineEdit(tabCfg);
+    m_customBindEdit->setPlaceholderText("e.g., 192.168.0.200 or 10.x.y.z");
+    m_customBindEdit->setVisible(false);
+    cf->addRow("Manual Bind IP:", m_customBindEdit);
+
+    m_netEffectiveLbl = new QLabel(tabCfg);
+    m_netEffectiveLbl->setWordWrap(true);
+    m_netEffectiveLbl->setObjectName("SecondaryText");
+    cf->addRow("Effective Address:", m_netEffectiveLbl);
     m_maxPlayersSpin = new QSpinBox(tabCfg); m_maxPlayersSpin->setRange(1, 500); cf->addRow("Max Players:", m_maxPlayersSpin);
     m_diffCombo = new QComboBox(tabCfg); m_diffCombo->addItems({"peaceful", "easy", "normal", "hard"}); cf->addRow("Difficulty:", m_diffCombo);
     m_gmCombo = new QComboBox(tabCfg); m_gmCombo->addItems({"survival", "creative", "adventure", "spectator"}); cf->addRow("Game Mode:", m_gmCombo);
@@ -314,7 +344,9 @@ LocalServersPage::LocalServersPage(AppState* state, QWidget* parent)
     m_onlineModeChk = new QCheckBox("Online Mode (Verify official Minecraft accounts)", tabCfg);
     cf->addRow("Authentication:", m_onlineModeChk);
     m_offlineWarnLbl = new QLabel(
-        "WARNING: Online authentication is disabled. Restrict binding to 127.0.0.1 / private LAN only.", tabCfg);
+        "WARNING: Online authentication is disabled (online-mode=false). ZeroTier membership does NOT authenticate "
+        "Minecraft player identities, and ordinary offline whitelists only check usernames. Bind only to 127.0.0.1 or a private authorized ZeroTier/LAN network.",
+        tabCfg);
     m_offlineWarnLbl->setStyleSheet("color: #F59E0B; font-size: 11px;");
     m_offlineWarnLbl->setWordWrap(true);
     m_offlineWarnLbl->setVisible(false);
@@ -629,6 +661,16 @@ LocalServersPage::LocalServersPage(AppState* state, QWidget* parent)
         m_state->serverInstaller().cancelInstall();
     });
     connect(m_startBtn, &QPushButton::clicked, this, &LocalServersPage::startSelectedServer);
+    connect(m_connectBtn, &QPushButton::clicked, this, [this]() {
+        if (m_selectedServerId.isEmpty()) return;
+        ConnectToServerDialog dlg(m_state, m_selectedServerId, this);
+        dlg.exec();
+    });
+    connect(m_shareInviteBtn, &QPushButton::clicked, this, [this]() {
+        if (m_selectedServerId.isEmpty()) return;
+        ServerInvitationDialog dlg(m_state, m_selectedServerId, this);
+        dlg.exec();
+    });
     connect(m_stopBtn, &QPushButton::clicked, this, &LocalServersPage::stopSelectedServer);
     connect(m_restartBtn, &QPushButton::clicked, this, &LocalServersPage::restartSelectedServer);
     connect(m_forceStopBtn, &QPushButton::clicked, this, &LocalServersPage::forceStopSelectedServer);
@@ -683,8 +725,20 @@ LocalServersPage::LocalServersPage(AppState* state, QWidget* parent)
 
     // Config tab actions
     connect(m_bindCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]() {
-        m_customBindEdit->setVisible(m_bindCombo->currentData().toString() == "custom");
+        const auto* s = m_state->serverRepository().findById(m_selectedServerId);
+        refreshNetworkInterfacePicker(s);
+        updateNetworkBindingPreview();
     });
+    connect(m_netIfaceCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]() {
+        updateNetworkBindingPreview();
+    });
+    connect(m_netRefreshBtn, &QPushButton::clicked, this, [this]() {
+        const auto* s = m_state->serverRepository().findById(m_selectedServerId);
+        refreshNetworkInterfacePicker(s);
+        updateNetworkBindingPreview();
+    });
+    connect(m_customBindEdit, &QLineEdit::textChanged, this, [this]() { updateNetworkBindingPreview(); });
+    connect(m_portSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [this]() { updateNetworkBindingPreview(); });
     connect(m_onlineModeChk, &QCheckBox::toggled, this, [this](bool on) { m_offlineWarnLbl->setVisible(!on); });
     connect(savePropsBtn, &QPushButton::clicked, this, &LocalServersPage::savePropertiesFromForm);
     connect(reloadPropsBtn, &QPushButton::clicked, this, [this]() {
@@ -1072,6 +1126,7 @@ void LocalServersPage::refreshSelectedServerDetail() {
     m_installBtn->setVisible(!installed && !isInstalling);
     m_installBtn->setText(st == DedicatedServerState::Failed ? "Retry Install" : "Install Server");
     m_startBtn->setVisible(installed && !isRunningOrStarting && st != DedicatedServerState::Stopping);
+    m_connectBtn->setVisible(st == DedicatedServerState::Running);
     m_stopBtn->setVisible(isRunningOrStarting);
     m_restartBtn->setVisible(isRunningOrStarting);
     m_forceStopBtn->setVisible(isRunningOrStarting || st == DedicatedServerState::Stopping);
@@ -1147,16 +1202,107 @@ void LocalServersPage::appendConsoleEntryToView(const ServerConsoleLine& line) {
     }
 }
 
+void LocalServersPage::refreshNetworkInterfacePicker(const DedicatedServerRecord* srv) {
+    if (!m_netIfaceCombo || !m_bindCombo) return;
+    const auto mode = static_cast<ServerNetworkMode>(m_bindCombo->currentData().toInt());
+    m_netIfaceCombo->blockSignals(true);
+    m_netIfaceCombo->clear();
+
+    const bool showPicker = (mode == ServerNetworkMode::Lan || mode == ServerNetworkMode::ZeroTier);
+    m_netIfaceCombo->setVisible(showPicker);
+    m_netRefreshBtn->setVisible(showPicker);
+    m_customBindEdit->setVisible(mode == ServerNetworkMode::Manual);
+
+    if (mode == ServerNetworkMode::Lan) {
+        const auto all = ZeroTierService::enumerateLocalInterfaces();
+        int matchIdx = 0;
+        for (const auto& i : all) {
+            if (i.isLoopback || i.isZeroTier || i.isIpv6) continue;
+            if (i.interfaceName.startsWith("docker") || i.interfaceName.startsWith("virbr")) continue;
+            m_netIfaceCombo->addItem(QString("%1 — %2").arg(i.interfaceName, i.ipAddress),
+                                     QVariantList{i.ipAddress, i.interfaceName, QString()});
+            if (srv && srv->bindAddress == i.ipAddress) matchIdx = m_netIfaceCombo->count() - 1;
+        }
+        m_netIfaceCombo->addItem("All Local Interfaces — 0.0.0.0 (Explicit Wide LAN)",
+                                 QVariantList{QStringLiteral("0.0.0.0"), QString(), QString()});
+        if (srv && srv->bindAddress == QStringLiteral("0.0.0.0")) matchIdx = m_netIfaceCombo->count() - 1;
+        if (m_netIfaceCombo->count() > 0) m_netIfaceCombo->setCurrentIndex(matchIdx);
+    } else if (mode == ServerNetworkMode::ZeroTier) {
+        const auto ztStatus = m_state->zeroTierService().inspectSystemStatus(true);
+        int matchIdx = -1;
+        for (const auto& net : ztStatus.networks) {
+            for (const QString& ip : net.assignedIpv4) {
+                const QString lbl = QString("%1%2 — %3 (%4)")
+                                        .arg(net.name.isEmpty() ? net.interfaceName : net.name,
+                                             net.networkId.isEmpty() ? QString() : (" [" + net.networkId + "]"),
+                                             ip, zeroTierNetworkAuthStateName(net.authState));
+                m_netIfaceCombo->addItem(lbl, QVariantList{ip, net.interfaceName, net.networkId});
+                if (srv && srv->bindAddress == ip) matchIdx = m_netIfaceCombo->count() - 1;
+            }
+            for (const QString& ip : net.assignedIpv6) {
+                const QString lbl = QString("%1 [IPv6] — %2 (%3)")
+                                        .arg(net.name.isEmpty() ? net.interfaceName : net.name,
+                                             ip, zeroTierNetworkAuthStateName(net.authState));
+                m_netIfaceCombo->addItem(lbl, QVariantList{ip, net.interfaceName, net.networkId});
+                if (srv && srv->bindAddress == ip) matchIdx = m_netIfaceCombo->count() - 1;
+            }
+        }
+        if (m_netIfaceCombo->count() == 0) {
+            m_netIfaceCombo->addItem("No active ZeroTier managed IP detected — check Settings → Network & ZeroTier",
+                                     QVariantList{QString(), QString(), QString()});
+        } else {
+            m_netIfaceCombo->setCurrentIndex(matchIdx >= 0 ? matchIdx : 0);
+        }
+    }
+    m_netIfaceCombo->blockSignals(false);
+}
+
+void LocalServersPage::updateNetworkBindingPreview() {
+    if (!m_netEffectiveLbl || !m_bindCombo) return;
+    DedicatedServerRecord probe;
+    probe.networkMode = static_cast<ServerNetworkMode>(m_bindCombo->currentData().toInt());
+    probe.port = m_portSpin ? m_portSpin->value() : 25565;
+    if (probe.networkMode == ServerNetworkMode::Localhost) {
+        probe.bindAddress = QStringLiteral("127.0.0.1");
+    } else if (probe.networkMode == ServerNetworkMode::Lan || probe.networkMode == ServerNetworkMode::ZeroTier) {
+        const QVariantList vals = m_netIfaceCombo->currentData().toList();
+        probe.bindAddress = vals.size() >= 1 ? vals[0].toString() : QString();
+        probe.zeroTierInterface = vals.size() >= 2 ? vals[1].toString() : QString();
+        probe.zeroTierNetworkId = vals.size() >= 3 ? vals[2].toString() : QString();
+    } else {
+        probe.bindAddress = m_customBindEdit->text().trimmed();
+    }
+    const auto liveIfaces = ZeroTierService::enumerateLocalInterfaces();
+    const auto val = ZeroTierService::validateServerNetworkBinding(probe, liveIfaces, false);
+    if (!val.valid) {
+        m_netEffectiveLbl->setStyleSheet("color: #F59E0B; font-size: 11px; font-weight: 600;");
+        m_netEffectiveLbl->setText(val.errorMessage);
+    } else {
+        m_netEffectiveLbl->setStyleSheet("font-size: 11px;");
+        QString txt = QString("Listen: %1  •  Players Connect To: %2")
+                          .arg(ZeroTierService::formatHostPort(val.effectiveBindIp, probe.port),
+                               ZeroTierService::formatHostPort(val.effectiveConnectHost, probe.port));
+        if (!val.warningMessage.isEmpty()) txt += "\nNote: " + val.warningMessage;
+        m_netEffectiveLbl->setText(txt);
+    }
+}
+
 void LocalServersPage::loadPropertiesIntoForm(const DedicatedServerRecord& srv) {
     ServerPropertiesDocument doc;
     ServerConfigService::loadPropertiesFile(srv.runtimeDir, &doc);
     const auto c = doc.toConfig();
     m_motdEdit->setText(c.motd);
     m_portSpin->setValue(doc.hasKey("server-port") ? c.serverPort : srv.port);
+
+    m_bindCombo->blockSignals(true);
+    const int modeIdx = m_bindCombo->findData(static_cast<int>(srv.networkMode));
+    m_bindCombo->setCurrentIndex(modeIdx >= 0 ? modeIdx : 0);
+    m_bindCombo->blockSignals(false);
     const QString ip = doc.hasKey("server-ip") ? c.serverIp : srv.bindAddress;
-    if (ip == "127.0.0.1") { m_bindCombo->setCurrentIndex(0); m_customBindEdit->setVisible(false); }
-    else if (ip.isEmpty() || ip == "0.0.0.0") { m_bindCombo->setCurrentIndex(1); m_customBindEdit->setVisible(false); }
-    else { m_bindCombo->setCurrentIndex(2); m_customBindEdit->setVisible(true); m_customBindEdit->setText(ip); }
+    m_customBindEdit->setText(ip);
+    refreshNetworkInterfacePicker(&srv);
+    updateNetworkBindingPreview();
+
     m_maxPlayersSpin->setValue(c.maxPlayers);
     m_diffCombo->setCurrentText(c.difficulty);
     m_gmCombo->setCurrentText(c.gameMode);
@@ -1178,13 +1324,50 @@ void LocalServersPage::savePropertiesFromForm() {
     const auto* s = m_state->serverRepository().findById(m_selectedServerId);
     if (!s) return;
 
+    DedicatedServerRecord upd = *s;
+    upd.networkMode = static_cast<ServerNetworkMode>(m_bindCombo->currentData().toInt());
+    upd.port = m_portSpin->value();
+    upd.zeroTierInterface.clear();
+    upd.zeroTierNetworkId.clear();
+
+    if (upd.networkMode == ServerNetworkMode::Localhost) {
+        upd.bindAddress = QStringLiteral("127.0.0.1");
+    } else if (upd.networkMode == ServerNetworkMode::Lan || upd.networkMode == ServerNetworkMode::ZeroTier) {
+        const QVariantList vals = m_netIfaceCombo->currentData().toList();
+        upd.bindAddress = vals.size() >= 1 ? vals[0].toString() : QString();
+        upd.zeroTierInterface = vals.size() >= 2 ? vals[1].toString() : QString();
+        upd.zeroTierNetworkId = vals.size() >= 3 ? vals[2].toString() : QString();
+    } else {
+        upd.bindAddress = m_customBindEdit->text().trimmed();
+    }
+
+    const auto liveIfaces = ZeroTierService::enumerateLocalInterfaces();
+    const auto val = ZeroTierService::validateServerNetworkBinding(upd, liveIfaces, false);
+    if (!val.valid) {
+        QMessageBox::warning(this, "Invalid Server Network Configuration", val.errorMessage);
+        return;
+    }
+
+    const bool running = m_state->serverProcessManager().isServerRunningOrBusy(s->id);
+    const bool bindChanged = (upd.bindAddress != s->bindAddress || upd.port != s->port || upd.networkMode != s->networkMode);
+    bool shouldRestartNow = false;
+    if (running && bindChanged) {
+        const auto ans = QMessageBox::question(
+            this, "Restart Server to Apply Network Binding?",
+            QString("Changing the server network binding (%1 → %2) requires restarting '%3'.\n\n"
+                    "Save and restart the server now?")
+                .arg(s->displayConnectAddress(), upd.displayConnectAddress(), s->name),
+            QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel);
+        if (ans == QMessageBox::Cancel) return;
+        shouldRestartNow = (ans == QMessageBox::Yes);
+    }
+
     ServerPropertiesDocument doc;
     ServerConfigService::loadPropertiesFile(s->runtimeDir, &doc);
     ServerPropertiesConfig c = doc.toConfig();
     c.motd = m_motdEdit->text().trimmed();
-    c.serverPort = m_portSpin->value();
-    const QString b = m_bindCombo->currentData().toString();
-    c.serverIp = (b == "custom") ? m_customBindEdit->text().trimmed() : b;
+    c.serverPort = upd.port;
+    c.serverIp = val.effectiveBindIp;
     c.maxPlayers = m_maxPlayersSpin->value();
     c.difficulty = m_diffCombo->currentText();
     c.gameMode = m_gmCombo->currentText();
@@ -1207,16 +1390,20 @@ void LocalServersPage::savePropertiesFromForm() {
         return;
     }
 
-    DedicatedServerRecord upd = *s;
-    upd.port = c.serverPort;
-    upd.bindAddress = c.serverIp.isEmpty() ? QStringLiteral("0.0.0.0") : c.serverIp;
+    upd.bindAddress = val.effectiveBindIp;
     upd.worldName = c.levelName;
     m_state->serverRepository().updateServer(upd);
 
-    const bool running = m_state->serverProcessManager().isServerRunningOrBusy(s->id);
-    QMessageBox::information(this, "Configuration Saved",
-                             running ? "Saved server.properties (comments & unknown properties preserved).\nRestart the server to apply changes."
-                                     : "Saved server.properties cleanly (comments & unknown properties preserved).");
+    if (shouldRestartNow) {
+        QString rErr;
+        if (!m_state->serverProcessManager().restartServer(s->id, &rErr)) {
+            QMessageBox::warning(this, "Restart Failed", rErr);
+        }
+    } else {
+        QMessageBox::information(this, "Configuration Saved",
+                                 running ? "Saved server.properties (comments & unknown properties preserved).\nRestart the server to apply changes."
+                                         : "Saved server.properties cleanly (comments & unknown properties preserved).");
+    }
 }
 
 void LocalServersPage::loadJavaIntoForm(const DedicatedServerRecord& srv) {

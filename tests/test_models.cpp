@@ -42,6 +42,7 @@
 #include "core/ServerRepository.h"
 #include "core/ServerSupervisorClient.h"
 #include "core/ServerSupervisorProtocol.h"
+#include "core/ZeroTierService.h"
 #include "widgets/ProfileMediaManager.h"
 #include "widgets/SkinPreviewWidget.h"
 
@@ -6187,7 +6188,7 @@ versionRange="*"
         QString sid1, sidDup, origRoot;
         {
             hiko::AppState st(srvDir.path(), false);
-            CHECK(st.database().schemaVersion() == 9, "Fresh database initializes cleanly at schema v9");
+            CHECK(st.database().schemaVersion() >= 9, "Fresh database initializes cleanly at schema >= v9");
 
             // Create an existing account + profile to confirm zero interference
             const QString accId = st.addLocalAccount("ServerOwner", "#72D6A0");
@@ -7789,6 +7790,199 @@ versionRange="*"
               "Stale socket left after unexpected supervisor SIGKILL cleaned up cleanly");
     }
 
-    std::cout << "hiko_models_test PASSED (all 144 Milestone 2.0–4.2B suites verified)\n";
+    // ================= MILESTONE 4.2C: ZEROTIER INTEGRATION, BIND VALIDATION & INVITATIONS =================
+
+    // 145. ZeroTier Status/Networks JSON Parsing, Permission Errors & Auth States (§17, §28)
+    {
+        QString nodeId, ver, err;
+        bool online = false;
+        const QByteArray stJson = R"({"address":"a1b2c3d4e5","online":true,"version":"1.14.2"})";
+        CHECK(hiko::ZeroTierService::parseStatusJson(stJson, &nodeId, &online, &ver, &err)
+                  && nodeId == "a1b2c3d4e5" && online && ver == "1.14.2",
+              "parseStatusJson extracts node ID, online status, and ZeroTier version");
+
+        QVector<hiko::ZeroTierNetworkInfo> nets;
+        const QByteArray netJson = R"([
+            {"id":"8056c2e21c000001","name":"TestNet","portDeviceName":"ztmock0","status":"OK","assignedAddresses":["10.147.20.42/24","fd80::1/88"]},
+            {"id":"8056c2e21c000002","name":"NoIpYet","portDeviceName":"ztmock1","status":"OK","assignedAddresses":[]},
+            {"id":"8056c2e21c000003","name":"PrivateNet","portDeviceName":"ztmock2","status":"ACCESS_DENIED","assignedAddresses":[]},
+            {"id":"8056c2e21c000004","name":"JoiningNet","portDeviceName":"ztmock3","status":"REQUESTING_CONFIGURATION","assignedAddresses":[]},
+            {"id":"8056c2e21c000005","name":"MissingNet","portDeviceName":"","status":"NOT_FOUND","assignedAddresses":[]}
+        ])";
+        CHECK(hiko::ZeroTierService::parseNetworksJson(netJson, &nets, &err) && nets.size() == 5,
+              "parseNetworksJson parses all 5 ZeroTier network authorization states");
+        CHECK(nets[0].authState == hiko::ZeroTierNetworkAuthState::Connected
+                  && nets[0].primaryIp() == "10.147.20.42"
+                  && nets[0].assignedIpv6.contains("fd80::1"),
+              "OK network with assigned IPv4/IPv6 classified as Connected");
+        CHECK(nets[1].authState == hiko::ZeroTierNetworkAuthState::Joining && !nets[1].hasUsableIp(),
+              "OK network WITHOUT an assigned managed IP is NOT falsely reported as Connected");
+        CHECK(nets[2].authState == hiko::ZeroTierNetworkAuthState::WaitingForAuthorization,
+              "ACCESS_DENIED network classified as WaitingForAuthorization");
+        CHECK(nets[3].authState == hiko::ZeroTierNetworkAuthState::Joining,
+              "REQUESTING_CONFIGURATION network classified as Joining");
+        CHECK(nets[4].authState == hiko::ZeroTierNetworkAuthState::NotFound,
+              "NOT_FOUND network classified as NotFound");
+
+        CHECK(hiko::ZeroTierService::isValidNetworkId("8056c2e21c000001")
+                  && !hiko::ZeroTierService::isValidNetworkId("not-a-network-id"),
+              "16-hex ZeroTier network ID validation works strictly");
+        QString pubNode;
+        CHECK(hiko::ZeroTierService::parsePublicIdentityNodeId("a1b2c3d4e5:0:abcdef1234", &pubNode)
+                  && pubNode == "a1b2c3d4e5",
+              "Parses public 10-hex node ID from identity.public without touching secrets");
+        CHECK(hiko::ZeroTierService::isPermissionDeniedCliOutput(
+                  "zerotier-cli: authtoken.secret not found or readable in /var/lib/zerotier-one (try again as root)"),
+              "Detects Arch Linux zerotier-cli permission denied output accurately");
+    }
+
+    // 146. Managed IP Validation, ZeroTier Disappearance Refusing 0.0.0.0 Fallback & Port Conflicts (§20, §21, §28)
+    {
+        QVector<hiko::LocalNetworkInterfaceInfo> live;
+        live.push_back({"lo", "127.0.0.1", false, false, true});
+        live.push_back({"eno1", "192.168.50.10", false, false, false});
+        live.push_back({"ztmock0", "10.147.20.42", false, true, false});
+        live.push_back({"ztmock0", "fd80::42", true, true, false});
+
+        hiko::DedicatedServerRecord srv;
+        srv.name = "ZtSrv"; srv.port = 25691;
+        srv.networkMode = hiko::ServerNetworkMode::ZeroTier;
+        srv.zeroTierInterface = "ztmock0";
+        srv.zeroTierNetworkId = "8056c2e21c000001";
+        srv.bindAddress = "10.147.20.42";
+
+        const auto okBind = hiko::ZeroTierService::validateServerNetworkBinding(srv, live, false);
+        CHECK(okBind.valid && !okBind.addressDisappeared
+                  && okBind.effectiveBindIp == "10.147.20.42"
+                  && okBind.effectiveConnectHost == "10.147.20.42",
+              "Validates existing ZeroTier IPv4 address on local machine");
+
+        // IPv6 formatting check
+        CHECK(hiko::ZeroTierService::formatHostPort("fd80::42", 25565) == "[fd80::42]:25565",
+              "IPv6 connection address formatted cleanly with brackets");
+
+        // Disappeared ZeroTier address MUST fail cleanly and NEVER fall back to 0.0.0.0!
+        srv.bindAddress = "10.147.20.99";
+        const auto goneBind = hiko::ZeroTierService::validateServerNetworkBinding(srv, live, false);
+        CHECK(!goneBind.valid && goneBind.addressDisappeared && goneBind.effectiveBindIp != "0.0.0.0"
+                  && goneBind.errorMessage.contains("0.0.0.0"),
+              "Disappeared ZeroTier IP detected cleanly and refuses silent fallback to 0.0.0.0");
+
+        // Port conflict check on real bound loopback socket
+        QTcpServer blocker;
+        CHECK(blocker.listen(QHostAddress::LocalHost, 0), "Bound test TCP socket for port conflict check");
+        hiko::DedicatedServerRecord localSrv;
+        localSrv.networkMode = hiko::ServerNetworkMode::Localhost;
+        localSrv.bindAddress = "127.0.0.1";
+        localSrv.port = blocker.serverPort();
+        const auto busyBind = hiko::ZeroTierService::validateServerNetworkBinding(localSrv, live, true);
+        CHECK(!busyBind.valid && busyBind.portConflict, "Occupied port detected cleanly by bind validator");
+    }
+
+    // 147. Multiplayer Invitation Generation & Strict Secret/Path Exclusion (§22, §23, §28)
+    {
+        hiko::MultiplayerInvitationInput inp;
+        inp.server.name = "Private Fabric Friends";
+        inp.server.mcVersion = "26.3";
+        inp.server.loader = hiko::LoaderType::Fabric;
+        inp.server.loaderVersion = "0.20.1";
+        inp.server.networkMode = hiko::ServerNetworkMode::ZeroTier;
+        inp.server.zeroTierNetworkId = "8056c2e21c000001";
+        inp.server.bindAddress = "10.147.20.42";
+        inp.server.port = 25565;
+        inp.server.runtimeDir = "/home/secretuser/.local/share/hikoLauncher-dev/servers/uuid/server";
+        inp.onlineMode = false;
+        inp.effectiveConnectHost = "10.147.20.42";
+        inp.requiredClientModNames = {"Balm", "Waystones"};
+
+        const auto inv = hiko::ZeroTierService::buildMultiplayerInvitation(inp);
+        CHECK(inv.connectAddress == "10.147.20.42:25565" && inv.hasOfflineModeWarning,
+              "Invitation formats ZeroTier connection address and flags offline mode");
+        CHECK(inv.invitationText.contains("Private Fabric Friends")
+                  && inv.invitationText.contains("Minecraft Version: 26.3")
+                  && inv.invitationText.contains("Fabric 0.20.1")
+                  && inv.invitationText.contains("ZeroTier Network ID: 8056c2e21c000001")
+                  && inv.invitationText.contains("10.147.20.42:25565")
+                  && inv.invitationText.contains("Balm, Waystones")
+                  && inv.invitationText.contains("Offline Mode"),
+              "Invitation contains all required connection details and mod list");
+        CHECK(!inv.invitationText.contains("/home/")
+                  && !inv.invitationText.contains("authtoken")
+                  && !inv.invitationText.contains("supervisor.sock")
+                  && !inv.invitationText.contains("secretuser"),
+              "Invitation strictly excludes local filesystem paths, auth tokens, and supervisor IPC paths");
+        CHECK(hiko::ZeroTierService::redactSensitiveIdentifiersForDisplay("Net 8056c2e21c000001")
+                  .contains("8056••••••••0001"),
+              "Redaction helper masks 16-hex ZeroTier network IDs cleanly");
+    }
+
+    // 148. Additive SQLite Schema v9 -> v10 Migration & ZeroTier Server Record Persistence (§20, §28)
+    {
+        QTemporaryDir d;
+        QString sid;
+        {
+            hiko::AppState s1(d.path(), false);
+            CHECK(s1.database().schemaVersion() == 10, "SQLite schema migrated cleanly to v10");
+            hiko::DedicatedServerRecord rec;
+            rec.name = "SchemaV10Zt";
+            rec.mcVersion = "1.21.4";
+            rec.loader = hiko::LoaderType::Vanilla;
+            rec.networkMode = hiko::ServerNetworkMode::ZeroTier;
+            rec.zeroTierNetworkId = "8056c2e21c000001";
+            rec.zeroTierInterface = "ztmock0";
+            rec.bindAddress = "10.147.20.42";
+            rec.port = 25695;
+            sid = s1.serverRepository().createServer(rec);
+            CHECK(!sid.isEmpty(), "Created Schema v10 server record with ZeroTier network binding");
+        }
+        {
+            hiko::AppState s2(d.path(), false);
+            const auto* loaded = s2.serverRepository().findById(sid);
+            CHECK(loaded && loaded->networkMode == hiko::ServerNetworkMode::ZeroTier
+                      && loaded->zeroTierNetworkId == "8056c2e21c000001"
+                      && loaded->zeroTierInterface == "ztmock0"
+                      && loaded->bindAddress == "10.147.20.42",
+                  "ZeroTier networkMode, networkId, interface & bindAddress persisted across SQLite reload");
+        }
+    }
+
+    // 149. Live Non-Destructive Host ZeroTier & LAN Discovery (§17, §31)
+    {
+        hiko::ZeroTierService zt;
+        const auto st = zt.inspectSystemStatus(true);
+        const auto ifaces = hiko::ZeroTierService::enumerateLocalInterfaces();
+        CHECK(!ifaces.isEmpty(), "Enumerated real local Linux network interfaces via QNetworkInterface");
+        // If ZeroTier is installed on this host, verify honest read-only detection without modifying anything!
+        if (st.cliInstalled || st.daemonInstalled) {
+            CHECK(st.availability != hiko::ZeroTierAvailabilityState::NotInstalled,
+                  "Installed ZeroTier detected honestly");
+            if (st.serviceRunning) {
+                CHECK(!st.nodeId.isEmpty() || st.cliPermissionDenied,
+                      "Running ZeroTier service reports public node ID or explicit permission state");
+            }
+        }
+    }
+
+    // 150. Client Connection Compatibility & Quick Play Launch Builder Integration (§24, §28)
+    {
+        hiko::DedicatedServerRecord srv;
+        srv.id = "srv-cmp"; srv.name = "CompatSrv"; srv.mcVersion = "26.3"; srv.loader = hiko::LoaderType::Fabric;
+        hiko::GameProfile prof;
+        prof.id = "prof-cmp"; prof.name = "CompatCli"; prof.mcVersion = "26.3"; prof.loader = hiko::LoaderType::Fabric;
+        hiko::ProfileClassificationReport cliCls, srvCls;
+        hiko::ClassifiedModResult way;
+        way.item.modId = "waystones"; way.item.displayName = "Waystones"; way.item.version = "26.3.0.4"; way.item.enabled = true;
+        way.classification = hiko::ServerModClassification::ClientAndServerCompatible;
+        srvCls.results.push_back(way);
+        const auto rep = hiko::ServerCompatibilityService::analyzeClientServerCompatibility(prof, cliCls, srv, srvCls);
+        int missingOnClient = 0;
+        for (const auto& c : rep.comparisons) {
+            if (c.relation == hiko::ClientServerModRelation::MissingOnClient) ++missingOnClient;
+        }
+        CHECK(missingOnClient == 1,
+              "Client-to-server compatibility check detects missing required Waystones mod on client before launch");
+    }
+
+    std::cout << "hiko_models_test PASSED (all 150 Milestone 2.0–4.2C suites verified)\n";
     return 0;
 }
