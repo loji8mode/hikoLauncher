@@ -8599,6 +8599,22 @@ versionRange="*"
               "Strictly protected shared versions referenced by active profile (26.3) and dedicated server (1.21.4)");
     }
 
-    std::cout << "hiko_models_test PASSED (all 164 Milestone 2.0–5.0D suites verified)\n";
+    // 165. Portable/AppImage/Package Resource & Supervisor Binary Discovery (§26-§28, §31)
+    {
+        const QString supExe = hiko::ServerSupervisorClient::locateSupervisorExecutable();
+        CHECK(!supExe.isEmpty() && QFileInfo(supExe).isExecutable(),
+              "Located sibling executable hikoServerSupervisor cleanly");
+        CHECK(hiko::LauncherUpdateService::detectInstallationMode("/usr/bin/hikoLauncher")
+                  == hiko::LauncherInstallMode::SystemPackageManaged,
+              "Detected /usr/bin installation as SystemPackageManaged (pacman/AUR)");
+        QTemporaryDir portableDir;
+        const QString portExe = portableDir.filePath("hikoLauncher");
+        { QFile f(portExe); CHECK(f.open(QIODevice::WriteOnly), "portable exe"); f.write("X"); }
+        CHECK(hiko::LauncherUpdateService::detectInstallationMode(portExe)
+                  == hiko::LauncherInstallMode::UserLocalPortable,
+              "Detected writable local directory as UserLocalPortable");
+    }
+
+    std::cout << "hiko_models_test PASSED (all 165 Milestone 2.0–5.0E suites verified)\n";
     return 0;
 }

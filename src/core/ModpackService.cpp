@@ -552,7 +552,7 @@ bool ModpackService::resolveCurseForgeManifest(const ModpackManifest& manifest,
     body.insert("fileIds", fileIds);
     QNetworkRequest req(QUrl("https://api.curseforge.com/v1/mods/files"));
     req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
-    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.4.2 (Linux; Qt6)");
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.0 (Linux; Qt6)");
     req.setRawHeader("Accept", "application/json");
     req.setRawHeader("x-api-key", apiKey.toUtf8());
 
@@ -1391,7 +1391,7 @@ ProfileExportResult ModpackService::exportProfileNative(const GameProfile& profi
     QJsonObject root;
     root.insert("format", "hikoLauncher.profile");
     root.insert("formatVersion", 1);
-    root.insert("exportedBy", "hikoLauncher/0.4.2");
+    root.insert("exportedBy", "hikoLauncher/0.5.0");
     root.insert("exportedAt", QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
     root.insert("profile", profObj);
     root.insert("includedWorlds", includedWorldsJson);

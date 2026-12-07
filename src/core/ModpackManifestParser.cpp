@@ -172,7 +172,7 @@ ModpackManifest ModpackManifestParser::parseModrinthIndexJson(const QByteArray& 
     }
     if (deps.contains("quilt-loader")) {
         m.rawLoaderIdentifier = "quilt-loader " + deps.value("quilt-loader").toString().trimmed();
-        m.errorMessage = QString("This modpack requires Quilt Loader (%1), which is not supported in hikoLauncher v0.4.2.")
+        m.errorMessage = QString("This modpack requires Quilt Loader (%1), which is not supported in hikoLauncher v0.5.0.")
                              .arg(deps.value("quilt-loader").toString().trimmed());
         return m;
     }
@@ -626,33 +626,33 @@ ModpackManifest ModpackManifestParser::inspectArchive(const QString& archivePath
     if (entrySet.contains("mmc-pack.json") || entrySet.contains("instance.cfg")) {
         m.format = ModpackFormat::UnsupportedPrismMultiMC;
         m.errorMessage = "Detected Prism Launcher / MultiMC instance archive (mmc-pack.json / instance.cfg). "
-                         "This format is planned for a future milestone and is not supported in v0.4.2.";
+                         "This format is planned for a future milestone and is not supported in v0.5.0.";
         return m;
     }
     if (entrySet.contains("pack.toml")) {
         m.format = ModpackFormat::UnsupportedPackwiz;
-        m.errorMessage = "Detected packwiz modpack (pack.toml). packwiz import is planned for a future milestone and is not supported in v0.4.2.";
+        m.errorMessage = "Detected packwiz modpack (pack.toml). packwiz import is planned for a future milestone and is not supported in v0.5.0.";
         return m;
     }
     if (entrySet.contains("bin/modpack.jar")) {
         m.format = ModpackFormat::UnsupportedTechnic;
-        m.errorMessage = "Detected Technic modpack archive (bin/modpack.jar). Technic import is planned for a future milestone and is not supported in v0.4.2.";
+        m.errorMessage = "Detected Technic modpack archive (bin/modpack.jar). Technic import is planned for a future milestone and is not supported in v0.5.0.";
         return m;
     }
     if (entrySet.contains("instance.json")) {
         m.format = ModpackFormat::UnsupportedATLauncher;
-        m.errorMessage = "Detected ATLauncher instance archive (instance.json). ATLauncher import is planned for a future milestone and is not supported in v0.4.2.";
+        m.errorMessage = "Detected ATLauncher instance archive (instance.json). ATLauncher import is planned for a future milestone and is not supported in v0.5.0.";
         return m;
     }
     for (const QString& ep : entrySet) {
         if (ep.endsWith("/mmc-pack.json") || ep.endsWith("/instance.cfg")) {
             m.format = ModpackFormat::UnsupportedPrismMultiMC;
-            m.errorMessage = "Detected Prism Launcher / MultiMC instance archive. Planned for a future milestone; not supported in v0.4.2.";
+            m.errorMessage = "Detected Prism Launcher / MultiMC instance archive. Planned for a future milestone; not supported in v0.5.0.";
             return m;
         }
         if (ep == "ftb.json" || ep.endsWith("/ftb.json")) {
             m.format = ModpackFormat::UnsupportedFTB;
-            m.errorMessage = "Detected FTB modpack archive. FTB import is planned for a future milestone and is not supported in v0.4.2.";
+            m.errorMessage = "Detected FTB modpack archive. FTB import is planned for a future milestone and is not supported in v0.5.0.";
             return m;
         }
     }

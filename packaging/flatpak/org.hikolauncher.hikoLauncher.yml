@@ -1,0 +1,41 @@
+app-id: org.hikolauncher.hikoLauncher
+runtime: org.kde.Platform
+runtime-version: '6.8'
+sdk: org.kde.Sdk
+command: hikoLauncher
+finish-args:
+  # Least-privilege desktop & graphics access for Qt 6 Widgets + Minecraft OpenGL/Vulkan
+  - --share=ipc
+  - --socket=x11
+  - --socket=wayland
+  - --device=dri
+  - --socket=pulseaudio
+  - --share=network
+  # Native Linux system tray (StatusNotifierItem) & Freedesktop portals
+  - --talk-name=org.kde.StatusNotifierWatcher
+  - --talk-name=org.freedesktop.portal.Desktop
+  - --talk-name=org.freedesktop.portal.FileChooser
+  - --talk-name=org.freedesktop.portal.OpenURI
+  # Optional GameMode integration
+  - --talk-name=com.feralinteractive.GameMode
+  # Strictly NO --filesystem=host; mutable launcher data lives inside XDG sandbox data root
+
+modules:
+  - name: minizip
+    buildsystem: simple
+    build-commands:
+      - mkdir -p build && cd build && cmake .. -G Ninja -DCMAKE_INSTALL_PREFIX=/app -DMZ_COMPAT=ON -DMZ_ZLIB=ON -DMZ_BZIP2=OFF -DMZ_LZMA=OFF -DMZ_ZSTD=OFF -DMZ_OPENSSL=OFF -DBUILD_SHARED_LIBS=ON
+      - cmake --build build
+      - cmake --install build
+    sources:
+      - type: archive
+        url: https://github.com/zlib-ng/minizip-ng/archive/refs/tags/4.0.7.tar.gz
+        sha256: SKIP_FILL_BEFORE_FLATHUB_SUBMISSION
+
+  - name: hikolauncher
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=RelWithDebInfo
+    sources:
+      - type: dir
+        path: ../..

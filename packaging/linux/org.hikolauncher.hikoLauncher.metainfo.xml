@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.hikolauncher.hikoLauncher</id>
+  <name>hikoLauncher</name>
+  <summary>Lightweight native Linux Minecraft launcher and local dedicated server manager</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <description>
+    <p>
+      hikoLauncher is a lightweight, native C++20 and Qt 6 Widgets Minecraft launcher built for Linux.
+      It combines unified profile management, Fabric/Forge/NeoForge mod loader installation,
+      multi-provider content browsing with deterministic dependency resolution, accurate 3D Minecraft
+      skin rendering with multiplayer local-account skin synchronization, native system tray integration,
+      local dedicated server hosting with automatic mod classification, persistent background supervision,
+      real-time Linux resource monitoring, ZeroTier private networking, native backups, and signed updates.
+    </p>
+  </description>
+  <launchable type="desktop-id">org.hikolauncher.hikoLauncher.desktop</launchable>
+  <url type="homepage">https://loji8mode.github.io/hikoLauncher/</url>
+  <url type="bugtracker">https://github.com/loji8mode/hikoLauncher/issues</url>
+  <url type="vcs-browser">https://github.com/loji8mode/hikoLauncher</url>
+  <provides>
+    <binary>hikoLauncher</binary>
+    <binary>hikoServerSupervisor</binary>
+  </provides>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.5.0" date="2026-12-07">
+      <description>
+        <p>Milestone 5.0: Multiplayer local-account skin synchronization, native backup &amp; recovery, secure Ed25519 automatic updater, measured startup optimization, and Linux distribution packages.</p>
+      </description>
+    </release>
+  </releases>
+</component>

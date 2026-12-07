@@ -1,0 +1,41 @@
+# Maintainer: hikoLauncher Maintainers <https://github.com/loji8mode/hikoLauncher>
+pkgname=hikolauncher
+pkgver=0.5.0
+pkgrel=1
+pkgdesc="Lightweight native C++20/Qt6 Linux Minecraft launcher and local dedicated server manager"
+arch=('x86_64')
+url="https://github.com/loji8mode/hikoLauncher"
+license=('GPL-3.0-only')
+depends=('qt6-base' 'qt6-svg' 'zlib' 'minizip' 'openssl')
+makedepends=('cmake' 'ninja' 'pkgconf')
+optdepends=(
+    'zerotier-one: optional private virtual networking for dedicated servers'
+    'gamemode: optional Linux GameMode performance wrapper'
+    'mangohud: optional Vulkan/OpenGL performance overlay'
+)
+source=("${pkgname}-${pkgver}.tar.gz::https://github.com/loji8mode/hikoLauncher/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('SKIP') # Replace with official release tarball SHA-256 prior to AUR submission
+
+build() {
+    local srcdir_root="${srcdir}/hikoLauncher-${pkgver}"
+    if [[ ! -d "${srcdir_root}" ]]; then
+        srcdir_root="$(find "${srcdir}" -maxdepth 1 -mindepth 1 -type d -name 'hikoLauncher-*' | head -n 1)"
+    fi
+    cmake -S "${srcdir_root}" -B "${srcdir}/build" -G Ninja \
+        -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+        -DCMAKE_INSTALL_PREFIX=/usr
+    cmake --build "${srcdir}/build"
+}
+
+check() {
+    ctest --test-dir "${srcdir}/build" --output-on-failure
+}
+
+package() {
+    DESTDIR="${pkgdir}" cmake --install "${srcdir}/build"
+    local srcdir_root="${srcdir}/hikoLauncher-${pkgver}"
+    if [[ ! -d "${srcdir_root}" ]]; then
+        srcdir_root="$(find "${srcdir}" -maxdepth 1 -mindepth 1 -type d -name 'hikoLauncher-*' | head -n 1)"
+    fi
+    install -Dm644 "${srcdir_root}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

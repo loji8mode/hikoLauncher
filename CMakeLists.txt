@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(hikoLauncher VERSION 0.4.2 LANGUAGES CXX)
+project(hikoLauncher VERSION 0.5.0 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 
@@ -247,6 +247,8 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/org.hikolauncher.hikoLauncher.desktop
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/assets/icons/hikolauncher-logo.svg
         DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps
         RENAME org.hikolauncher.hikoLauncher.svg)
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/packaging/linux/org.hikolauncher.hikoLauncher.metainfo.xml
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
 
 # Automated unit & integration tests (isolated temporary data directories)
 enable_testing()
