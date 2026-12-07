@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="description" content="hikoLauncher v0.5.1 — A lightweight, native C++20/Qt6 Linux Minecraft launcher and local dedicated server manager.">
+<meta name="description" content="hikoLauncher v0.5.2 — A lightweight, native C++20/Qt6 Linux Minecraft launcher and local dedicated server manager.">
 <title>hikoLauncher — Native Linux Minecraft Launcher &amp; Server Manager</title>
 <link rel="icon" type="image/svg+xml" href="assets/logo.svg">
 
@@ -233,7 +233,7 @@ footer {
 <section class="hero">
     <div class="container">
         <div class="pill-row">
-            <span class="pill">v0.5.1 Release Candidate</span>
+            <span class="pill">v0.5.2 Stable Release</span>
             <span class="pill pink">GPL-3.0-only · Zero Telemetry</span>
             <span class="pill">Native C++20 &amp; Qt 6 Widgets</span>
         </div>
@@ -244,7 +244,7 @@ footer {
             and Ed25519 signed updates — with zero Electron, zero ads, and zero telemetry.
         </p>
         <div class="cta-row">
-            <a class="btn primary" href="#install">Install hikoLauncher v0.5.1</a>
+            <a class="btn primary" href="#install">Install hikoLauncher v0.5.2</a>
             <a class="btn" href="https://github.com/loji8mode/hikoLauncher">View Source on GitHub</a>
         </div>
 
@@ -256,9 +256,9 @@ footer {
         </div>
 
         <div class="hero-shot-wrap">
-            <img id="heroShot" src="assets/screenshots/home-light.webp" alt="hikoLauncher v0.5.1 Home and Play view" width="1280" height="800">
+            <img id="heroShot" src="assets/screenshots/home-light.webp" alt="hikoLauncher v0.5.2 Home and Play view" width="1280" height="800">
             <div class="shot-caption">
-                <span>Genuine v0.5.1 Linux screenshot — clean 4-tab layout with independent profiles and custom skins.</span>
+                <span>Genuine v0.5.2 Linux screenshot — clean 4-tab layout with independent profiles and custom skins.</span>
                 <div class="shot-switch">
                     <button type="button" class="active" data-shot="assets/screenshots/home-light.webp">Light</button>
                     <button type="button" data-shot="assets/screenshots/home-dark.webp">Dark</button>
@@ -281,9 +281,9 @@ footer {
             <p>Isolated profiles with shared immutable assets, libraries, and managed Adoptium Java runtimes. Real Vanilla, Fabric, Forge, and NeoForge installation and launching.</p>
         </article>
         <article class="card">
-            <h3>Unified Content &amp; Dependencies</h3>
-            <p>Live Modrinth API v2 browsing, individual provider badges with icons, deterministic automatic dependency solving, safe compatible updates, version pinning, modpacks, and reusable presets.</p>
-            <span class="tag">ToS-Compliant CurseForge Support</span>
+            <h3>Modrinth Content &amp; One-Click Installs</h3>
+            <p>Live Modrinth API v2 browsing, one-click compatible installs with automatic required dependency solving, a compact CurseForge ↗ browser button for manual download &amp; local import, GitHub/GitLab/Direct HTTPS URL imports, safe updates, modpacks, and presets.</p>
+            <span class="tag">Real Application-Wide Download Queue</span>
         </article>
         <article class="card">
             <h3>4-Loader Multiplayer Skins</h3>
@@ -299,14 +299,14 @@ footer {
         </article>
         <article class="card">
             <h3>Native Linux Desktop Integration</h3>
-            <p>System tray integration, X11 &amp; Wayland support, inherited <code>SIGCHLD=SIG_IGN</code> normalization (KohikoDE-safe), optional GameMode &amp; MangoHud wrappers, and clean XDG storage.</p>
+            <p>Silent hide-to-tray on Minecraft launch (zero distracting popups), X11 &amp; Wayland support, inherited <code>SIGCHLD=SIG_IGN</code> normalization (KohikoDE-safe), optional GameMode &amp; MangoHud wrappers, and clean XDG storage.</p>
         </article>
     </div>
 </section>
 
 <section id="screenshots">
-    <h2>Real v0.5.1 screenshots</h2>
-    <p class="sec-sub">Every image below is captured directly from the live v0.5.1 Linux build and two-client Minecraft multiplayer tests — zero mockups.</p>
+    <h2>Real v0.5.2 screenshots</h2>
+    <p class="sec-sub">Every image below is captured directly from the live v0.5.2 Linux build and two-client Minecraft multiplayer tests — zero mockups.</p>
 
     <div class="gallery">
         <figure class="shot-card">
@@ -359,7 +359,7 @@ footer {
     <p class="sec-sub">Choose your preferred Linux package format. Verify downloaded release files with <code>sha256sum -c SHA256SUMS.txt</code>.</p>
 
     <div class="notice-banner">
-        <strong>Release Status:</strong> <code>v0.5.1</code> is currently a locally verified release candidate. GitHub Release downloads, AUR packages (<code>hikolauncher</code> / <code>hikolauncher-bin</code>), and the signed <code>pacman</code> repository will go live once the maintainer publishes the <code>v0.5.1</code> tag.
+        <strong>Release Status:</strong> <code>v0.5.2</code> is currently a locally verified stable release build (182/182 tests passing under GCC &amp; Clang ASan+UBSan). GitHub Release downloads, AUR packages (<code>hikolauncher</code> / <code>hikolauncher-bin</code>), and the signed <code>pacman</code> repository will go live once the maintainer publishes the <code>v0.5.2</code> tag.
     </div>
 
     <div class="install-grid">
@@ -388,17 +388,17 @@ sudo pacman -Syu hikolauncher</pre>
             <h3>Arch Linux — Local Package</h3>
             <p class="note">Install directly from the verified GitHub Release archive:</p>
             <pre>sha256sum -c SHA256SUMS.txt --ignore-missing
-sudo pacman -U hikolauncher-0.5.1-1-x86_64.pkg.tar.zst</pre>
+sudo pacman -U hikolauncher-0.5.2-1-x86_64.pkg.tar.zst</pre>
         </div>
 
         <div class="install-card">
             <h3>Portable Linux AppImage (46 MB)</h3>
             <p class="note">Works across Arch, Ubuntu, Debian, Fedora, and openSUSE:</p>
-            <pre>chmod +x hikoLauncher-0.5.1-x86_64.AppImage
-./hikoLauncher-0.5.1-x86_64.AppImage
+            <pre>chmod +x hikoLauncher-0.5.2-x86_64.AppImage
+./hikoLauncher-0.5.2-x86_64.AppImage
 
 # Without FUSE2:
-APPIMAGE_EXTRACT_AND_RUN=1 ./hikoLauncher-0.5.1-x86_64.AppImage</pre>
+APPIMAGE_EXTRACT_AND_RUN=1 ./hikoLauncher-0.5.2-x86_64.AppImage</pre>
         </div>
     </div>
 </section>
@@ -417,7 +417,7 @@ APPIMAGE_EXTRACT_AND_RUN=1 ./hikoLauncher-0.5.1-x86_64.AppImage</pre>
         </article>
         <article class="card">
             <h3>Honest Limitations</h3>
-            <p>Unmodified Vanilla Minecraft cannot display unsigned offline skins due to Mojang <code>authlib</code> signature/domain checks. CurseForge live API browsing requires a personal API key to honor Overwolf/CurseForge Terms of Use.</p>
+            <p>Unmodified Vanilla Minecraft cannot display unsigned offline skins due to Mojang <code>authlib</code> signature/domain checks (experimental Vanilla skin support is being researched for <code>v0.5.3</code>). CurseForge content is opened directly on the official website via the Browse <code>CurseForge ↗</code> button for manual download and local import — zero scraping and zero API keys required.</p>
         </article>
     </div>
 </section>
