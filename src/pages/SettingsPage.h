@@ -42,6 +42,7 @@ signals:
 
 private:
     QWidget* wrapScroll(QWidget* inner);
+    void ensureCategoryBuilt(int index);
     QWidget* buildGeneralPage();
     QWidget* buildAppearancePage();
     QWidget* buildLanguagePage();
@@ -72,6 +73,7 @@ private:
     QLabel* m_javaStatusLbl = nullptr;
     QTableWidget* m_javaTable = nullptr;
     QTableWidget* m_providersTable = nullptr;
+    QVector<bool> m_categoryBuilt;
 };
 
 } // namespace hiko

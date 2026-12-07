@@ -116,6 +116,8 @@ set(HIKO_CORE_SOURCES
     src/core/BackupService.cpp
     src/core/LauncherUpdateService.h
     src/core/LauncherUpdateService.cpp
+    src/core/StorageAuditService.h
+    src/core/StorageAuditService.cpp
     src/core/ServerSupervisorProtocol.h
     src/core/ServerSupervisorProtocol.cpp
     src/core/ServerSupervisorClient.h

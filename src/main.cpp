@@ -133,6 +133,8 @@ int main(int argc, char* argv[]) {
     QCommandLineOption verifyM50AP2Opt("verify-m50a-phase2",
                                        "Run Stage 5.0A live Phase 2 (GUI #2 reconnect, server restart skin persistence & clean shutdown).",
                                        "dir");
+    QCommandLineOption benchStartupOpt("benchmark-startup",
+                                       "Measure cold/warm AppState & MainWindow startup latency and VmRSS then exit cleanly.");
     QCommandLineOption verifySigchldOpt("verify-sigchld",
                                         "Verify inherited SIGCHLD normalization, Java 21/25/27 detection, and optional isolated managed Java 25 installation.");
     QCommandLineOption testManagedJava25Opt("test-managed-java25",
@@ -149,6 +151,7 @@ int main(int argc, char* argv[]) {
     parser.addOption(verifyM42P2Opt);
     parser.addOption(verifyM50AHostOpt);
     parser.addOption(verifyM50AP2Opt);
+    parser.addOption(benchStartupOpt);
     parser.addOption(verifySigchldOpt);
     parser.addOption(testManagedJava25Opt);
     parser.addOption(dataDirOpt);
@@ -163,8 +166,11 @@ int main(int argc, char* argv[]) {
     parser.addOption(verifyM31Opt);
     parser.process(app);
 
+    QElapsedTimer startupTimer;
+    startupTimer.start();
     const QString customDataDir = parser.isSet(dataDirOpt) ? parser.value(dataDirOpt) : QString();
-    hiko::AppState state(customDataDir, true);
+    hiko::AppState state(customDataDir, !parser.isSet(benchStartupOpt));
+    const qint64 appStateMs = startupTimer.elapsed();
     if (!sigchldReport.ok) {
         state.addLog(hiko::LogSeverity::Warning, "Startup", sigchldReport.errorMessage);
     } else if (sigchldReport.normalized) {
@@ -199,8 +205,32 @@ int main(int argc, char* argv[]) {
         }
     }
 
+    const qint64 tBeforeWin = startupTimer.elapsed();
     hiko::MainWindow win(&state, &themeManager);
+    const qint64 mainWinMs = startupTimer.elapsed() - tBeforeWin;
     win.show();
+    if (parser.isSet(benchStartupOpt)) {
+        QTimer::singleShot(100, [&]() {
+            const qint64 totalMs = startupTimer.elapsed();
+            qint64 rssKb = 0;
+            QFile sf("/proc/self/status");
+            if (sf.open(QIODevice::ReadOnly)) {
+                for (const QByteArray& line : sf.readAll().split('\n')) {
+                    if (line.startsWith("VmRSS:")) {
+                        const auto parts = QString::fromLatin1(line).split(QRegularExpression("\\s+"), Qt::SkipEmptyParts);
+                        if (parts.size() >= 2) rssKb = parts[1].toLongLong();
+                        break;
+                    }
+                }
+            }
+            std::cout << "[BENCH-STARTUP] AppState=" << appStateMs
+                      << " ms | MainWindow=" << mainWinMs
+                      << " ms | FirstShowTotal=" << totalMs
+                      << " ms | VmRSS=" << rssKb << " KB" << std::endl;
+            win.forceCloseWithoutPrompt();
+            app.exit(0);
+        });
+    }
 
     if (parser.isSet(tourDirOpt)) {
         const QString outDir = parser.value(tourDirOpt);

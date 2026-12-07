@@ -54,7 +54,7 @@ MainWindow::MainWindow(AppState* state, ThemeManager* themeManager, QWidget* par
         m_trayPolicy.onUserRestoredWindow();
         restoreFromTray(true);
         navigateTo(PageLocalServers);
-        m_serversPage->openServerManager(sid, 0);
+        if (auto* sp = localServersPage()) sp->openServerManager(sid, 0);
     });
     connect(m_tray, &TrayManager::openDownloadsRequested, this, [this]() {
         m_trayPolicy.onUserRestoredWindow();
@@ -129,17 +129,13 @@ MainWindow::MainWindow(AppState* state, ThemeManager* themeManager, QWidget* par
     sbLay->addStretch();
     bodyH->addWidget(sidebar);
 
-    // 2. Main Content Area (ONLY 4 pages)
+    // 2. Main Content Area (ONLY 4 pages; Browse, Local Servers & Settings constructed lazily on first visit — Milestone 5.0D)
     m_stack = new QStackedWidget(central);
     m_homePage = new HomePlayPage(m_state, m_stack);
-    m_browsePage = new ContentBrowserPage(m_state, m_stack);
-    m_serversPage = new LocalServersPage(m_state, m_stack);
-    m_settingsPage = new SettingsPage(m_state, m_stack);
-
-    m_stack->addWidget(m_homePage);
-    m_stack->addWidget(m_browsePage);
-    m_stack->addWidget(m_serversPage);
-    m_stack->addWidget(m_settingsPage);
+    m_stack->addWidget(m_homePage);              // index 0: PageHome (immediate)
+    m_stack->addWidget(new QWidget(m_stack));    // index 1: PageBrowse (lazy placeholder)
+    m_stack->addWidget(new QWidget(m_stack));    // index 2: PageLocalServers (lazy placeholder)
+    m_stack->addWidget(new QWidget(m_stack));    // index 3: PageSettings (lazy placeholder)
 
     bodyH->addWidget(m_stack, 1);
     rootV->addLayout(bodyH, 1);
@@ -357,16 +353,7 @@ MainWindow::MainWindow(AppState* state, ThemeManager* themeManager, QWidget* par
         QMessageBox::warning(this, "Minecraft Exited Unexpectedly", msg);
     });
 
-    // Cross-page & dialog signals
-    connect(m_serversPage, &LocalServersPage::openServerPolicySettingsRequested, this, [this]() {
-        navigateToSettingsCategory(SettingsPage::CatLocalServers);
-    });
-    connect(m_settingsPage, &SettingsPage::openDownloadsRequested, this, &MainWindow::openDownloadsManager);
-    connect(m_settingsPage, &SettingsPage::openBackupsRequested, this, &MainWindow::openBackupManager);
-    connect(m_settingsPage, &SettingsPage::openDiagnosticsRequested, this, &MainWindow::openDiagnostics);
-    connect(m_settingsPage, &SettingsPage::openUpdateDialogRequested, this, [this]() { openUpdatePreview(false); });
-
-    // Reactive state updates
+    // Reactive state updates (cross-page signals connected lazily as each secondary page is instantiated)
     connect(m_state, &AppState::settingsChanged, this, [this]() {
         m_theme->applyTheme(qApp, m_state->settings());
         syncTraySettings();
@@ -385,8 +372,51 @@ MainWindow::MainWindow(AppState* state, ThemeManager* themeManager, QWidget* par
     refreshNavIcons();
 }
 
+ContentBrowserPage* MainWindow::browsePage() {
+    if (!m_browsePage && m_stack) {
+        m_browsePage = new ContentBrowserPage(m_state, m_stack);
+        QWidget* old = m_stack->widget(PageBrowse);
+        m_stack->removeWidget(old);
+        if (old) old->deleteLater();
+        m_stack->insertWidget(PageBrowse, m_browsePage);
+    }
+    return m_browsePage;
+}
+
+LocalServersPage* MainWindow::localServersPage() {
+    if (!m_serversPage && m_stack) {
+        m_serversPage = new LocalServersPage(m_state, m_stack);
+        QWidget* old = m_stack->widget(PageLocalServers);
+        m_stack->removeWidget(old);
+        if (old) old->deleteLater();
+        m_stack->insertWidget(PageLocalServers, m_serversPage);
+        connect(m_serversPage, &LocalServersPage::openServerPolicySettingsRequested, this, [this]() {
+            navigateToSettingsCategory(SettingsPage::CatLocalServers);
+        });
+    }
+    return m_serversPage;
+}
+
+SettingsPage* MainWindow::settingsPage() {
+    if (!m_settingsPage && m_stack) {
+        m_settingsPage = new SettingsPage(m_state, m_stack);
+        QWidget* old = m_stack->widget(PageSettings);
+        m_stack->removeWidget(old);
+        if (old) old->deleteLater();
+        m_stack->insertWidget(PageSettings, m_settingsPage);
+        connect(m_settingsPage, &SettingsPage::openDownloadsRequested, this, &MainWindow::openDownloadsManager);
+        connect(m_settingsPage, &SettingsPage::openBackupsRequested, this, &MainWindow::openBackupManager);
+        connect(m_settingsPage, &SettingsPage::openDiagnosticsRequested, this, &MainWindow::openDiagnostics);
+        connect(m_settingsPage, &SettingsPage::openUpdateDialogRequested, this, [this]() { openUpdatePreview(false); });
+    }
+    return m_settingsPage;
+}
+
 void MainWindow::navigateTo(int index) {
     if (index < 0 || index >= m_stack->count()) return;
+    if (index == PageBrowse) browsePage();
+    else if (index == PageLocalServers) localServersPage();
+    else if (index == PageSettings) settingsPage();
     m_stack->setCurrentIndex(index);
 
     for (int i = 0; i < m_navButtons.size(); ++i) {
@@ -399,7 +429,7 @@ void MainWindow::navigateTo(int index) {
 
 void MainWindow::navigateToSettingsCategory(int categoryIndex) {
     navigateTo(PageSettings);
-    if (m_settingsPage) m_settingsPage->selectCategory(categoryIndex);
+    if (auto* sp = settingsPage()) sp->selectCategory(categoryIndex);
 }
 
 void MainWindow::openDownloadsManager() {

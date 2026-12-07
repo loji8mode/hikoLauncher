@@ -37,9 +37,9 @@ public:
 
     void navigateTo(int index);
     void navigateToSettingsCategory(int categoryIndex);
-    SettingsPage* settingsPage() const { return m_settingsPage; }
-    ContentBrowserPage* browsePage() const { return m_browsePage; }
-    LocalServersPage* localServersPage() const { return m_serversPage; }
+    SettingsPage* settingsPage();
+    ContentBrowserPage* browsePage();
+    LocalServersPage* localServersPage();
     TrayManager* trayManager() const { return m_tray; }
     TrayVisibilityPolicy& trayPolicy() { return m_trayPolicy; }
     const TrayVisibilityPolicy& trayPolicy() const { return m_trayPolicy; }

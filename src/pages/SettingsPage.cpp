@@ -1,6 +1,7 @@
 #include "SettingsPage.h"
 #include "../core/ContentMetadataParser.h"
 #include "../core/DirectoryOpener.h"
+#include "../core/StorageAuditService.h"
 #include "../dialogs/AccountSkinDialog.h"
 #include "../widgets/SkinPreviewWidget.h"
 #include "../dialogs/JavaInstallDialog.h"
@@ -62,26 +63,19 @@ SettingsPage::SettingsPage(AppState* state, QWidget* parent)
     });
 
     m_stack = new QStackedWidget(this);
-    m_stack->addWidget(wrapScroll(buildGeneralPage()));
-    m_stack->addWidget(wrapScroll(buildAppearancePage()));
-    m_stack->addWidget(wrapScroll(buildLanguagePage()));
-    m_stack->addWidget(wrapScroll(buildAccountsPage()));
-    m_stack->addWidget(wrapScroll(buildMinecraftPage()));
-    m_stack->addWidget(wrapScroll(buildJavaPerfPage()));
-    m_stack->addWidget(wrapScroll(buildContentSourcesPage()));
-    m_stack->addWidget(wrapScroll(buildDownloadsPage()));
-    m_stack->addWidget(wrapScroll(buildLocalServersPage()));
-    m_stack->addWidget(wrapScroll(buildNetworkPage()));
-    m_stack->addWidget(wrapScroll(buildStoragePage()));
-    m_stack->addWidget(wrapScroll(buildBackupsPage()));
-    m_stack->addWidget(wrapScroll(buildUpdatesPage()));
-    m_stack->addWidget(wrapScroll(buildAdvancedPage()));
-    m_stack->addWidget(wrapScroll(buildAboutPage()));
+    m_categoryBuilt.fill(false, 15);
+    for (int i = 0; i < 15; ++i) {
+        m_stack->addWidget(new QWidget(m_stack)); // Lazy placeholders (Milestone 5.0D)
+    }
 
     lay->addWidget(m_catList);
     lay->addWidget(m_stack, 1);
 
-    connect(m_catList, &QListWidget::currentRowChanged, m_stack, &QStackedWidget::setCurrentIndex);
+    connect(m_catList, &QListWidget::currentRowChanged, this, [this](int idx) {
+        if (idx < 0 || idx >= m_stack->count()) return;
+        ensureCategoryBuilt(idx);
+        m_stack->setCurrentIndex(idx);
+    });
     connect(m_state, &AppState::accountsChanged, this, &SettingsPage::rebuildAccountsList);
     connect(m_state, &AppState::javaRuntimesChanged, this, &SettingsPage::rebuildJavaTable);
     connect(&m_state->javaService(), &JavaRuntimeService::scanStarted, this, [this]() {
@@ -97,8 +91,39 @@ SettingsPage::SettingsPage(AppState* state, QWidget* parent)
     m_catList->setCurrentRow(0);
 }
 
+void SettingsPage::ensureCategoryBuilt(int index) {
+    if (index < 0 || index >= m_categoryBuilt.size() || m_categoryBuilt[index]) return;
+    QWidget* built = nullptr;
+    switch (index) {
+        case CatGeneral:        built = buildGeneralPage(); break;
+        case CatAppearance:     built = buildAppearancePage(); break;
+        case CatLanguage:       built = buildLanguagePage(); break;
+        case CatAccounts:       built = buildAccountsPage(); break;
+        case CatMinecraft:      built = buildMinecraftPage(); break;
+        case CatJavaPerf:       built = buildJavaPerfPage(); break;
+        case CatContentSources: built = buildContentSourcesPage(); break;
+        case CatDownloads:      built = buildDownloadsPage(); break;
+        case CatLocalServers:   built = buildLocalServersPage(); break;
+        case CatNetwork:        built = buildNetworkPage(); break;
+        case CatStorage:        built = buildStoragePage(); break;
+        case CatBackups:        built = buildBackupsPage(); break;
+        case CatUpdates:        built = buildUpdatesPage(); break;
+        case CatAdvanced:       built = buildAdvancedPage(); break;
+        case CatAbout:          built = buildAboutPage(); break;
+        default: return;
+    }
+    m_categoryBuilt[index] = true;
+    QWidget* old = m_stack->widget(index);
+    m_stack->removeWidget(old);
+    if (old) old->deleteLater();
+    m_stack->insertWidget(index, wrapScroll(built));
+}
+
 void SettingsPage::selectCategory(int index) {
-    m_catList->setCurrentRow(qBound(0, index, m_catList->count() - 1));
+    const int clamped = qBound(0, index, m_catList->count() - 1);
+    ensureCategoryBuilt(clamped);
+    m_catList->setCurrentRow(clamped);
+    m_stack->setCurrentIndex(clamped);
 }
 
 QWidget* SettingsPage::wrapScroll(QWidget* inner) {
@@ -1897,6 +1922,81 @@ QWidget* SettingsPage::buildStoragePage() {
     sec->addRow("Temporary Modpack Staging", "Temporary download & install staging inside cache/modpack_staging (auto-cleaned on completion/startup).", stageWrap);
 
     lay->addWidget(sec);
+
+    // Reference-Safe Launcher Storage Breakdown & Cleanup (Milestone 5.0D, §25)
+    auto* auditSec = new SettingsSection(
+        "Managed Storage Usage && Reference-Safe Cleanup (Milestone 5.0)",
+        "Audits all 13 launcher-managed categories. Cleanup never removes files referenced by active profiles/servers or personal worlds, skins, or backups.",
+        w);
+
+    auto* auditSumLbl = new QLabel(auditSec);
+    auditSumLbl->setObjectName("SecondaryText");
+    auditSumLbl->setWordWrap(true);
+    auditSec->addFullWidget(auditSumLbl);
+
+    auto* auditTable = new QTableWidget(auditSec);
+    auditTable->setColumnCount(4);
+    auditTable->setHorizontalHeaderLabels({"Category", "Usage", "Files", "Notes"});
+    auditTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    auditTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    auditTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    auditTable->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
+    auditTable->verticalHeader()->setVisible(false);
+    auditTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    auditTable->setMinimumHeight(180);
+    auditTable->setMaximumHeight(240);
+    auditSec->addFullWidget(auditTable);
+
+    auto* auditBtns = new QWidget(auditSec);
+    auto* abLay = new QHBoxLayout(auditBtns);
+    abLay->setContentsMargins(0, 0, 0, 0);
+    abLay->setSpacing(8);
+    auto* refreshAuditBtn = new QPushButton("Refresh Usage", auditBtns);
+    auto* cleanCachesBtn = new QPushButton("Clean Safe Caches", auditBtns);
+    cleanCachesBtn->setObjectName("PrimaryBtn");
+    auto* pruneVersBtn = new QPushButton("Prune Unreferenced Versions", auditBtns);
+    abLay->addWidget(refreshAuditBtn);
+    abLay->addWidget(cleanCachesBtn);
+    abLay->addWidget(pruneVersBtn);
+    abLay->addStretch();
+    auditSec->addFullWidget(auditBtns);
+
+    auto populateAudit = [this, auditSumLbl, auditTable]() {
+        const auto rep = StorageAuditService::auditManagedStorage(
+            m_state->dataPaths(), m_state->backupService().effectiveDestinationDir());
+        auditSumLbl->setText(QString("Total Managed: %1  •  Cleanable Caches: %2  •  Available Disk: %3")
+                                 .arg(ContentMetadataParser::formatByteSize(rep.totalManagedBytes),
+                                      ContentMetadataParser::formatByteSize(rep.cleanableCacheBytes),
+                                      ContentMetadataParser::formatByteSize(rep.availableDiskBytes)));
+        auditTable->setRowCount(rep.categories.size());
+        for (int i = 0; i < rep.categories.size(); ++i) {
+            const auto& c = rep.categories[i];
+            auditTable->setItem(i, 0, new QTableWidgetItem(c.label));
+            auditTable->setItem(i, 1, new QTableWidgetItem(ContentMetadataParser::formatByteSize(c.bytes)));
+            auditTable->setItem(i, 2, new QTableWidgetItem(QString::number(c.fileCount)));
+            auditTable->setItem(i, 3, new QTableWidgetItem(c.note));
+        }
+    };
+    populateAudit();
+
+    connect(refreshAuditBtn, &QPushButton::clicked, this, populateAudit);
+    connect(cleanCachesBtn, &QPushButton::clicked, this, [this, populateAudit]() {
+        const auto res = StorageAuditService::cleanSafeCaches(
+            m_state->dataPaths(), m_state->activeTransactionCount() > 0);
+        populateAudit();
+        if (res.ok) emit m_state->toastRequested("Safe Cache Cleanup", res.summary);
+        else QMessageBox::warning(this, "Cleanup Blocked", res.errorMessage);
+    });
+    connect(pruneVersBtn, &QPushButton::clicked, this, [this, populateAudit]() {
+        const auto res = StorageAuditService::pruneUnreferencedSharedVersions(
+            m_state->dataPaths(), &m_state->profileRepository(), &m_state->serverRepository(),
+            m_state->activeTransactionCount() > 0);
+        populateAudit();
+        if (res.ok) emit m_state->toastRequested("Shared Version Cleanup", res.summary);
+        else QMessageBox::warning(this, "Cleanup Blocked", res.errorMessage);
+    });
+
+    lay->addWidget(auditSec);
     lay->addStretch();
     return w;
 }

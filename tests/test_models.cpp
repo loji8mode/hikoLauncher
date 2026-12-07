@@ -41,6 +41,7 @@
 #include "core/ServerSkinSyncService.h"
 #include "core/BackupService.h"
 #include "core/LauncherUpdateService.h"
+#include "core/StorageAuditService.h"
 #include "core/ServerProcessManager.h"
 #include "core/ServerRepository.h"
 #include "core/ServerSupervisorClient.h"
@@ -8547,6 +8548,57 @@ versionRange="*"
         CHECK(!badHashRes.ok, "Artifact SHA-256 mismatch rejected before extraction");
     }
 
-    std::cout << "hiko_models_test PASSED (all 162 Milestone 2.0–5.0C suites verified)\n";
+    // 163. StorageAuditService 13-Category Accounting & Safe Disposable Cache Cleanup (§25, §31)
+    {
+        QTemporaryDir d;
+        hiko::AppState st(d.path(), false);
+        const QString mediaDir = st.dataPaths().remoteMediaCacheDir();
+        const QString skinsDir = st.dataPaths().skinsDir();
+        QDir().mkpath(mediaDir);
+        QDir().mkpath(skinsDir);
+        { QFile f(mediaDir + "/thumb.png"); CHECK(f.open(QIODevice::WriteOnly), "thumb"); f.write(QByteArray(4096, 'T')); }
+        { QFile f(skinsDir + "/personal-skin.png"); CHECK(f.open(QIODevice::WriteOnly), "skin"); f.write(QByteArray(2048, 'S')); }
+
+        const auto audit1 = hiko::StorageAuditService::auditManagedStorage(st.dataPaths());
+        CHECK(audit1.categories.size() == 13 && audit1.cleanableCacheBytes >= 4096,
+              "StorageAuditService accounts for all 13 managed storage categories");
+
+        const auto blocked = hiko::StorageAuditService::cleanSafeCaches(st.dataPaths(), true);
+        CHECK(!blocked.ok, "Safe cache cleanup refused while transaction is active");
+
+        const auto clean = hiko::StorageAuditService::cleanSafeCaches(st.dataPaths(), false);
+        CHECK(clean.ok && clean.bytesFreed >= 4096 && !QFileInfo::exists(mediaDir + "/thumb.png"),
+              "Safe cache cleanup freed disposable media cache");
+        CHECK(QFileInfo::exists(skinsDir + "/personal-skin.png"),
+              "Safe cache cleanup preserved personal skin files untouched");
+    }
+
+    // 164. Reference-Safe Shared Minecraft Version Pruning Protecting Active Profiles & Dedicated Servers (§25, §31)
+    {
+        QTemporaryDir d;
+        hiko::AppState st(d.path(), false);
+        hiko::GameProfile p; p.name = "KeepProf"; p.mcVersion = "26.3"; p.loader = hiko::LoaderType::Fabric;
+        st.addProfile(p, false);
+        hiko::DedicatedServerRecord s; s.name = "KeepSrv"; s.mcVersion = "1.21.4"; s.loader = hiko::LoaderType::Vanilla;
+        st.serverRepository().createServer(s);
+
+        const QString vDir = st.dataPaths().sharedVersionsDir();
+        for (const char* verC : {"26.3", "1.21.4", "1.18.2"}) {
+            const QString ver = QLatin1String(verC);
+            QDir().mkpath(vDir + "/" + ver);
+            QFile jf(vDir + "/" + ver + "/" + ver + ".jar");
+            CHECK(jf.open(QIODevice::WriteOnly), "write shared jar");
+            jf.write(QByteArray(8192, 'J'));
+        }
+
+        const auto pruned = hiko::StorageAuditService::pruneUnreferencedSharedVersions(
+            st.dataPaths(), &st.profileRepository(), &st.serverRepository(), false);
+        CHECK(pruned.ok && pruned.removedItems == QStringList{"1.18.2"},
+              "Pruned ONLY unreferenced 1.18.2 shared version");
+        CHECK(QFileInfo::exists(vDir + "/26.3/26.3.jar") && QFileInfo::exists(vDir + "/1.21.4/1.21.4.jar"),
+              "Strictly protected shared versions referenced by active profile (26.3) and dedicated server (1.21.4)");
+    }
+
+    std::cout << "hiko_models_test PASSED (all 164 Milestone 2.0–5.0D suites verified)\n";
     return 0;
 }
