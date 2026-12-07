@@ -1515,7 +1515,7 @@ QWidget* SettingsPage::buildBackupsPage() {
     lay->setSpacing(12);
 
     auto* sec = new SettingsSection(
-        "Backup & Recovery Configuration (Milestone 5.0)",
+        "Backup & Recovery Configuration",
         "Create verified, portable .hikobackup.zip archives (excludes shared Minecraft binaries, credentials & API keys). Supports external drives.",
         w);
 
@@ -1779,7 +1779,7 @@ QWidget* SettingsPage::buildUpdatesPage() {
     auto* lay = new QVBoxLayout(w);
     lay->setContentsMargins(0, 0, 8, 0);
     auto* sec = new SettingsSection(
-        "Secure Automatic Launcher Updates (Milestone 5.0)",
+        "Secure Automatic Launcher Updates",
         "Cryptographically signed Ed25519 release verification, atomic dual-binary replacement (GUI + supervisor), and automatic rollback.",
         w);
 
@@ -1947,7 +1947,7 @@ QWidget* SettingsPage::buildStoragePage() {
 
     // Reference-Safe Launcher Storage Breakdown & Cleanup (Milestone 5.0D, §25)
     auto* auditSec = new SettingsSection(
-        "Managed Storage Usage & Reference-Safe Cleanup (Milestone 5.0)",
+        "Managed Storage Usage & Reference-Safe Cleanup",
         "Audits all 13 launcher-managed categories. Cleanup never removes files referenced by active profiles/servers or personal worlds, skins, or backups.",
         w);
 
@@ -2076,9 +2076,9 @@ QWidget* SettingsPage::buildAboutPage() {
     desc->setWordWrap(true);
     auto* lic = new QLabel(
         "<b>License:</b> GNU General Public License v3.0 (GPL-3.0-only)<br>"
-        "<b>Planned Technical Foundation & Attribution:</b> Future Minecraft backend integration references "
+        "<b>Attribution &amp; Inspiration:</b> Architecture inspired by "
         "Prism Launcher (GPL-3.0-only) and MultiMC (Apache-2.0) contributors. "
-        "hikoLauncher uses its own independent identity, branding, and UI.<br>"
+        "hikoLauncher is an independent C++20/Qt 6 codebase with its own identity, branding, and UI.<br>"
         "<b>Trademark Notice:</b> Minecraft is a trademark of Mojang Synergies AB. Not an official Minecraft product.",
         hero);
     lic->setObjectName("MutedText");

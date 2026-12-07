@@ -9,6 +9,7 @@
 #include "core/ServerSkinSyncService.h"
 #include "core/ServerSupervisorClient.h"
 #include "mainwindow/MainWindow.h"
+#include "pages/ContentBrowserPage.h"
 #include "pages/LocalServersPage.h"
 #include "pages/SettingsPage.h"
 #include "theme/ThemeManager.h"
@@ -869,6 +870,124 @@ void runVerifyM50F(QApplication& app,
     state.serverSupervisorClient().shutdownSupervisor(true);
     waitMs(400);
     logM50A(reportPath, "=== STAGE 5.0F LIVE WORLD BACKUP/RESTORE & GUI VERIFICATION PASSED ===");
+    win.forceCloseWithoutPrompt();
+    app.exit(0);
+}
+
+void runCaptureV051Screenshots(QApplication& app,
+                               hiko::AppState& state,
+                               hiko::MainWindow& win,
+                               hiko::ThemeManager& themeManager,
+                               const QString& outDir) {
+    QDir().mkpath(outDir);
+    auto waitMs = [](int ms) {
+        QEventLoop loop;
+        QTimer::singleShot(ms, &loop, &QEventLoop::quit);
+        loop.exec();
+    };
+    auto snap = [&](const QString& name) {
+        for (int i = 0; i < 6; ++i) {
+            app.processEvents();
+            waitMs(80);
+        }
+        win.grab().save(outDir + "/" + name);
+    };
+
+    const QString accId = state.addLocalAccount("HikoExplorer", "#3EB489");
+    const QByteArray demoSkinPng = makeDistinctSkinPng(0x2F, 0x9E, 0x76, 0xF0, 0x9C, 0xBE, 0x72, 0xD6, 0xA0);
+    state.localSkinService().setAccountSkinFromBytes(accId, demoSkinPng, hiko::SkinModel::Slim);
+
+    auto makeProf = [&](const QString& name, const QString& ver, hiko::LoaderType loader,
+                        const QString& lver, const QString& cover, const QString& icon) {
+        hiko::GameProfile gp;
+        gp.name = name;
+        gp.mcVersion = ver;
+        gp.loader = loader;
+        gp.loaderVersion = lver;
+        gp.coverKey = cover;
+        gp.iconKey = icon;
+        return state.addProfile(gp, false);
+    };
+    const QString p1 = makeProf("Sakura Survival", "1.21.4", hiko::LoaderType::Fabric, "0.16.10", "sakura_valley", "sakura");
+    makeProf("Create Engineering", "1.21.1", hiko::LoaderType::NeoForge, "21.1.268", "create_gears", "gear");
+    makeProf("Classic Modded", "1.20.1", hiko::LoaderType::Forge, "47.4.29", "emerald_forest", "anvil");
+    makeProf("Vanilla Sandbox", "1.21.4", hiko::LoaderType::Vanilla, "", "vanilla_plains", "grass");
+    state.setSelectedTarget(p1);
+
+    hiko::DedicatedServerRecord srv;
+    srv.name = "Sakura SMP Local";
+    srv.mcVersion = "1.21.4";
+    srv.loader = hiko::LoaderType::Fabric;
+    srv.loaderVersion = "0.16.10";
+    srv.port = 25565;
+    srv.maxRamMb = 2048;
+    srv.networkMode = hiko::ServerNetworkMode::Localhost;
+    srv.skinSyncEnabled = true;
+    srv.skinSyncPort = 25665;
+    const QString srvId = state.serverRepository().createServer(srv);
+
+    win.showNormal();
+    win.resize(1280, 800);
+
+    // 1. Home / Play — Light theme (White / Green / Pink brand identity)
+    state.settings().themeMode = hiko::ThemeMode::Light;
+    state.saveSettings();
+    themeManager.applyTheme(&app, state.settings());
+    win.navigateTo(hiko::MainWindow::PageHome);
+    snap("v051_01_home_play_light.png");
+
+    // 2. Home / Play — Dark theme
+    state.settings().themeMode = hiko::ThemeMode::Dark;
+    state.saveSettings();
+    themeManager.applyTheme(&app, state.settings());
+    win.navigateTo(hiko::MainWindow::PageHome);
+    snap("v051_02_home_play_dark.png");
+
+    // 3. Browse Content — Live Modrinth results with individual [Icon] Name provider pills
+    win.navigateTo(hiko::MainWindow::PageBrowse);
+    waitMs(400);
+    if (auto* bp = win.browsePage()) {
+        bp->setSearchTextAndRun("sodium", true);
+        for (int i = 0; i < 60 && bp->isSearchInFlight(); ++i) {
+            app.processEvents();
+            waitMs(150);
+        }
+        waitMs(1200);
+    }
+    snap("v051_03_browse_providers_dark.png");
+
+    state.settings().themeMode = hiko::ThemeMode::Light;
+    state.saveSettings();
+    themeManager.applyTheme(&app, state.settings());
+    snap("v051_04_browse_providers_light.png");
+
+    // 4. Local Servers — Configuration with Multiplayer Skins HMAC-SHA256 sync
+    state.settings().themeMode = hiko::ThemeMode::Dark;
+    state.saveSettings();
+    themeManager.applyTheme(&app, state.settings());
+    win.navigateTo(hiko::MainWindow::PageLocalServers);
+    if (auto* sp = win.localServersPage()) {
+        sp->rebuildView();
+        sp->selectServer(srvId);
+        sp->selectDetailTab(1);
+    }
+    snap("v051_05_local_servers_skinsync.png");
+
+    // 5. Settings — Accounts (3D Skin Preview + Experimental Vanilla Skins opt-in)
+    win.navigateToSettingsCategory(hiko::SettingsPage::CatAccounts);
+    snap("v051_06_settings_accounts_skins.png");
+
+    // 6. Settings — Backups & Recovery
+    win.navigateToSettingsCategory(hiko::SettingsPage::CatBackups);
+    snap("v051_07_settings_backups.png");
+
+    // 7. Settings — About v0.5.1 (Light theme)
+    state.settings().themeMode = hiko::ThemeMode::Light;
+    state.saveSettings();
+    themeManager.applyTheme(&app, state.settings());
+    win.navigateToSettingsCategory(hiko::SettingsPage::CatAbout);
+    snap("v051_08_settings_about_light.png");
+
     win.forceCloseWithoutPrompt();
     app.exit(0);
 }

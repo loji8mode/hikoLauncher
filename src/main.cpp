@@ -136,6 +136,9 @@ int main(int argc, char* argv[]) {
     QCommandLineOption verifyM50FOpt("verify-m50f",
                                      "Run Stage 5.0F live Minecraft world backup/restore verification & v0.5.0 GUI screenshot capture.",
                                      "dir");
+    QCommandLineOption captureV051Opt("capture-v051",
+                                      "Capture clean high-resolution v0.5.1 GUI screenshots into <dir>.",
+                                      "dir");
     QCommandLineOption benchStartupOpt("benchmark-startup",
                                        "Measure cold/warm AppState & MainWindow startup latency and VmRSS then exit cleanly.");
     QCommandLineOption verifySigchldOpt("verify-sigchld",
@@ -155,6 +158,7 @@ int main(int argc, char* argv[]) {
     parser.addOption(verifyM50AHostOpt);
     parser.addOption(verifyM50AP2Opt);
     parser.addOption(verifyM50FOpt);
+    parser.addOption(captureV051Opt);
     parser.addOption(benchStartupOpt);
     parser.addOption(verifySigchldOpt);
     parser.addOption(testManagedJava25Opt);
@@ -4236,6 +4240,12 @@ int main(int argc, char* argv[]) {
         const QString outDir50f = parser.value(verifyM50FOpt);
         QDir().mkpath(outDir50f);
         QTimer::singleShot(450, [&, outDir50f]() { runVerifyM50F(app, state, win, themeManager, outDir50f); });
+    }
+
+    if (parser.isSet(captureV051Opt)) {
+        const QString outDir51 = parser.value(captureV051Opt);
+        QDir().mkpath(outDir51);
+        QTimer::singleShot(450, [&, outDir51]() { runCaptureV051Screenshots(app, state, win, themeManager, outDir51); });
     }
 
     return app.exec();

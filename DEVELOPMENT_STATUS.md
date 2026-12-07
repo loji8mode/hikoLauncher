@@ -1,28 +1,24 @@
 # hikoLauncher — Development Status (`DEVELOPMENT_STATUS.md`)
 
 **Date:** 2026-12-07  
-**Current Milestone:** Milestone 5.0 — Multiplayer Skin Synchronization, Backups, Self-Updating, Optimization & Linux Distribution (`v0.5.0`)  
-**Status:** Complete, Automated-Tested (**165 Suites + 180-File & 50/100/250/500-Mod Benchmarks**), Live Two-Client Mutual Skin Verified on Fabric `26.3` (**3 Genuine In-Game F2 Mutual Skin Screenshots** + Headless Supervisor Survival & Restart Persistence), Live Consistent Server Backup & Restored In-World Block Verified on Vanilla `1.21.4`, Measured Startup Optimization (**4.1× Faster `MainWindow` Construction / 2.4× Faster First-Show / -21.3% Initial RSS**), Live Executed Linux **AppImage (`121 MB`)** & **Arch Linux `.pkg.tar.zst` (`3.2 MB`)**, Visually Inspected (**7 New `v0.5.0` Screenshots**), Independent Source-Archive Clean-Build Verified, & Gitleaks-Audited — Ready for User Review
+**Current Milestone:** Milestone 5.1 — Public Release, Full Security Audit, CurseForge Integration, 4-Loader Multiplayer Skins & Linux Distribution (`v0.5.1` Release Candidate)  
+**Status:** Complete, Security-Audited (**18/18 Findings Remediated**), Automated-Tested (**177/177 Suites Passing** under **GCC 16.2.1** [0 warnings] AND **Clang 23.1.5 ASan+UBSan** [`halt_on_error=1`, 0 errors]), Live Two-Client Mutual Skin Verified across **ALL 4 Mod Loaders** (**Fabric `26.3`**, **Fabric `1.21.1`**, **Forge `1.20.1`**, **NeoForge `1.21.1`** — 12 Genuine Native F2 Screenshots Visually Inspected), Clean-Install Benchmarked (`MainWindow 90 ms` warm, `FirstShowTotal 201 ms` warm, `Supervisor RSS 25.14 MiB`), Packaged (**46 MB AppImage**, **5.5 MB portable tarball**, **3.2 MB Arch `.pkg.tar.zst`**, **AUR `hikolauncher` & `hikolauncher-bin`**, **GPG-Signed Native `pacman` Repo Verified**), Website Preview Built (`gh-pages`, unpushed), Independent Clean-Archive Build Verified & Full-History Gitleaks Clean (`0` leaks) — Ready for User Review
 
 ---
 
 ## 1. Verified Build & Automated Test Results
 
 - **Environment:** Arch Linux, X11 (KohikoDE), AMD Ryzen 3 3200G (4 cores / 4 threads, Radeon Vega 8 iGPU), 16 GB RAM (`13.9 GB` usable after iGPU reservation)
-- **Toolchain:** GCC 16.2.1 (`-std=c++20 -Wall -Wextra`), CMake, Ninja, Qt 6.12.1 (`Core`, `Gui`, `Widgets`, `Svg`, `Sql`, `Network` + OpenSSL TLS), `OpenSSL::Crypto`, `zlib`, `minizip`
+- **Toolchain:** GCC 16.2.1 (`-std=c++20 -Wall -Wextra`), Clang 23.1.5 (`-fsanitize=address,undefined`), `clang-tidy`, CMake, Ninja, Qt 6.12.1 (`Core`, `Gui`, `Widgets`, `Svg`, `Sql`, `Network` + OpenSSL TLS), `OpenSSL::Crypto`, `zlib`, `minizip`, `libxml2 2.15.4`
 - **Executables Built:**
-  - `build/hikoLauncher` — Native Qt 6 Widgets desktop launcher (`v0.5.0`)
-  - `build/hikoServerSupervisor` — Headless native C++20 background server supervisor (`ldd` verified: **zero** `Qt6Widgets`, `Qt6Gui`, `libX11`, or Wayland dependencies)
-- **Build Command:**
-  ```bash
-  cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo && cmake --build build -j4
-  ```
-- **Build Result:** Clean compilation — **0 errors, 0 warnings** (also independently verified by extracting `archives/hikoLauncher-milestone5.0-src.tar.gz` into a clean temporary directory and running full configure + build + `ctest`)
-- **Test Command:**
-  ```bash
-  ctest --test-dir build --output-on-failure -V
-  ```
-- **Test Result:** `1/1 Test #1: hiko_models_test — Passed` — **165/165 automated suites passed, 0 runtime warnings**:
+  - `build/hikoLauncher` — Native Qt 6 Widgets desktop launcher (`v0.5.1`)
+  - `build/hikoServerSupervisor` — Headless native C++20 background server supervisor (`ldd` verified: **zero** `Qt6Widgets`, `Qt6Gui`, `libX11`, or Wayland dependencies; `25.14 MiB` idle RSS)
+- **Test Results:** **177/177 automated suites passed** (0 errors, 0 warnings in GCC; 0 ASan/UBSan errors under Clang `halt_on_error=1`):
+  - Suites 1–165: All Milestone 2.0–5.0 suites retained and passing (including Suite 31 extended for NeoForge `client-*-extra.jar` + `-DignoreList`).
+  - Suites 166–170 (**Stage 5.1B Security Remediation**): HMAC-SHA256 per-player skin auth, replay/expiry/revocation/rotation, legacy cleartext token rejection, secret-free invitations, WAL-safe `VACUUM INTO` backups, 1-to-1 ZIP completeness, crash-safe `save-on` recovery, Ed25519 key-type/SemVer/DB rollback updater, SSRF & symlink guards, 200-payload PNG/NBT/IPC fuzzing, and persistent detached-client profile locks across GUI restart.
+  - Suites 171–174 (**Stage 5.1C Unified Content & CurseForge**): `libxml2` HTML DOM sanitizer & XSS stripping (`HIKO-SEC-015`), `CurseForgeWebProvider` HTML fixture parsing & ToS gate, verified cross-provider deduplication without download summation + individual provider label formatting, and 100-payload malformed HTML fuzzing.
+  - Suites 175–176 (**Stage 5.1D Clean Install & Migrations**): Non-destructive XDG `hikoLauncher` vs legacy `hikoLauncher-dev` root resolution (`HIKO-SEC-018`) and full `v1 → v12` additive SQLite migration + future-schema rejection.
+  - Suite 177 (**Stage 5.1E Packaging Isolation**): `ProcessSignalGuard::cleanChildEnvironment()` AppImage `HIKO_ORIG_LD_LIBRARY_PATH`/`HIKO_ORIG_QT_PLUGIN_PATH` restoration (`HIKO-SEC-016`).
   - Suites 1–150: All Milestone 2.0–4.2 client, accounts/skins, `SIGCHLD`, Java, Mojang/Fabric/Forge/NeoForge, local content, multi-provider browsing, dependency solver, transactions, updates/pins, modpacks, presets, 3D skin preview, tray visibility policy, dedicated server hosting, evidence-based server mod classification, real-time `/proc` monitoring, persistent `hikoServerSupervisor` IPC, and ZeroTier networking suites retained and passing.
   - Suites 151–155 (**Stage 5.0A — Multiplayer Local Account Skin Synchronization**):
     - Suite 151: Additive SQLite **Schema v10 → v11** migration (`skin_sync_enabled`, `skin_sync_port`, `skin_sync_token` on `dedicated_servers`) preserving all existing servers, accounts, skins, and profiles.

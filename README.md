@@ -4,7 +4,27 @@
 
 Its goal is to combine streamlined Minecraft launching with unified profile management, real Fabric/Forge/NeoForge mod loader support, real local installed-content management, simultaneous multi-source online content browsing, deterministic automatic dependency resolution, safe compatible updates, modpack & preset management, accurate 3D Minecraft skin rendering with **multiplayer local-account skin synchronization**, native Linux system tray integration, local dedicated Minecraft server hosting with evidence-based mod classification, real-time Linux resource monitoring, persistent headless background supervision, optional ZeroTier networking, native verified backups & recovery, secure Ed25519 automatic updates, and native Linux packaging — without ads, news feeds, Electron wrappers, web views, or AI assistants.
 
-## Current Milestone — Multiplayer Skin Synchronization, Backups, Self-Updating, Optimization & Linux Distribution (`v0.5.0`, Milestone 5.0)
+## Current Release — Public Release, Full Security Audit, Multi-Loader Skins & Distribution (`v0.5.1`, Milestone 5.1)
+
+Milestone 5.1 hardens the entire repository for its first public release while preserving the approved **4-tab** Qt 6 Widgets GUI, native Linux system tray, and all previously verified client and dedicated server features:
+
+1. **Full Repository Security Audit & Hardening (18/18 Findings Remediated):**
+   - Audited with GCC 16.2.1 (`-Wall -Wextra`), Clang 23.1.5 **AddressSanitizer + UndefinedBehaviorSanitizer** (`halt_on_error=1`, **177/177 suites passing**, 0 memory/UB errors), `clang-tidy`, targeted fuzzing (PNG/NBT/IPC/HTML), and full-history Gitleaks scans (0 leaks).
+   - **Multiplayer Skin Sync Authorization Redesign (`ServerSkinSyncService`):** Separated public read-only CustomSkinAPI from per-player narrowly scoped credentials (`0600`) authenticated with OpenSSL **HMAC-SHA256** (`X-Hiko-Key-Id`, `X-Hiko-Timestamp` ±120 s, `X-Hiko-Nonce` replay cache, `X-Hiko-Signature` — zero cleartext secret on the wire), single-use expiring invite registration (`POST /hiko/v1/register`), credential revocation & admin rotation, and 100% secret-free invitations.
+   - **Backup, Updater, Supervisor IPC & Archive Hardening:** WAL-safe SQLite `VACUUM INTO` database backups, persisted `pausedServerId` crash recovery for live-server `save-on`, strict 1-to-1 ZIP manifest verification, `EVP_PKEY_ED25519` updater enforcement with SemVer 2.0.0 & DB rollback, re-entrant `QPointer` IPC safety, unsigned 64-bit ZIP/NBT bounds, native `minizip` extraction replacing external `unzip`, SSRF public-HTTPS checks, persistent `/proc`-verified detached-client locks, and native `libxml2` HTML DOM sanitization.
+2. **Verified 4-Loader Multiplayer Skins & Experimental Vanilla Option ([`docs/MULTIPLAYER_SKINS.md`](docs/MULTIPLAYER_SKINS.md)):**
+   - Live two-client mutual Classic/Slim + 3D outer layer + live skin update + headless supervisor + restart persistence verified with visually inspected native Minecraft F2 screenshots across **Fabric `26.3`**, **Fabric `1.21.1`**, **Forge `1.20.1`**, and **NeoForge `1.21.1` (`21.1.268`)** (fixing Forge/NeoForge `client-*-extra.jar` + `-DignoreList` for `SystemClassLoader` `version.json` resolution).
+   - Added opt-in **Settings → Accounts → Experimental Vanilla Skins** toggle (default Off) with honest warning about unmodified Vanilla `authlib` signature/domain restrictions.
+3. **Unified Content Browsing, Individual Provider Badges & CurseForge Architecture:**
+   - Replaced `Modrinth +1` provider-count badges with compact individual **`[Icon] Name`** provider pills (Modrinth green `#1BD96A`, CurseForge orange `#F16436`, neutral GitHub/GitLab/Direct/Local) and icons in source selectors.
+   - Added widget-free **`CurseForgeWebProvider`** powered by native **`libxml2`** HTML DOM parsing (honoring Overwolf/CurseForge Terms of Use by keeping automated live scraping disabled by default, with one-click **Search CurseForge Web** + local import fallback alongside the official user-key `CurseForgeProvider`).
+4. **Clean XDG Data Root, Migration Verification & Linux Distribution ([`docs/INSTALLATION.md`](docs/INSTALLATION.md)):**
+   - Clean installs use `$XDG_DATA_HOME/hikoLauncher` (`~/.local/share/hikoLauncher`) while existing pre-release `~/.local/share/hikoLauncher-dev` data is preserved non-destructively.
+   - Built and verified stripped **46 MB** x86_64 AppImage (with pinned SHA-256 `appimagetool 1.9.1` & `HIKO_ORIG_LD_LIBRARY_PATH` child isolation), **3.2 MB** native Arch Linux `.pkg.tar.zst`, AUR `hikolauncher` & `hikolauncher-bin` recipes (both names verified available on AUR), isolated GPG-signed native `pacman` repository (`fakeroot pacman -Sy/-Sddw` verified), and least-privilege Flatpak manifest (`minizip-ng 4.0.7` SHA-256 verified).
+
+See [`docs/INSTALLATION.md`](docs/INSTALLATION.md), [`docs/MULTIPLAYER_SKINS.md`](docs/MULTIPLAYER_SKINS.md), [`docs/LINUX_COMPATIBILITY.md`](docs/LINUX_COMPATIBILITY.md), [`docs/RELEASE_SIGNING.md`](docs/RELEASE_SIGNING.md), [`SECURITY.md`](SECURITY.md), [`PRIVACY.md`](PRIVACY.md), and [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
+## Prior Milestone 5.0 Highlights (`v0.5.0`)
 
 Milestone 5.0 completes the full self-hosted desktop & multiplayer feature set while preserving the approved **4-tab** Qt 6 Widgets GUI and all previously verified client and dedicated server features:
 

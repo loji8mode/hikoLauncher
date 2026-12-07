@@ -4,9 +4,16 @@ Use this document to resume development cleanly in any new conversation without 
 
 ## 1. Project Overview & Checkpoints
 
-- **Repository:** `https://github.com/loji8mode/hikoLauncher` (official website maintained separately in `gh-pages`; **nothing pushed yet** pending user review)
-- **Current Version & Tag:** **`v0.5.0`** — `milestone-5.0-stable`
-- **Database Schema:** **Schema v12** (additive `v1 → v12` migrations)
+- **Repository:** `https://github.com/loji8mode/hikoLauncher` (official website preview prepared separately in `~/hikoLauncher-website` on `gh-pages`; **nothing pushed yet** pending user review)
+- **Current Version & Tag:** **`v0.5.1`** — `milestone-5.1-release-candidate`
+- **Database Schema:** **Schema v12** (additive `v1 → v12` migrations, full `v1 → v12` upgrade chain verified in Suite 176)
+- **Milestone 5.1 Local Stage Checkpoints on `main`:**
+  - `milestone-5.1a-security-audit` (`5303f40`) — Full repo audit (GCC 16.2.1, Clang 23.1.5 ASan+UBSan, `clang-tidy`, Gitleaks, manual review), 18 structured findings in private `archives/security-m5.1/SECURITY_AUDIT_M5.1A.md`
+  - `milestone-5.1b-security-and-skins` (`a006b63`) — Remediated all 10 Critical/High + 5 Medium findings (HMAC-SHA256 per-player skin sync, `QPointer` IPC, WAL-safe `VACUUM INTO` backups, Ed25519 updater, native `minizip`, SSRF/symlink/detached-lock hardening), fixed NeoForge/Forge `client-*-extra.jar` + `-DignoreList`, live two-client mutual skin verification across **all 4 loaders** (Fabric 26.3, Fabric 1.21.1, Forge 1.20.1, NeoForge 1.21.1), opt-in Experimental Vanilla Skins setting (`170` suites)
+  - `milestone-5.1c-content-providers` (`3bbe349`) — Replaced `Modrinth +1` count badges with individual `[Icon] Name` pills (Modrinth green `#1BD96A`, CurseForge orange `#F16436`), linked `libxml2` into `hiko_core`, replaced regex HTML sanitizer (`HIKO-SEC-015`), added ToS-compliant `CurseForgeWebProvider` + one-click `Search CurseForge Web` fallback (`174` suites)
+  - `milestone-5.1d-linux-compatibility` (`fec95e6`) — Bumped to `v0.5.1`, non-destructive XDG `hikoLauncher` vs legacy `hikoLauncher-dev` root resolution (`HIKO-SEC-018`), full `v1 → v12` migration suite, clean-install startup/RSS benchmarks (`MainWindow 90 ms` warm, `FirstShowTotal 201 ms` warm, `Supervisor RSS 25.14 MiB`) (`176` suites)
+  - `milestone-5.1e-distribution` (`5f0d4ca`) — Hardened AppImage (`46 MB` stripped, pinned `appimagetool 1.9.1` SHA-256, `HIKO_ORIG_LD_LIBRARY_PATH` child isolation `HIKO-SEC-016`), `5.5 MB` portable tarball, `3.2 MB` native Arch `.pkg.tar.zst`, AUR `hikolauncher` & `hikolauncher-bin` (`PKGBUILD` + `.SRCINFO`, both verified available on AUR), isolated GPG-signed native `pacman` repo verified via `fakeroot pacman -Sy/-Sddw`, Flatpak `minizip-ng 4.0.7` SHA-256 (`177` suites)
+  - `milestone-5.1-release-candidate` (`v0.5.1`) — Pinned GitHub Actions CI/release workflow, public policies & release docs, fresh `v0.5.1` GUI screenshots, redesigned website preview in `~/hikoLauncher-website` (unpushed), `SHA256SUMS.txt`, independent clean-archive build + `177/177` tests, and full-history Gitleaks clean
 - **Milestone 5.0 Local Stage Checkpoints on `main`:**
   - `milestone-5.0a-multiplayer-skins` (`dce072e`) — Headless `ServerSkinSyncService` CustomSkinAPI micro-server inside `hiko_core` / `hikoServerSupervisor`, Schema v11 (`skin_sync_enabled`, `skin_sync_port`, `skin_sync_token`), constant-time token auth + `ownerAccountId` anti-hijack lock + SHA-256 cache invalidation + `ExtraList` JSON + live two-client Minecraft `26.3` Fabric mutual skin visibility verification (`155` suites)
   - `milestone-5.0b-backups` (`e9582ee`) — Widget-free `BackupService`, Schema v12 (`backups` table), per-file SHA-256 `.hikobackup.zip`, credential/binary exclusion, live-server `save-off`/`save-all flush`/RAII `save-on`, retention/storage caps, rollback-protected restoration & Settings → Backups UI (`160` suites)

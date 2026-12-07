@@ -31,3 +31,10 @@ void runVerifyM50F(QApplication& app,
                    hiko::MainWindow& win,
                    hiko::ThemeManager& themeManager,
                    const QString& outDir);
+
+// Stage 5.1F high-resolution privacy-redacted v0.5.1 GUI screenshot capture for release & website.
+void runCaptureV051Screenshots(QApplication& app,
+                               hiko::AppState& state,
+                               hiko::MainWindow& win,
+                               hiko::ThemeManager& themeManager,
+                               const QString& outDir);

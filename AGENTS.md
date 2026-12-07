@@ -4,7 +4,7 @@ Guidelines for any developer or AI coding agent continuing work on **hikoLaunche
 
 ## 1. Golden Rules
 
-1. **Permanent Local Storage:** Work directly in `/home/nelyvant/hikoLauncher`. Never keep the only copy in temporary directories or sandboxes.
+1. **Permanent Local Storage:** Work directly in the repository working tree (`~/hikoLauncher`). Never keep the only copy in temporary directories or sandboxes.
 2. **Data Safety (§45):** Never read/write/modify `~/.minecraft`, `~/.tlauncher`, or any existing Prism Launcher data for testing. Keep all development data isolated in `~/.local/share/hikoLauncher-dev` and `QSettings("hikoLauncher-dev", "hikoLauncher-gui")`.
 3. **Honest Status Representation:** Never present mock functionality as real backend implementation. Keep `FEATURE_MATRIX.md` accurate.
 4. **Zero Excluded Features (§44):** Never add advertisements, news feeds, promo banners, AI assistants, AI dependency resolution, social/chat systems, cloud sync, Imgur uploaders, telemetry, or crypto features.
