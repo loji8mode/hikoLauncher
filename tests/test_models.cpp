@@ -9322,6 +9322,29 @@ versionRange="*"
               "Future schema v99 safely rejected without overwriting");
     }
 
-    std::cout << "hiko_models_test PASSED (all 176 Milestone 2.0–5.1D suites verified)\n";
+    // 177. Stage 5.1E AppImage Child Environment Isolation (HIKO-SEC-016)
+    {
+        QProcessEnvironment env;
+        env.insert("LD_LIBRARY_PATH", "/tmp/.mount_hiko/usr/lib:/opt/custom/lib");
+        env.insert("HIKO_ORIG_LD_LIBRARY_PATH", "/opt/custom/lib");
+        env.insert("HIKO_ORIG_LD_LIBRARY_PATH_SET", "1");
+        env.insert("QT_PLUGIN_PATH", "/tmp/.mount_hiko/usr/plugins");
+        env.insert("HIKO_ORIG_QT_PLUGIN_PATH", "");
+        env.insert("HIKO_ORIG_QT_PLUGIN_PATH_SET", "");
+        const QProcessEnvironment cleaned = hiko::ProcessSignalGuard::cleanChildEnvironment(env);
+        CHECK(cleaned.value("LD_LIBRARY_PATH") == "/opt/custom/lib",
+              "Restores pre-AppImage LD_LIBRARY_PATH for Java/browser children");
+        CHECK(!cleaned.contains("QT_PLUGIN_PATH") && !cleaned.contains("HIKO_ORIG_LD_LIBRARY_PATH"),
+              "Strips AppImage QT_PLUGIN_PATH and internal HIKO_ORIG_* markers");
+
+        QProcessEnvironment envUnset;
+        envUnset.insert("LD_LIBRARY_PATH", "/tmp/.mount_hiko/usr/lib");
+        envUnset.insert("HIKO_ORIG_LD_LIBRARY_PATH", "");
+        envUnset.insert("HIKO_ORIG_LD_LIBRARY_PATH_SET", "");
+        const QProcessEnvironment cleaned2 = hiko::ProcessSignalGuard::cleanChildEnvironment(envUnset);
+        CHECK(!cleaned2.contains("LD_LIBRARY_PATH"), "Unsets LD_LIBRARY_PATH when unset prior to AppRun");
+    }
+
+    std::cout << "hiko_models_test PASSED (all 177 Milestone 2.0–5.1E suites verified)\n";
     return 0;
 }

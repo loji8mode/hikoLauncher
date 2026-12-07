@@ -1,13 +1,15 @@
 # Maintainer: hikoLauncher Maintainers <https://github.com/loji8mode/hikoLauncher>
 pkgname=hikolauncher
-pkgver=0.5.0
+pkgver=0.5.1
 pkgrel=1
 pkgdesc="Lightweight native C++20/Qt6 Linux Minecraft launcher and local dedicated server manager"
 arch=('x86_64')
 url="https://github.com/loji8mode/hikoLauncher"
 license=('GPL-3.0-only')
-depends=('qt6-base' 'qt6-svg' 'zlib' 'minizip' 'openssl')
+depends=('qt6-base' 'qt6-svg' 'zlib' 'minizip' 'openssl' 'libxml2')
 makedepends=('cmake' 'ninja' 'pkgconf')
+provides=('hikolauncher')
+conflicts=('hikolauncher-bin')
 optdepends=(
     'zerotier-one: optional private virtual networking for dedicated servers'
     'gamemode: optional Linux GameMode performance wrapper'

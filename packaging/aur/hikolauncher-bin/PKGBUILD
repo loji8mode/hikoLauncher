@@ -1,0 +1,33 @@
+# Maintainer: hikoLauncher Maintainers <https://github.com/loji8mode/hikoLauncher>
+pkgname=hikolauncher-bin
+pkgver=0.5.1
+pkgrel=1
+pkgdesc="Lightweight native C++20/Qt6 Linux Minecraft launcher and local dedicated server manager (prebuilt binary)"
+arch=('x86_64')
+url="https://github.com/loji8mode/hikoLauncher"
+license=('GPL-3.0-only')
+depends=('qt6-base' 'qt6-svg' 'zlib' 'minizip' 'openssl' 'libxml2')
+optdepends=(
+    'zerotier-one: optional private virtual networking for dedicated servers'
+    'gamemode: optional Linux GameMode performance wrapper'
+    'mangohud: optional Vulkan/OpenGL performance overlay'
+)
+provides=('hikolauncher')
+conflicts=('hikolauncher')
+options=('!debug' '!strip')
+source=("hikoLauncher-${pkgver}-linux-x86_64.tar.gz::https://github.com/loji8mode/hikoLauncher/releases/download/v${pkgver}/hikoLauncher-${pkgver}-linux-x86_64.tar.gz")
+sha256sums=('dbd2ced7d1a0ff05ac3d354a0c93f2f9f911c58b7c5149a3a2cf52908542f02e')
+
+package() {
+    local root="${srcdir}/hikoLauncher-${pkgver}-linux-x86_64"
+    install -Dm755 "${root}/usr/bin/hikoLauncher" "${pkgdir}/usr/bin/hikoLauncher"
+    install -Dm755 "${root}/usr/bin/hikoServerSupervisor" "${pkgdir}/usr/bin/hikoServerSupervisor"
+    install -Dm644 "${root}/usr/share/applications/org.hikolauncher.hikoLauncher.desktop" \
+        "${pkgdir}/usr/share/applications/org.hikolauncher.hikoLauncher.desktop"
+    install -Dm644 "${root}/usr/share/icons/hicolor/scalable/apps/org.hikolauncher.hikoLauncher.svg" \
+        "${pkgdir}/usr/share/icons/hicolor/scalable/apps/org.hikolauncher.hikoLauncher.svg"
+    install -Dm644 "${root}/usr/share/metainfo/org.hikolauncher.hikoLauncher.metainfo.xml" \
+        "${pkgdir}/usr/share/metainfo/org.hikolauncher.hikoLauncher.metainfo.xml"
+    install -Dm644 "${root}/usr/share/licenses/hikolauncher/LICENSE" \
+        "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

@@ -1,4 +1,5 @@
 #include "MinecraftLauncherService.h"
+#include "ProcessSignalGuard.h"
 #include "ServerMetricsService.h"
 #include "ServerSkinSyncService.h"
 #include "ServerSupervisorProtocol.h"
@@ -1176,6 +1177,7 @@ void MinecraftLauncherService::launchGameProcess(const BuiltLaunchCommand& cmd) 
                         .arg(m_activeVersionMeta.id, m_activeProfileCopy.name,
                              m_activeEffectiveConfig.javaSelection.version));
 
+    m_gameProcess->setProcessEnvironment(ProcessSignalGuard::cleanChildEnvironment());
     m_gameProcess->start();
 }
 

@@ -1,4 +1,5 @@
 #include "ServerProcessManager.h"
+#include "ProcessSignalGuard.h"
 
 #include "LaunchConfig.h"
 #include "ProcessSignalGuard.h"
@@ -662,6 +663,7 @@ bool ServerProcessManager::startServer(const QString& serverId, QString* errorOu
     });
 
     setRuntimeState(serverId, DedicatedServerState::Starting, "Starting server JVM...");
+    rawH->process->setProcessEnvironment(ProcessSignalGuard::cleanChildEnvironment());
     rawH->process->start();
     return true;
 }

@@ -151,4 +151,31 @@ QString ProcessSignalGuard::describeProcessFailure(const QString& programLabel,
     return msg;
 }
 
+QProcessEnvironment ProcessSignalGuard::cleanChildEnvironment(const QProcessEnvironment& base) {
+    QProcessEnvironment env = base;
+    if (env.contains("HIKO_ORIG_LD_LIBRARY_PATH_SET") || env.contains("HIKO_ORIG_LD_LIBRARY_PATH")) {
+        const QString origLd = env.value("HIKO_ORIG_LD_LIBRARY_PATH");
+        const bool wasSet = (env.value("HIKO_ORIG_LD_LIBRARY_PATH_SET") == "1") && !origLd.isEmpty();
+        if (wasSet) {
+            env.insert("LD_LIBRARY_PATH", origLd);
+        } else {
+            env.remove("LD_LIBRARY_PATH");
+        }
+        env.remove("HIKO_ORIG_LD_LIBRARY_PATH");
+        env.remove("HIKO_ORIG_LD_LIBRARY_PATH_SET");
+    }
+    if (env.contains("HIKO_ORIG_QT_PLUGIN_PATH_SET") || env.contains("HIKO_ORIG_QT_PLUGIN_PATH")) {
+        const QString origQt = env.value("HIKO_ORIG_QT_PLUGIN_PATH");
+        const bool wasSet = (env.value("HIKO_ORIG_QT_PLUGIN_PATH_SET") == "1") && !origQt.isEmpty();
+        if (wasSet) {
+            env.insert("QT_PLUGIN_PATH", origQt);
+        } else {
+            env.remove("QT_PLUGIN_PATH");
+        }
+        env.remove("HIKO_ORIG_QT_PLUGIN_PATH");
+        env.remove("HIKO_ORIG_QT_PLUGIN_PATH_SET");
+    }
+    return env;
+}
+
 } // namespace hiko

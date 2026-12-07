@@ -1,0 +1,25 @@
+pkgbase = hikolauncher
+	pkgdesc = Lightweight native C++20/Qt6 Linux Minecraft launcher and local dedicated server manager
+	pkgver = 0.5.1
+	pkgrel = 1
+	url = https://github.com/loji8mode/hikoLauncher
+	arch = x86_64
+	license = GPL-3.0-only
+	makedepends = cmake
+	makedepends = ninja
+	makedepends = pkgconf
+	depends = qt6-base
+	depends = qt6-svg
+	depends = zlib
+	depends = minizip
+	depends = openssl
+	depends = libxml2
+	optdepends = zerotier-one: optional private virtual networking for dedicated servers
+	optdepends = gamemode: optional Linux GameMode performance wrapper
+	optdepends = mangohud: optional Vulkan/OpenGL performance overlay
+	provides = hikolauncher
+	conflicts = hikolauncher-bin
+	source = hikolauncher-0.5.1.tar.gz::https://github.com/loji8mode/hikoLauncher/archive/refs/tags/v0.5.1.tar.gz
+	sha256sums = 0000000000000000000000000000000000000000000000000000000000000000
+
+pkgname = hikolauncher

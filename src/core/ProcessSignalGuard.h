@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QString>
 
 namespace hiko {
@@ -41,6 +42,11 @@ public:
                                           bool finishedInTime,
                                           int timeoutMs,
                                           const QString& stderrText = QString());
+
+    // Restores pre-AppImage LD_LIBRARY_PATH and QT_PLUGIN_PATH from HIKO_ORIG_* variables
+    // so AppImage-bundled libraries never leak into spawned Java/Minecraft/file-manager processes (HIKO-SEC-016).
+    static QProcessEnvironment cleanChildEnvironment(
+        const QProcessEnvironment& base = QProcessEnvironment::systemEnvironment());
 };
 
 } // namespace hiko

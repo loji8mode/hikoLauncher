@@ -1,4 +1,5 @@
 #include "DirectoryOpener.h"
+#include "ProcessSignalGuard.h"
 
 #include <QDir>
 #include <QFile>
@@ -248,8 +249,8 @@ static bool launchDetachedWithDisplayEnv(const QString& program, const QStringLi
     QProcess proc;
     proc.setProgram(program);
     proc.setArguments(args);
-    // Explicitly inherit hikoLauncher's own process environment (including DISPLAY & XAUTHORITY)
-    proc.setProcessEnvironment(QProcessEnvironment::systemEnvironment());
+    // Explicitly inherit hikoLauncher's DISPLAY/XAUTHORITY while stripping AppImage LD_LIBRARY_PATH overrides
+    proc.setProcessEnvironment(ProcessSignalGuard::cleanChildEnvironment());
     proc.setStandardInputFile(QProcess::nullDevice());
     proc.setStandardOutputFile(QProcess::nullDevice());
     proc.setStandardErrorFile(QProcess::nullDevice());

@@ -25,6 +25,11 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.5.1" date="2026-12-07">
+      <description>
+        <p>Milestone 5.1 Public Release: Full security audit and hardening (HMAC-SHA256 per-player skin sync authorization, WAL-safe database backups, updater/archive hardening), verified 4-loader multiplayer skins (Fabric 26.3, Fabric 1.21.1, Forge 1.20.1, NeoForge 1.21.1), individual provider icon badges, native libxml2 HTML sanitization, non-destructive XDG data-root handling, and Linux distribution packages.</p>
+      </description>
+    </release>
     <release version="0.5.0" date="2026-12-07">
       <description>
         <p>Milestone 5.0: Multiplayer local-account skin synchronization, native backup &amp; recovery, secure Ed25519 automatic updater, measured startup optimization, and Linux distribution packages.</p>

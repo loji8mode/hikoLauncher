@@ -7,8 +7,8 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BUILD_DIR="${REPO_ROOT}/build"
-VERSION="0.5.0"
-OUT_PATH="${REPO_ROOT}/archives/packages-m5.0/hikoLauncher-${VERSION}-x86_64.AppImage"
+VERSION="0.5.1"
+OUT_PATH="${REPO_ROOT}/archives/packages-m5.1/hikoLauncher-${VERSION}-x86_64.AppImage"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -25,6 +25,9 @@ trap 'rm -rf "${WORK_DIR}"' EXIT
 
 APPDIR="${WORK_DIR}/AppDir"
 DESTDIR="${APPDIR}" cmake --install "${BUILD_DIR}" --prefix /usr
+if command -v strip >/dev/null 2>&1; then
+    strip --strip-unneeded "${APPDIR}/usr/bin/hikoLauncher" "${APPDIR}/usr/bin/hikoServerSupervisor" || true
+fi
 
 # Copy LICENSE & root AppImage metadata files
 install -Dm644 "${REPO_ROOT}/LICENSE" "${APPDIR}/usr/share/licenses/hikolauncher/LICENSE"
@@ -88,11 +91,15 @@ for so in "${APPDIR}"/usr/lib/*.so*; do
     [[ -f "${so}" ]] && bundle_deps_for "${so}"
 done
 
-# Create clean AppRun preserving XDG user data paths (NEVER storing mutable data inside AppImage!)
+# Create clean AppRun preserving XDG user data paths and original library env for child processes (HIKO-SEC-016)
 cat > "${APPDIR}/AppRun" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export HIKO_ORIG_LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}"
+export HIKO_ORIG_LD_LIBRARY_PATH_SET="${LD_LIBRARY_PATH+1}"
+export HIKO_ORIG_QT_PLUGIN_PATH="${QT_PLUGIN_PATH:-}"
+export HIKO_ORIG_QT_PLUGIN_PATH_SET="${QT_PLUGIN_PATH+1}"
 export PATH="${HERE}/usr/bin:${PATH}"
 export LD_LIBRARY_PATH="${HERE}/usr/lib:${LD_LIBRARY_PATH:-}"
 export QT_PLUGIN_PATH="${HERE}/usr/plugins"
@@ -101,18 +108,27 @@ exec "${HERE}/usr/bin/hikoLauncher" "$@"
 EOF
 chmod 0755 "${APPDIR}/AppRun"
 
-# Locate or fetch official appimagetool-x86_64.AppImage into /tmp cache (no sudo required)
+# Locate or fetch pinned official appimagetool 1.9.1 into private 0700 user cache with mandatory SHA-256 verification
+APPIMAGETOOL_VER="1.9.1"
+APPIMAGETOOL_URL="https://github.com/AppImage/appimagetool/releases/download/${APPIMAGETOOL_VER}/appimagetool-x86_64.AppImage"
+APPIMAGETOOL_SHA256="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
+
 APPIMAGETOOL="${APPIMAGETOOL:-}"
 if [[ -z "${APPIMAGETOOL}" ]]; then
     if command -v appimagetool >/dev/null 2>&1; then
         APPIMAGETOOL="$(command -v appimagetool)"
     else
-        CACHE_TOOL="/tmp/hiko-tools-cache/appimagetool-x86_64.AppImage"
-        mkdir -p /tmp/hiko-tools-cache
+        CACHE_DIR="${XDG_CACHE_HOME:-${HOME}/.cache}/hiko-build-tools"
+        mkdir -p -m 0700 "${CACHE_DIR}"
+        CACHE_TOOL="${CACHE_DIR}/appimagetool-${APPIMAGETOOL_VER}-x86_64.AppImage"
         if [[ ! -x "${CACHE_TOOL}" ]]; then
-            echo "Downloading official appimagetool-x86_64.AppImage..."
-            curl -fL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" -o "${CACHE_TOOL}"
-            chmod 0755 "${CACHE_TOOL}"
+            echo "Downloading pinned appimagetool ${APPIMAGETOOL_VER}..."
+            curl -fsSL "${APPIMAGETOOL_URL}" -o "${CACHE_TOOL}.tmp"
+            echo "${APPIMAGETOOL_SHA256}  ${CACHE_TOOL}.tmp" | sha256sum -c -
+            chmod 0755 "${CACHE_TOOL}.tmp"
+            mv -f "${CACHE_TOOL}.tmp" "${CACHE_TOOL}"
+        else
+            echo "${APPIMAGETOOL_SHA256}  ${CACHE_TOOL}" | sha256sum -c -
         fi
         APPIMAGETOOL="${CACHE_TOOL}"
     fi
