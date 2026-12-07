@@ -17,6 +17,7 @@
 #include <QLocalSocket>
 #include <QLockFile>
 #include <QObject>
+#include <QPointer>
 #include <QTimer>
 #include <memory>
 
@@ -59,7 +60,7 @@ private:
     void onNewConnection();
     void onClientReadyRead(QLocalSocket* sock);
     void onClientDisconnected(QLocalSocket* sock);
-    void handleRequest(ClientConn& client, const QJsonObject& req);
+    void handleRequest(const QPointer<QLocalSocket>& sock, const QJsonObject& req);
     void sendFrame(QLocalSocket* sock, const QJsonObject& obj);
     void broadcastEvent(const QString& eventName, const QJsonObject& payload);
     void evaluateIdleExitTimer();

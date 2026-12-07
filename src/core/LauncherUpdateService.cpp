@@ -110,23 +110,55 @@ LauncherInstallMode LauncherUpdateService::detectInstallationMode(const QString&
     return LauncherInstallMode::UserLocalPortable;
 }
 
+static bool isStrictSemVerString(const QString& raw) {
+    static const QRegularExpression rx(QStringLiteral("^v?[0-9]+\\.[0-9]+\\.[0-9]+(?:-[A-Za-z0-9]+(?:\\.[A-Za-z0-9]+)*)?$"));
+    return rx.match(raw.trimmed()).hasMatch() && raw.trimmed().size() <= 48;
+}
+
 int LauncherUpdateService::compareSemVer(const QString& a, const QString& b) {
-    auto parse = [](QString s) -> QVector<int> {
+    struct ParsedSemVer {
+        int major = 0, minor = 0, patch = 0;
+        QStringList pre;
+    };
+    auto parse = [](QString s) -> ParsedSemVer {
+        ParsedSemVer out;
         s = s.trimmed();
         if (s.startsWith('v', Qt::CaseInsensitive)) s.remove(0, 1);
         const int dash = s.indexOf('-');
         const QString core = (dash >= 0) ? s.left(dash) : s;
         const QStringList p = core.split('.');
-        return {p.size() > 0 ? p[0].toInt() : 0,
-                p.size() > 1 ? p[1].toInt() : 0,
-                p.size() > 2 ? p[2].toInt() : 0,
-                dash >= 0 ? 0 : 1}; // Release > pre-release for equal major.minor.patch
+        out.major = p.size() > 0 ? p[0].toInt() : 0;
+        out.minor = p.size() > 1 ? p[1].toInt() : 0;
+        out.patch = p.size() > 2 ? p[2].toInt() : 0;
+        if (dash >= 0) {
+            out.pre = s.mid(dash + 1).split('.', Qt::SkipEmptyParts);
+        }
+        return out;
     };
     const auto va = parse(a);
     const auto vb = parse(b);
-    for (int i = 0; i < 4; ++i) {
-        if (va[i] != vb[i]) return (va[i] < vb[i]) ? -1 : 1;
+    if (va.major != vb.major) return (va.major < vb.major) ? -1 : 1;
+    if (va.minor != vb.minor) return (va.minor < vb.minor) ? -1 : 1;
+    if (va.patch != vb.patch) return (va.patch < vb.patch) ? -1 : 1;
+    // SemVer 2.0.0: release > pre-release; compare pre-release dot-separated identifiers
+    if (va.pre.isEmpty() && vb.pre.isEmpty()) return 0;
+    if (va.pre.isEmpty()) return 1;
+    if (vb.pre.isEmpty()) return -1;
+    const int n = qMin(va.pre.size(), vb.pre.size());
+    for (int i = 0; i < n; ++i) {
+        bool aNum = false, bNum = false;
+        const int ai = va.pre[i].toInt(&aNum);
+        const int bi = vb.pre[i].toInt(&bNum);
+        if (aNum && bNum) {
+            if (ai != bi) return (ai < bi) ? -1 : 1;
+        } else if (aNum != bNum) {
+            return aNum ? -1 : 1; // Numeric identifiers have lower precedence than non-numeric
+        } else {
+            const int cmp = va.pre[i].compare(vb.pre[i]);
+            if (cmp != 0) return (cmp < 0) ? -1 : 1;
+        }
     }
+    if (va.pre.size() != vb.pre.size()) return (va.pre.size() < vb.pre.size()) ? -1 : 1;
     return 0;
 }
 
@@ -210,6 +242,11 @@ bool LauncherUpdateService::verifySignatureEd25519(const QByteArray& payload,
     BIO_free(bio);
     if (!pkey) {
         if (errorOut) *errorOut = "Invalid Ed25519 PEM public key.";
+        return false;
+    }
+    if (EVP_PKEY_base_id(pkey) != EVP_PKEY_ED25519) {
+        EVP_PKEY_free(pkey);
+        if (errorOut) *errorOut = "Rejected non-Ed25519 public key (only Ed25519 signing keys are accepted).";
         return false;
     }
 
@@ -299,11 +336,21 @@ SignedUpdateManifest LauncherUpdateService::parseAndVerifyManifest(const QByteAr
         return out;
     }
 
-    // 3. Strict artifact URL scheme & SHA-256 format check (§20)
+    // 3. Strict artifact URL scheme, size bounds, & SHA-256 format check (§20, HIKO-SEC-003/008)
+    if (!isStrictSemVerString(out.version)) {
+        out.errorMessage = "Rejected update manifest with invalid or unsafe version string: " + out.version;
+        return out;
+    }
+    constexpr qint64 kMaxArtifactSizeBytes = 256LL * 1024 * 1024;
+    if (out.artifactSizeBytes < 0 || out.artifactSizeBytes > kMaxArtifactSizeBytes) {
+        out.errorMessage = "Rejected update manifest with out-of-range artifactSizeBytes.";
+        return out;
+    }
     const QUrl u(out.artifactUrl);
-    const bool okScheme = (u.scheme() == "https") || (allowLocalFileUrlsForTesting && u.scheme() == "file");
+    const bool okScheme = (allowLocalFileUrlsForTesting && u.scheme() == "file")
+                          || DataPaths::isPublicRemoteHttpsUrl(out.artifactUrl);
     if (!u.isValid() || !okScheme) {
-        out.errorMessage = "Rejected artifact URL (HTTPS required): " + out.artifactUrl;
+        out.errorMessage = "Rejected artifact URL (public HTTPS required): " + out.artifactUrl;
         return out;
     }
     static const QRegularExpression shaRx(QStringLiteral("^[0-9a-f]{64}$"));
@@ -313,7 +360,7 @@ SignedUpdateManifest LauncherUpdateService::parseAndVerifyManifest(const QByteAr
     }
 
     // 4. Strict downgrade protection (§20, §22)
-    if (out.version.isEmpty() || compareSemVer(out.version, currentVersion) < 0) {
+    if (compareSemVer(out.version, currentVersion) < 0) {
         out.errorMessage = QString("Blocked unexpected downgrade from v%1 to v%2.").arg(currentVersion, out.version);
         return out;
     }
@@ -401,8 +448,8 @@ UpdateCheckResult LauncherUpdateService::checkForUpdatesSync(const QString& mani
         }
         return checkSignedManifestBytes(f.readAll(), true);
     }
-    if (u.scheme() != "https") {
-        r.errorMessage = "Refused insecure non-HTTPS update manifest URL.";
+    if (!DataPaths::isPublicRemoteHttpsUrl(rawUrl)) {
+        r.errorMessage = "Refused insecure or private non-HTTPS update manifest URL.";
         return r;
     }
 
@@ -415,14 +462,34 @@ UpdateCheckResult LauncherUpdateService::checkForUpdatesSync(const QString& mani
     QTimer timer;
     timer.setSingleShot(true);
     bool timedOut = false;
+    bool tooLarge = false;
+    QByteArray bytes;
+    constexpr qint64 kMaxManifestBytes = 256 * 1024;
     QObject::connect(&timer, &QTimer::timeout, &loop, [&]() { timedOut = true; reply->abort(); loop.quit(); });
+    QObject::connect(reply, &QNetworkReply::readyRead, &loop, [&]() {
+        const QByteArray chunk = reply->readAll();
+        if (bytes.size() + chunk.size() > kMaxManifestBytes) {
+            tooLarge = true;
+            reply->abort();
+            return;
+        }
+        bytes.append(chunk);
+    });
     QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
     timer.start(qBound(1000, timeoutMs, 30000));
     loop.exec();
-    const QByteArray bytes = reply->readAll();
+    if (!tooLarge && !timedOut) {
+        const QByteArray rem = reply->readAll();
+        if (bytes.size() + rem.size() > kMaxManifestBytes) tooLarge = true;
+        else bytes.append(rem);
+    }
     const auto err = reply->error();
     const QString errStr = reply->errorString();
     reply->deleteLater();
+    if (tooLarge) {
+        r.errorMessage = "Update manifest exceeded 256 KiB safety limit.";
+        return r;
+    }
     if (timedOut || err != QNetworkReply::NoError) {
         r.errorMessage = timedOut ? QStringLiteral("Update check timed out.") : ("Network error checking updates: " + errStr);
         return r;
@@ -437,8 +504,17 @@ UpdateApplyResult LauncherUpdateService::applyVerifiedUpdateSync(const SignedUpd
                                                                  qint64 simulatedAvailableBytesOverride,
                                                                  bool simulatePostInstallHealthFailure) {
     UpdateApplyResult res;
-    if (!manifest.valid) {
-        res.errorMessage = "Refused applying unverified update manifest.";
+    if (!manifest.valid || !isStrictSemVerString(manifest.version)) {
+        res.errorMessage = "Refused applying unverified or malformed update manifest.";
+        return res;
+    }
+
+    // Enforce package-manager ownership inside applyVerifiedUpdateSync as well (HIKO-SEC-008)
+    const QString targetExePath = QDir(targetInstallDir).filePath("hikoLauncher");
+    const auto targetMode = detectInstallationMode(targetExePath);
+    if (targetMode == LauncherInstallMode::SystemPackageManaged || targetMode == LauncherInstallMode::Flatpak) {
+        res.errorMessage = QString("Refused self-modifying %1 installation at '%2'; update via your OS package manager.")
+                               .arg(launcherInstallModeName(targetMode), targetInstallDir);
         return res;
     }
 
@@ -458,9 +534,17 @@ UpdateApplyResult LauncherUpdateService::applyVerifiedUpdateSync(const SignedUpd
     }
 
     const QString updatesRoot = m_paths ? (m_paths->rootDir() + "/updates") : (targetInstallDir + "/.hiko-updates");
-    const QString stageDir = updatesRoot + "/staging/" + manifest.version;
-    const QString rollbackDir = updatesRoot + "/rollback/" + currentLauncherVersion();
+    const QString stageParent = updatesRoot + "/staging";
+    const QString rollbackParent = updatesRoot + "/rollback";
+    const QString stageDir = stageParent + "/" + manifest.version;
+    const QString curVer = isStrictSemVerString(currentLauncherVersion()) ? currentLauncherVersion() : QStringLiteral("0.5.0");
+    const QString rollbackDir = rollbackParent + "/" + curVer;
     const QString journalPath = updatesRoot + "/update-state.json";
+    if (!DataPaths::isPathStrictlyInside(stageParent, stageDir)
+        || !DataPaths::isPathStrictlyInside(rollbackParent, rollbackDir)) {
+        res.errorMessage = "Refused unsafe update staging or rollback path.";
+        return res;
+    }
     QDir(stageDir).removeRecursively();
     if (!QDir().mkpath(stageDir) || !QDir().mkpath(rollbackDir)) {
         res.errorMessage = "Unable to create update staging/rollback directories.";
@@ -477,40 +561,81 @@ UpdateApplyResult LauncherUpdateService::applyVerifiedUpdateSync(const SignedUpd
         return res;
     }
 
-    // 3. Acquire artifact into staging
+    // 3. Acquire artifact into staging via bounded streaming write + timeout (HIKO-SEC-008)
     const QString stagedZip = stageDir + "/update-bundle.zip";
     const QUrl artUrl(manifest.artifactUrl);
+    constexpr qint64 kMaxArtifactCap = 256LL * 1024 * 1024;
+    const qint64 byteCap = (manifest.artifactSizeBytes > 0) ? manifest.artifactSizeBytes : kMaxArtifactCap;
     if (allowLocalFileUrlsForTesting && artUrl.isLocalFile()) {
+        const QFileInfo lfi(artUrl.toLocalFile());
+        if (!lfi.exists() || !lfi.isFile() || lfi.isSymLink() || lfi.size() > byteCap) {
+            QDir(stageDir).removeRecursively();
+            res.errorMessage = "Local test update bundle missing, symlink, or exceeds size cap.";
+            return res;
+        }
         if (!QFile::copy(artUrl.toLocalFile(), stagedZip)) {
+            QDir(stageDir).removeRecursively();
             res.errorMessage = "Failed staging local update bundle.";
             return res;
         }
-    } else if (artUrl.scheme() == "https") {
+    } else if (DataPaths::isPublicRemoteHttpsUrl(manifest.artifactUrl)) {
+        QSaveFile sf(stagedZip);
+        if (!sf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            QDir(stageDir).removeRecursively();
+            res.errorMessage = "Failed opening staged update bundle for writing.";
+            return res;
+        }
         QNetworkAccessManager nam;
         QNetworkRequest req(artUrl);
-        req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/" + currentLauncherVersion());
+        req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/" + curVer);
         req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
         QNetworkReply* reply = nam.get(req);
         QEventLoop loop;
+        QTimer dlTimer;
+        dlTimer.setSingleShot(true);
+        bool timedOut = false;
+        bool capExceeded = false;
+        bool writeErr = false;
+        qint64 written = 0;
+        QObject::connect(&dlTimer, &QTimer::timeout, &loop, [&]() { timedOut = true; reply->abort(); loop.quit(); });
+        QObject::connect(reply, &QNetworkReply::readyRead, &loop, [&]() {
+            const QByteArray chunk = reply->readAll();
+            if (written + chunk.size() > byteCap) {
+                capExceeded = true;
+                reply->abort();
+                return;
+            }
+            if (sf.write(chunk) != chunk.size()) {
+                writeErr = true;
+                reply->abort();
+                return;
+            }
+            written += chunk.size();
+        });
         QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+        dlTimer.start(60000);
         loop.exec();
-        const QByteArray payload = reply->readAll();
+        if (!timedOut && !capExceeded && !writeErr) {
+            const QByteArray rem = reply->readAll();
+            if (written + rem.size() > byteCap) capExceeded = true;
+            else if (!rem.isEmpty() && sf.write(rem) != rem.size()) writeErr = true;
+            else written += rem.size();
+        }
         const auto err = reply->error();
         const QString errStr = reply->errorString();
         reply->deleteLater();
-        if (err != QNetworkReply::NoError || payload.isEmpty()) {
-            res.errorMessage = "Failed downloading update bundle: " + errStr;
-            return res;
-        }
-        QSaveFile sf(stagedZip);
-        if (!sf.open(QIODevice::WriteOnly | QIODevice::Truncate)
-            || sf.write(payload) != payload.size()
-            || !sf.commit()) {
-            res.errorMessage = "Failed saving staged update bundle.";
+        if (timedOut || capExceeded || writeErr || err != QNetworkReply::NoError || written == 0 || !sf.commit()) {
+            sf.cancelWriting();
+            QDir(stageDir).removeRecursively();
+            if (timedOut) res.errorMessage = "Timed out downloading update bundle.";
+            else if (capExceeded) res.errorMessage = "Update bundle exceeded signed artifactSizeBytes cap.";
+            else if (writeErr) res.errorMessage = "Disk write failed while saving update bundle.";
+            else res.errorMessage = "Failed downloading update bundle: " + errStr;
             return res;
         }
     } else {
-        res.errorMessage = "Unsupported artifact URL scheme.";
+        QDir(stageDir).removeRecursively();
+        res.errorMessage = "Unsupported or non-public artifact URL.";
         return res;
     }
 
@@ -523,7 +648,7 @@ UpdateApplyResult LauncherUpdateService::applyVerifiedUpdateSync(const SignedUpd
         return res;
     }
 
-    // 5. Extract safely and verify BOTH hikoLauncher & hikoServerSupervisor exist in bundle (§19)
+    // 5. Extract safely and verify BOTH hikoLauncher & hikoServerSupervisor exist as non-symlink regular files (§19)
     const QString extractedDir = stageDir + "/extracted";
     QString extErr;
     if (!ContentArchiveReader::extractZipSafely(stagedZip, extractedDir, QString(), 4096, 512LL * 1024 * 1024, &extErr)) {
@@ -533,13 +658,15 @@ UpdateApplyResult LauncherUpdateService::applyVerifiedUpdateSync(const SignedUpd
     }
     const QString newGui = extractedDir + "/hikoLauncher";
     const QString newSup = extractedDir + "/hikoServerSupervisor";
-    if (!QFileInfo::exists(newGui) || !QFileInfo::exists(newSup)) {
+    const QFileInfo guiFi(newGui), supFi(newSup);
+    if (!guiFi.exists() || !guiFi.isFile() || guiFi.isSymLink() || guiFi.size() <= 0
+        || !supFi.exists() || !supFi.isFile() || supFi.isSymLink() || supFi.size() <= 0) {
         QDir(stageDir).removeRecursively();
-        res.errorMessage = "Incomplete update bundle: BOTH hikoLauncher and hikoServerSupervisor must be present together.";
+        res.errorMessage = "Incomplete or invalid update bundle: BOTH hikoLauncher and hikoServerSupervisor regular binaries must be present together.";
         return res;
     }
 
-    // 6. Create pre-update SQLite database safety backup (§22) + back up current executables for rollback
+    // 6. Create pre-update SQLite database safety backup (§22) + verified rollback copy of current executables
     if (m_backups) {
         const auto dbBk = m_backups->createDatabaseBackupSync("pre_update_" + manifest.version);
         if (dbBk.ok) res.dbBackupArchivePath = dbBk.record.archivePath;
@@ -550,15 +677,25 @@ UpdateApplyResult LauncherUpdateService::applyVerifiedUpdateSync(const SignedUpd
     const QString bakSup = QDir(rollbackDir).filePath("hikoServerSupervisor");
     QFile::remove(bakGui);
     QFile::remove(bakSup);
-    if (QFileInfo::exists(dstGui)) QFile::copy(dstGui, bakGui);
-    if (QFileInfo::exists(dstSup)) QFile::copy(dstSup, bakSup);
+    if (QFileInfo::exists(dstGui) && !QFile::copy(dstGui, bakGui)) {
+        QDir(stageDir).removeRecursively();
+        res.errorMessage = "Failed creating rollback backup of current hikoLauncher binary.";
+        return res;
+    }
+    if (QFileInfo::exists(dstSup) && !QFile::copy(dstSup, bakSup)) {
+        QDir(stageDir).removeRecursively();
+        res.errorMessage = "Failed creating rollback backup of current hikoServerSupervisor binary.";
+        return res;
+    }
 
     // Persist atomic update journal before swapping binaries
     {
         QJsonObject j;
         j["state"] = "applying";
-        j["oldVersion"] = currentLauncherVersion();
+        j["oldVersion"] = curVer;
         j["newVersion"] = manifest.version;
+        j["oldSchemaVersion"] = Database::kCurrentSchemaVersion;
+        j["targetSchemaVersion"] = manifest.targetSchemaVersion;
         j["targetInstallDir"] = targetInstallDir;
         j["rollbackDir"] = rollbackDir;
         j["dbBackupArchivePath"] = res.dbBackupArchivePath;
@@ -589,8 +726,10 @@ UpdateApplyResult LauncherUpdateService::applyVerifiedUpdateSync(const SignedUpd
     {
         QJsonObject j;
         j["state"] = "pending_health_check";
-        j["oldVersion"] = currentLauncherVersion();
+        j["oldVersion"] = curVer;
         j["newVersion"] = manifest.version;
+        j["oldSchemaVersion"] = Database::kCurrentSchemaVersion;
+        j["targetSchemaVersion"] = manifest.targetSchemaVersion;
         j["targetInstallDir"] = targetInstallDir;
         j["rollbackDir"] = rollbackDir;
         j["dbBackupArchivePath"] = res.dbBackupArchivePath;
@@ -630,6 +769,9 @@ bool LauncherUpdateService::rollbackUpdateFromJournal(QString* summaryOut, QStri
     const QString targetDir = j.value("targetInstallDir").toString();
     const QString rollbackDir = j.value("rollbackDir").toString();
     const QString oldVer = j.value("oldVersion").toString();
+    const int oldSchema = j.value("oldSchemaVersion").toInt(0);
+    const int targetSchema = j.value("targetSchemaVersion").toInt(0);
+    const QString dbBackupZip = j.value("dbBackupArchivePath").toString();
     if (targetDir.isEmpty() || rollbackDir.isEmpty()) {
         if (errorOut) *errorOut = "Corrupt update rollback journal.";
         return false;
@@ -650,8 +792,30 @@ bool LauncherUpdateService::rollbackUpdateFromJournal(QString* summaryOut, QStri
             return false;
         }
     }
+
+    // If the failed update targeted a newer DB schema, restore the verified pre-update DB snapshot atomically (HIKO-SEC-008)
+    bool dbRestored = false;
+    if (oldSchema > 0 && targetSchema > oldSchema && !dbBackupZip.isEmpty() && QFileInfo::exists(dbBackupZip)) {
+        const auto ver = BackupService::verifyBackupArchive(dbBackupZip);
+        if (ver.valid) {
+            const auto dbRead = ContentArchiveReader::readZipEntry(dbBackupZip, "payload/hiko.sqlite", 512LL * 1024 * 1024);
+            if (dbRead.ok && !dbRead.data.isEmpty()) {
+                const QString dbPath = m_paths->databaseFilePath();
+                QSaveFile sf(dbPath);
+                if (sf.open(QIODevice::WriteOnly | QIODevice::Truncate)
+                    && sf.write(dbRead.data) == dbRead.data.size()
+                    && sf.commit()) {
+                    QFile::remove(dbPath + "-wal");
+                    QFile::remove(dbPath + "-shm");
+                    dbRestored = true;
+                }
+            }
+        }
+    }
+
     QFile::remove(journalPath);
-    const QString msg = QString("Rolled back launcher binaries safely to v%1.").arg(oldVer);
+    const QString msg = QString("Rolled back launcher binaries safely to v%1%2.")
+                            .arg(oldVer, dbRestored ? " (restored pre-update SQLite schema snapshot)" : "");
     if (summaryOut) *summaryOut = msg;
     emit logMessage(LogSeverity::Warning, "Updater", msg);
     return true;

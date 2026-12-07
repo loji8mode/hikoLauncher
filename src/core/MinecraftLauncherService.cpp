@@ -1,16 +1,24 @@
 #include "MinecraftLauncherService.h"
+#include "ServerMetricsService.h"
 #include "ServerSkinSyncService.h"
+#include "ServerSupervisorProtocol.h"
 #include "InstalledContentService.h"
 #include "LocalSkinService.h"
 
 #include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QNetworkRequest>
 #include <QProcessEnvironment>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QUrl>
+
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace hiko {
 
@@ -191,9 +199,120 @@ MinecraftLauncherService::~MinecraftLauncherService() {
     closeGameLogFile();
 }
 
+static QString detachedClientsLockFilePath(const DataPaths* paths) {
+    if (!paths) return {};
+    const QString rt = ServerSupervisorProtocol::runtimeDirForDataRoot(paths->rootDir());
+    return rt + "/detached-clients.json";
+}
+
+static bool isDetachedClientProcessAliveSameUser(qint64 pid, quint64 startTimeTicks) {
+    if (pid <= 0 || startTimeTicks == 0) return false;
+    struct stat st{};
+    const QByteArray procPath = QString("/proc/%1").arg(pid).toLatin1();
+    if (::stat(procPath.constData(), &st) != 0 || st.st_uid != ::geteuid()) {
+        return false;
+    }
+    bool reused = false;
+    const auto rd = ServerMetricsService::readLinuxProcessMetrics(pid, false, startTimeTicks, &reused);
+    return rd.valid && !reused;
+}
+
+void MinecraftLauncherService::recordDetachedClientLock(const QString& profileId, qint64 pid, quint64 startTimeTicks) {
+    if (!m_paths || !DataPaths::isValidProfileId(profileId) || pid <= 0 || startTimeTicks == 0) return;
+    const QString rt = ServerSupervisorProtocol::runtimeDirForDataRoot(m_paths->rootDir());
+    if (!ServerSupervisorProtocol::ensureSecureRuntimeDir(rt)) return;
+    const QString lockPath = detachedClientsLockFilePath(m_paths);
+
+    QJsonArray arr;
+    QFile existing(lockPath);
+    if (existing.open(QIODevice::ReadOnly)) {
+        for (const auto& v : QJsonDocument::fromJson(existing.read(65536)).array()) {
+            const auto o = v.toObject();
+            const qint64 opid = o.value("pid").toVariant().toLongLong();
+            const quint64 oticks = o.value("startTimeTicks").toString().toULongLong();
+            const QString op = o.value("profileId").toString();
+            if (op != profileId && isDetachedClientProcessAliveSameUser(opid, oticks)) {
+                arr.append(o);
+            }
+        }
+    }
+    QJsonObject cur;
+    cur["profileId"] = profileId;
+    cur["pid"] = pid;
+    cur["startTimeTicks"] = QString::number(startTimeTicks);
+    cur["detachedAtUtc"] = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+    arr.append(cur);
+
+    QSaveFile sf(lockPath);
+    if (sf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        sf.write(QJsonDocument(arr).toJson(QJsonDocument::Compact));
+        sf.commit();
+        ::chmod(QFile::encodeName(lockPath).constData(), 0600);
+    }
+}
+
+QStringList MinecraftLauncherService::detachedRunningProfileIds() const {
+    QStringList live;
+    if (!m_paths) return live;
+    const QString lockPath = detachedClientsLockFilePath(m_paths);
+    if (!QFileInfo::exists(lockPath)) return live;
+    QFile f(lockPath);
+    if (!f.open(QIODevice::ReadOnly)) return live;
+    const auto arr = QJsonDocument::fromJson(f.read(65536)).array();
+    f.close();
+
+    QJsonArray kept;
+    bool pruned = false;
+    for (const auto& v : arr) {
+        const auto o = v.toObject();
+        const QString pidStr = o.value("profileId").toString();
+        const qint64 pid = o.value("pid").toVariant().toLongLong();
+        const quint64 ticks = o.value("startTimeTicks").toString().toULongLong();
+        if (DataPaths::isValidProfileId(pidStr) && isDetachedClientProcessAliveSameUser(pid, ticks)) {
+            if (!live.contains(pidStr)) live << pidStr;
+            kept.append(o);
+        } else {
+            pruned = true;
+        }
+    }
+    if (pruned) {
+        if (kept.isEmpty()) {
+            QFile::remove(lockPath);
+        } else {
+            QSaveFile sf(lockPath);
+            if (sf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                sf.write(QJsonDocument(kept).toJson(QJsonDocument::Compact));
+                sf.commit();
+                ::chmod(QFile::encodeName(lockPath).constData(), 0600);
+            }
+        }
+    }
+    return live;
+}
+
+QStringList MinecraftLauncherService::runningGameProfileIds() const {
+    QStringList ids = detachedRunningProfileIds();
+    if (hasStartedGameProcess() && !m_activeProfileId.isEmpty() && !ids.contains(m_activeProfileId)) {
+        ids.prepend(m_activeProfileId);
+    }
+    return ids;
+}
+
+bool MinecraftLauncherService::isProfileLockedByRunningClient(const QString& profileId) const {
+    if (profileId.isEmpty()) return false;
+    return runningGameProfileIds().contains(profileId);
+}
+
 void MinecraftLauncherService::detachRunningGameForGuiExit() {
     m_readinessFallbackTimer.stop();
     if (m_gameProcess) {
+        if (m_gameProcess->state() == QProcess::Running && !m_activeProfileId.isEmpty()) {
+            const qint64 pid = m_gameProcess->processId();
+            const auto rd = ServerMetricsService::readLinuxProcessMetrics(pid, false, 0, nullptr);
+            if (pid > 0 && rd.valid && rd.startTimeTicks > 0) {
+                recordDetachedClientLock(m_activeProfileId, pid, rd.startTimeTicks);
+            }
+        }
         m_gameProcess->disconnect();
         m_gameProcess->setParent(nullptr);
         // Intentionally release without calling ~QProcess() (which would kill the child)

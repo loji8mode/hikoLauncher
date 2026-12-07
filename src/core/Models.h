@@ -838,6 +838,7 @@ struct GlobalSettings {
     bool rememberSelectedAccount = true;
     bool rememberSelectedTarget = true;
     bool enableCustomLocalSkins = true;
+    bool experimentalVanillaSkins = false; // Opt-in Experimental Vanilla Skin Support (§10; default OFF)
     QString defaultLaunchBehavior = "Remember last selected";
     CloseBehavior closeBehavior = CloseBehavior::AskEveryTime;
     bool backgroundModeEnabled = true;

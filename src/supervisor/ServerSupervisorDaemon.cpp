@@ -239,6 +239,12 @@ void ServerSupervisorDaemon::onNewConnection() {
         QLocalSocket* sock = m_server.nextPendingConnection();
         if (!sock) continue;
 
+        if (m_clients.size() >= 32) {
+            sock->disconnectFromServer();
+            sock->deleteLater();
+            continue;
+        }
+
         quint32 peerUid = 0;
         qint64 peerPid = 0;
         QString authErr;
@@ -261,9 +267,24 @@ void ServerSupervisorDaemon::onNewConnection() {
 }
 
 void ServerSupervisorDaemon::onClientReadyRead(QLocalSocket* sock) {
+    QPointer<QLocalSocket> guard(sock);
     auto it = m_clients.find(sock);
     if (it == m_clients.end()) return;
-    it.value().recvBuffer.append(sock->readAll());
+
+    // Bounded read prevents memory exhaustion before frame-length validation (HIKO-SEC-002 / 017)
+    constexpr qint64 kMaxRecvBufBytes = static_cast<qint64>(ServerSupervisorProtocol::kMaxFrameBytes) + 8;
+    const qint64 remaining = kMaxRecvBufBytes - it.value().recvBuffer.size();
+    if (remaining <= 0) {
+        sendFrame(sock, ServerSupervisorProtocol::makeResponse(QStringLiteral("frame-error"), false, {}, "IPC receive buffer limit exceeded."));
+        sock->disconnectFromServer();
+        return;
+    }
+    it.value().recvBuffer.append(sock->read(remaining));
+    if (sock->bytesAvailable() > 0 && it.value().recvBuffer.size() >= kMaxRecvBufBytes) {
+        sendFrame(sock, ServerSupervisorProtocol::makeResponse(QStringLiteral("frame-error"), false, {}, "IPC frame exceeds maximum allowed size."));
+        sock->disconnectFromServer();
+        return;
+    }
 
     QVector<QJsonObject> frames;
     QString err;
@@ -272,8 +293,10 @@ void ServerSupervisorDaemon::onClientReadyRead(QLocalSocket* sock) {
         sock->disconnectFromServer();
         return;
     }
+    // Never hold QHash iterator across handleRequest (which may pump processEvents and trigger disconnect!)
     for (const auto& frame : frames) {
-        handleRequest(it.value(), frame);
+        if (!guard || !m_clients.contains(sock)) break;
+        handleRequest(guard, frame);
     }
 }
 
@@ -324,11 +347,12 @@ QJsonObject ServerSupervisorDaemon::buildServerSummaryJson(const QString& server
     return o;
 }
 
-void ServerSupervisorDaemon::handleRequest(ClientConn& client, const QJsonObject& req) {
+void ServerSupervisorDaemon::handleRequest(const QPointer<QLocalSocket>& sock, const QJsonObject& req) {
+    if (!sock) return;
     const QString reqId = req.value("id").toString();
     QString valErr;
     if (!ServerSupervisorProtocol::validateRequest(req, &valErr)) {
-        sendFrame(client.socket, ServerSupervisorProtocol::makeResponse(reqId, false, {}, valErr));
+        sendFrame(sock.data(), ServerSupervisorProtocol::makeResponse(reqId, false, {}, valErr));
         return;
     }
 
@@ -343,7 +367,7 @@ void ServerSupervisorDaemon::handleRequest(ClientConn& client, const QJsonObject
         data["protocolVersion"] = ServerSupervisorProtocol::kProtocolVersion;
         data["runningServerCount"] = runningServerCount();
         data["dataRoot"] = m_paths.rootDir();
-        sendFrame(client.socket, ServerSupervisorProtocol::makeResponse(reqId, true, data));
+        sendFrame(sock.data(), ServerSupervisorProtocol::makeResponse(reqId, true, data));
         return;
     }
 
@@ -356,7 +380,7 @@ void ServerSupervisorDaemon::handleRequest(ClientConn& client, const QJsonObject
         QJsonObject data;
         data["servers"] = arr;
         data["supervisorPid"] = m_selfPid;
-        sendFrame(client.socket, ServerSupervisorProtocol::makeResponse(reqId, true, data));
+        sendFrame(sock.data(), ServerSupervisorProtocol::makeResponse(reqId, true, data));
         return;
     }
 
@@ -365,7 +389,7 @@ void ServerSupervisorDaemon::handleRequest(ClientConn& client, const QJsonObject
         const QString sid = params.value("serverId").toString();
         QString err;
         const bool ok = m_procMgr->startServer(sid, &err);
-        sendFrame(client.socket, ServerSupervisorProtocol::makeResponse(reqId, ok, buildServerSummaryJson(sid), err));
+        sendFrame(sock.data(), ServerSupervisorProtocol::makeResponse(reqId, ok, buildServerSummaryJson(sid), err));
         return;
     }
 
@@ -373,7 +397,7 @@ void ServerSupervisorDaemon::handleRequest(ClientConn& client, const QJsonObject
         const QString sid = params.value("serverId").toString();
         QString err;
         const bool ok = m_procMgr->stopServer(sid, &err);
-        sendFrame(client.socket, ServerSupervisorProtocol::makeResponse(reqId, ok, buildServerSummaryJson(sid), err));
+        sendFrame(sock.data(), ServerSupervisorProtocol::makeResponse(reqId, ok, buildServerSummaryJson(sid), err));
         return;
     }
 
@@ -381,7 +405,7 @@ void ServerSupervisorDaemon::handleRequest(ClientConn& client, const QJsonObject
         const QString sid = params.value("serverId").toString();
         QString err;
         const bool ok = m_procMgr->forceKillServer(sid, &err);
-        sendFrame(client.socket, ServerSupervisorProtocol::makeResponse(reqId, ok, buildServerSummaryJson(sid), err));
+        sendFrame(sock.data(), ServerSupervisorProtocol::makeResponse(reqId, ok, buildServerSummaryJson(sid), err));
         return;
     }
 
@@ -390,7 +414,7 @@ void ServerSupervisorDaemon::handleRequest(ClientConn& client, const QJsonObject
         const QString sid = params.value("serverId").toString();
         QString err;
         const bool ok = m_procMgr->restartServer(sid, &err);
-        sendFrame(client.socket, ServerSupervisorProtocol::makeResponse(reqId, ok, buildServerSummaryJson(sid), err));
+        sendFrame(sock.data(), ServerSupervisorProtocol::makeResponse(reqId, ok, buildServerSummaryJson(sid), err));
         return;
     }
 
@@ -399,7 +423,7 @@ void ServerSupervisorDaemon::handleRequest(ClientConn& client, const QJsonObject
         const QString line = params.value("command").toString();
         QString err;
         const bool ok = m_procMgr->sendCommand(sid, line, &err);
-        sendFrame(client.socket, ServerSupervisorProtocol::makeResponse(reqId, ok, {}, err));
+        sendFrame(sock.data(), ServerSupervisorProtocol::makeResponse(reqId, ok, {}, err));
         return;
     }
 
@@ -407,7 +431,7 @@ void ServerSupervisorDaemon::handleRequest(ClientConn& client, const QJsonObject
         const QString sid = params.value("serverId").toString();
         QString err;
         const bool ok = m_procMgr->requestTpsSample(sid, &err);
-        sendFrame(client.socket, ServerSupervisorProtocol::makeResponse(reqId, ok, {}, err));
+        sendFrame(sock.data(), ServerSupervisorProtocol::makeResponse(reqId, ok, {}, err));
         return;
     }
 
@@ -415,7 +439,7 @@ void ServerSupervisorDaemon::handleRequest(ClientConn& client, const QJsonObject
         const QString sid = params.value("serverId").toString();
         const int limit = qBound(1, params.value("limit").toInt(500), ServerProcessManager::kMaxConsoleLines);
         const auto& all = m_procMgr->consoleLines(sid);
-        const int startIdx = qMax(0, all.size() - limit);
+        const int startIdx = qMax(0, static_cast<int>(all.size()) - limit);
         QJsonArray lines;
         for (int i = startIdx; i < all.size(); ++i) {
             QJsonObject lo;
@@ -428,7 +452,7 @@ void ServerSupervisorDaemon::handleRequest(ClientConn& client, const QJsonObject
         QJsonObject data;
         data["serverId"] = sid;
         data["lines"] = lines;
-        sendFrame(client.socket, ServerSupervisorProtocol::makeResponse(reqId, true, data));
+        sendFrame(sock.data(), ServerSupervisorProtocol::makeResponse(reqId, true, data));
         return;
     }
 
@@ -443,30 +467,30 @@ void ServerSupervisorDaemon::handleRequest(ClientConn& client, const QJsonObject
         if (incHist) {
             // Keep IPC response comfortably bounded (send up to latest 900 pts = 15m; 1h stays within 1 MiB)
             const auto hist = m_metricsService->fullHistoryForServer(sid);
-            const int startIdx = qMax(0, hist.size() - 900);
+            const int startIdx = qMax(0, static_cast<int>(hist.size()) - 900);
             QJsonArray hArr;
             for (int i = startIdx; i < hist.size(); ++i) hArr.append(hist[i].toJson());
             data["history"] = hArr;
         }
-        sendFrame(client.socket, ServerSupervisorProtocol::makeResponse(reqId, true, data));
+        sendFrame(sock.data(), ServerSupervisorProtocol::makeResponse(reqId, true, data));
         return;
     }
 
     if (cmd == QStringLiteral("stop_all_servers")) {
         const int maxWaitMs = qBound(1000, params.value("maxWaitMs").toInt(15000), 30000);
         m_procMgr->stopAllServersGracefully(maxWaitMs);
-        sendFrame(client.socket, ServerSupervisorProtocol::makeResponse(reqId, true));
+        if (sock) sendFrame(sock.data(), ServerSupervisorProtocol::makeResponse(reqId, true));
         return;
     }
 
     if (cmd == QStringLiteral("shutdown_supervisor")) {
         const bool stopServers = params.value("stopServers").toBool(false);
         if (!stopServers && runningServerCount() > 0) {
-            sendFrame(client.socket, ServerSupervisorProtocol::makeResponse(
+            sendFrame(sock.data(), ServerSupervisorProtocol::makeResponse(
                 reqId, false, {}, "Refusing supervisor shutdown while servers are running (pass stopServers=true to stop them gracefully first)."));
             return;
         }
-        sendFrame(client.socket, ServerSupervisorProtocol::makeResponse(reqId, true));
+        sendFrame(sock.data(), ServerSupervisorProtocol::makeResponse(reqId, true));
         QTimer::singleShot(50, this, [this, stopServers]() { shutdownGracefully(stopServers); });
         return;
     }

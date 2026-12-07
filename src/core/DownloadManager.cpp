@@ -213,7 +213,16 @@ void DownloadManager::startTransfer(const DownloadRequest& req, int attempt) {
         if (!transfer->reply || !transfer->file || !transfer->file->isOpen()) return;
         const QByteArray chunk = transfer->reply->readAll();
         if (!chunk.isEmpty()) {
-            transfer->file->write(chunk);
+            constexpr qint64 kMaxDefaultDownloadBytes = 512LL * 1024 * 1024;
+            const qint64 cap = (transfer->req.expectedSize > 0) ? (transfer->req.expectedSize + 1024) : kMaxDefaultDownloadBytes;
+            if (transfer->bytesReceived + chunk.size() > cap) {
+                transfer->reply->abort();
+                return;
+            }
+            if (transfer->file->write(chunk) != chunk.size()) {
+                transfer->reply->abort();
+                return;
+            }
             transfer->bytesReceived += chunk.size();
             emitProgress(false);
         }

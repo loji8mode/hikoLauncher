@@ -127,8 +127,36 @@ BuiltLaunchCommand MinecraftLaunchBuilder::buildCommand(const LaunchBuildInput& 
         }
     }
     const QString cleanClientJar = QDir::cleanPath(input.clientJarPath);
+    QString addedExtraJarFileName;
     if (!meta.skipVanillaClientJarOnClasspath && !cleanClientJar.isEmpty() && !seenCp.contains(cleanClientJar)) {
         cpEntries.push_back(cleanClientJar);
+    } else if (meta.skipVanillaClientJarOnClasspath && meta.usesModernArguments && !input.librariesDirectory.isEmpty()) {
+        // Forge / NeoForge BootstrapLauncher omits the obfuscated vanilla client JAR from -cp to avoid
+        // JPMS split-package errors, but standard mods (including CustomSkinLoader's MixinConfigPlugin
+        // and VersionMetadataReader) read Minecraft's "version.json" via SystemClassLoader.getResource().
+        // Expose Forge/NeoForge's own resource-only client-<mc>-<form>-extra.jar (zero .class files) on
+        // -cp AND append its filename to -DignoreList so BootstrapLauncher keeps the module layer clean.
+        QString fmlMcVer;
+        QString fmlFormVer;
+        QString prevGameArg;
+        for (const auto& ca : meta.gameArguments) {
+            if (!MinecraftMetadata::evaluateRules(ca.rules, ctx)) continue;
+            for (const QString& rawVal : ca.values) {
+                if (prevGameArg == "--fml.mcVersion") fmlMcVer = rawVal.trimmed();
+                else if (prevGameArg == "--fml.neoFormVersion" || prevGameArg == "--fml.mcpVersion") fmlFormVer = rawVal.trimmed();
+                prevGameArg = rawVal.trimmed();
+            }
+        }
+        if (!fmlMcVer.isEmpty() && !fmlFormVer.isEmpty()) {
+            const QString coord = fmlMcVer + "-" + fmlFormVer;
+            const QString extraJar = QDir::cleanPath(
+                input.librariesDirectory + "/net/minecraft/client/" + coord + "/client-" + coord + "-extra.jar");
+            if (QFileInfo::exists(extraJar) && !seenCp.contains(extraJar)) {
+                seenCp.insert(extraJar);
+                cpEntries.push_back(extraJar);
+                addedExtraJarFileName = QFileInfo(extraJar).fileName();
+            }
+        }
     }
 
     const QString classpathStr = cpEntries.join(':');
@@ -181,9 +209,16 @@ BuiltLaunchCommand MinecraftLaunchBuilder::buildCommand(const LaunchBuildInput& 
         for (const auto& ca : meta.jvmArguments) {
             if (!MinecraftMetadata::evaluateRules(ca.rules, ctx)) continue;
             for (const QString& rawVal : ca.values) {
-                const QString resolved = substitutePlaceholders(rawVal, vars, &res.unresolvedPlaceholders);
+                QString resolved = substitutePlaceholders(rawVal, vars, &res.unresolvedPlaceholders);
                 if (resolved == "-cp" || resolved == "-classpath") hasCpFlag = true;
                 if (resolved.startsWith("-Djava.library.path=")) hasNativesProp = true;
+                if (!addedExtraJarFileName.isEmpty() && resolved.startsWith("-DignoreList=")) {
+                    const QString existingList = resolved.mid(QString("-DignoreList=").size());
+                    const QStringList items = existingList.split(',', Qt::SkipEmptyParts);
+                    if (!items.contains(addedExtraJarFileName)) {
+                        resolved += (existingList.isEmpty() ? "" : ",") + addedExtraJarFileName;
+                    }
+                }
                 javaArgs.push_back(resolved);
             }
         }

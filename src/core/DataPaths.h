@@ -78,6 +78,7 @@ public:
     static bool isSafeSingleFileName(const QString& fileName);
     static bool isSafeRelativePath(const QString& relPath);
     static bool isPathStrictlyInside(const QString& parentDir, const QString& candidatePath);
+    static bool isPublicRemoteHttpsUrl(const QString& rawUrl, QString* reasonOut = nullptr);
     static bool safeRemoveDirectoryInside(const QString& expectedParentDir,
                                           const QString& targetDir,
                                           QString* errorOut = nullptr);

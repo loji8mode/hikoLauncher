@@ -105,10 +105,12 @@ public:
     bool isBusy() const { return m_phase != LaunchWorkflowPhase::Idle && m_phase != LaunchWorkflowPhase::Error; }
     bool isRunningGame() const { return m_phase == LaunchWorkflowPhase::Launching || m_phase == LaunchWorkflowPhase::Running; }
     bool hasStartedGameProcess() const { return m_gameProcess != nullptr && m_gameProcess->state() == QProcess::Running; }
-    int runningGameCount() const { return hasStartedGameProcess() ? 1 : 0; }
-    QStringList runningGameProfileIds() const {
-        return (hasStartedGameProcess() && !m_activeProfileId.isEmpty()) ? QStringList{m_activeProfileId} : QStringList{};
-    }
+    int runningGameCount() const { return runningGameProfileIds().size(); }
+    QStringList runningGameProfileIds() const;
+    bool isProfileLockedByRunningClient(const QString& profileId) const;
+    // Record/verify detached Minecraft clients across GUI exit & restart (HIKO-SEC-010)
+    void recordDetachedClientLock(const QString& profileId, qint64 pid, quint64 startTimeTicks);
+    QStringList detachedRunningProfileIds() const;
     QString activeProfileId() const { return m_activeProfileId; }
     const LaunchProgressInfo& progress() const { return m_progress; }
     const QVector<LogEntry>& gameLogsForProfile(const QString& profileId) const;

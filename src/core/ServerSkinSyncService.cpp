@@ -2,6 +2,7 @@
 #include "DataPaths.h"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
@@ -14,11 +15,16 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
 #include <QTimer>
 #include <QUrl>
+
+#include <openssl/evp.h>
+#include <openssl/hmac.h>
+#include <sys/stat.h>
 
 namespace hiko {
 
@@ -44,13 +50,69 @@ bool ServerSkinSyncService::isValidOwnerAccountId(const QString& accountId) {
     return rx.match(accountId).hasMatch();
 }
 
+bool ServerSkinSyncService::isValidKeyId(const QString& keyId) {
+    static const QRegularExpression rx(QStringLiteral("^(admin|pl_[0-9a-f]{16,32})$"));
+    return rx.match(keyId).hasMatch();
+}
+
+bool ServerSkinSyncService::isValidNonce(const QString& nonce) {
+    static const QRegularExpression rx(QStringLiteral("^[0-9a-fA-F]{16,64}$"));
+    return rx.match(nonce).hasMatch();
+}
+
 bool ServerSkinSyncService::constantTimeEquals(const QByteArray& a, const QByteArray& b) {
     if (a.isEmpty() || b.isEmpty() || a.size() != b.size()) return false;
     unsigned char diff = 0;
     for (int i = 0; i < a.size(); ++i) {
-        diff |= static_cast<unsigned char>(a.at(i) ^ b.at(i));
+        diff |= static_cast<unsigned char>(static_cast<unsigned char>(a.at(i)) ^ static_cast<unsigned char>(b.at(i)));
     }
     return diff == 0;
+}
+
+QString ServerSkinSyncService::generateSecureRandomHex(int byteLength) {
+    const int n = qBound(8, byteLength, 64);
+    QByteArray raw(n, '\0');
+    auto* rng = QRandomGenerator::system();
+    for (int i = 0; i < n; i += 4) {
+        const quint32 v = rng->generate();
+        for (int b = 0; b < 4 && (i + b) < n; ++b) {
+            raw[i + b] = static_cast<char>((v >> (24u - static_cast<unsigned>(b) * 8u)) & 0xFFu);
+        }
+    }
+    return QString::fromLatin1(raw.toHex());
+}
+
+QByteArray ServerSkinSyncService::computeHmacSha256Hex(const QByteArray& keyBytes, const QByteArray& message) {
+    if (keyBytes.isEmpty()) return {};
+    unsigned char digest[EVP_MAX_MD_SIZE];
+    unsigned int digestLen = 0;
+    if (!HMAC(EVP_sha256(),
+              keyBytes.constData(), static_cast<int>(keyBytes.size()),
+              reinterpret_cast<const unsigned char*>(message.constData()),
+              static_cast<size_t>(message.size()),
+              digest, &digestLen) || digestLen != 32) {
+        return {};
+    }
+    return QByteArray(reinterpret_cast<const char*>(digest), static_cast<int>(digestLen)).toHex();
+}
+
+QByteArray ServerSkinSyncService::buildCanonicalSigningPayload(const QString& method,
+                                                               const QString& path,
+                                                               qint64 timestampSec,
+                                                               const QString& nonce,
+                                                               const QByteArray& body) {
+    const QByteArray bodySha = QCryptographicHash::hash(body, QCryptographicHash::Sha256).toHex();
+    QByteArray out;
+    out.append(method.toUpper().toUtf8());
+    out.append('\n');
+    out.append(path.toUtf8());
+    out.append('\n');
+    out.append(QByteArray::number(timestampSec));
+    out.append('\n');
+    out.append(nonce.toLower().toUtf8());
+    out.append('\n');
+    out.append(bodySha);
+    return out;
 }
 
 QByteArray ServerSkinSyncService::buildExtraListJson(const QString& serverName, const QString& cslRootUrl) {
@@ -68,7 +130,7 @@ QVector<SynchronizedSkinRecord> ServerSkinSyncService::loadRegistryFromDisk(cons
     const QString regPath = serverRootDir + "/skin_sync/registry.json";
     QFile f(regPath);
     if (!f.exists() || !f.open(QIODevice::ReadOnly)) return out;
-    const auto doc = QJsonDocument::fromJson(f.readAll());
+    const auto doc = QJsonDocument::fromJson(f.read(4 * 1024 * 1024));
     if (!doc.isObject()) return out;
     const QJsonArray arr = doc.object().value("skins").toArray();
     for (const auto& v : arr) {
@@ -81,9 +143,12 @@ QVector<SynchronizedSkinRecord> ServerSkinSyncService::loadRegistryFromDisk(cons
                       : SkinModel::Classic;
         r.sha256 = o.value("sha256").toString().toLower();
         r.updatedAt = o.value("updatedAt").toString();
+        r.signedTextureValue = o.value("signedTextureValue").toString();
+        r.signedTextureSignature = o.value("signedTextureSignature").toString();
         if (isValidSkinUsername(r.username) && isValidSha256Hex(r.sha256)) {
             const QString texPath = serverRootDir + "/skin_sync/textures/" + r.sha256 + ".png";
-            if (QFileInfo::exists(texPath)) {
+            const QFileInfo tfi(texPath);
+            if (tfi.exists() && tfi.isFile() && !tfi.isSymLink()) {
                 out.push_back(r);
             }
         }
@@ -113,10 +178,14 @@ bool ServerSkinSyncService::saveEndpointStore(const ServerEndpoint& ep, QString*
         o["model"] = (r.model == SkinModel::Slim) ? QStringLiteral("slim") : QStringLiteral("default");
         o["sha256"] = r.sha256;
         o["updatedAt"] = r.updatedAt;
+        if (!r.signedTextureValue.isEmpty() && !r.signedTextureSignature.isEmpty()) {
+            o["signedTextureValue"] = r.signedTextureValue;
+            o["signedTextureSignature"] = r.signedTextureSignature;
+        }
         arr.append(o);
     }
     QJsonObject root;
-    root["version"] = 1;
+    root["version"] = 2;
     root["skins"] = arr;
 
     const QString regPath = ep.storeDir + "/registry.json";
@@ -127,6 +196,67 @@ bool ServerSkinSyncService::saveEndpointStore(const ServerEndpoint& ep, QString*
         if (errorOut) *errorOut = "Failed saving server skin_sync registry.";
         return false;
     }
+    return true;
+}
+
+bool ServerSkinSyncService::loadEndpointCredentials(ServerEndpoint& ep) const {
+    ep.credentialsByKeyId.clear();
+    const QString credPath = ep.storeDir + "/credentials.json";
+    const QFileInfo cfi(credPath);
+    if (!cfi.exists() || !cfi.isFile() || cfi.isSymLink()) return true;
+    QFile f(credPath);
+    if (!f.open(QIODevice::ReadOnly)) return false;
+    const auto doc = QJsonDocument::fromJson(f.read(2 * 1024 * 1024));
+    if (!doc.isObject()) return false;
+    for (const auto& v : doc.object().value("credentials").toArray()) {
+        const auto o = v.toObject();
+        SkinPlayerCredential c;
+        c.keyId = o.value("keyId").toString();
+        c.boundUsername = o.value("boundUsername").toString();
+        c.ownerAccountId = o.value("ownerAccountId").toString();
+        c.secretKeyHex = o.value("secretKeyHex").toString();
+        c.createdAt = o.value("createdAt").toString();
+        c.revoked = o.value("revoked").toBool(false);
+        if (isValidKeyId(c.keyId) && c.keyId != QStringLiteral("admin")
+            && isValidSkinUsername(c.boundUsername)
+            && isValidOwnerAccountId(c.ownerAccountId)
+            && c.secretKeyHex.size() >= 32) {
+            ep.credentialsByKeyId.insert(c.keyId, c);
+        }
+    }
+    return true;
+}
+
+bool ServerSkinSyncService::saveEndpointCredentials(const ServerEndpoint& ep, QString* errorOut) const {
+    if (!QDir().mkpath(ep.storeDir)) {
+        if (errorOut) *errorOut = "Failed creating server skin_sync directory for credentials.";
+        return false;
+    }
+    QJsonArray arr;
+    for (auto it = ep.credentialsByKeyId.constBegin(); it != ep.credentialsByKeyId.constEnd(); ++it) {
+        const auto& c = it.value();
+        QJsonObject o;
+        o["keyId"] = c.keyId;
+        o["boundUsername"] = c.boundUsername;
+        o["ownerAccountId"] = c.ownerAccountId;
+        o["secretKeyHex"] = c.secretKeyHex;
+        o["createdAt"] = c.createdAt;
+        o["revoked"] = c.revoked;
+        arr.append(o);
+    }
+    QJsonObject root;
+    root["version"] = 1;
+    root["credentials"] = arr;
+
+    const QString credPath = ep.storeDir + "/credentials.json";
+    QSaveFile sf(credPath);
+    if (!sf.open(QIODevice::WriteOnly | QIODevice::Truncate)
+        || sf.write(QJsonDocument(root).toJson(QJsonDocument::Indented)) < 0
+        || !sf.commit()) {
+        if (errorOut) *errorOut = "Failed saving server skin_sync credentials.";
+        return false;
+    }
+    ::chmod(QFile::encodeName(credPath).constData(), 0600);
     return true;
 }
 
@@ -160,7 +290,7 @@ bool ServerSkinSyncService::startForServer(const QString& serverId,
                                            const QString& serverName,
                                            const QString& bindAddress,
                                            int port,
-                                           const QString& uploadToken,
+                                           const QString& adminSecretToken,
                                            QString* errorOut) {
     stopForServer(serverId);
 
@@ -173,8 +303,8 @@ bool ServerSkinSyncService::startForServer(const QString& serverId,
         if (errorOut) *errorOut = QString("Invalid skin sync port %1 (must be 1024..65535).").arg(port);
         return false;
     }
-    if (uploadToken.trimmed().size() < 16) {
-        if (errorOut) *errorOut = "Skin sync service requires a valid local upload token.";
+    if (adminSecretToken.trimmed().size() < 16) {
+        if (errorOut) *errorOut = "Skin sync service requires a valid local host admin signing secret.";
         return false;
     }
 
@@ -194,13 +324,14 @@ bool ServerSkinSyncService::startForServer(const QString& serverId,
     ep.port = port;
     const QString hostFmt = trimmedBind.contains(':') ? QString("[%1]").arg(trimmedBind) : trimmedBind;
     ep.rootUrl = QString("http://%1:%2/csl/").arg(hostFmt).arg(port);
-    ep.uploadTokenUtf8 = uploadToken.trimmed().toUtf8();
+    ep.adminSecretUtf8 = adminSecretToken.trimmed().toUtf8();
 
     if (!QDir().mkpath(ep.texturesDir)) {
         if (errorOut) *errorOut = "Unable to create server skin_sync storage directory.";
         return false;
     }
     loadEndpointStore(ep);
+    loadEndpointCredentials(ep);
 
     auto* tcp = new QTcpServer(this);
     if (!tcp->listen(addr, static_cast<quint16>(port))) {
@@ -218,7 +349,7 @@ bool ServerSkinSyncService::startForServer(const QString& serverId,
     });
 
     emit logMessage(LogSeverity::Info, "SkinSync",
-                    QString("Started multiplayer CustomSkinAPI skin sync for '%1' at %2 (%3 stored skin%4).")
+                    QString("Started authenticated multiplayer CustomSkinAPI skin sync for '%1' at %2 (%3 stored skin%4, HMAC-SHA256 write auth).")
                         .arg(serverName, ep.rootUrl).arg(ep.recordsByLowerUser.size())
                         .arg(ep.recordsByLowerUser.size() == 1 ? "" : "s"));
     return true;
@@ -228,7 +359,6 @@ void ServerSkinSyncService::stopForServer(const QString& serverId) {
     auto it = m_endpoints.find(serverId);
     if (it == m_endpoints.end()) return;
 
-    // Close active client sockets for this server
     QList<QTcpSocket*> toClose;
     for (auto cit = m_conns.begin(); cit != m_conns.end(); ++cit) {
         if (cit.value().serverId == serverId) toClose.push_back(cit.key());
@@ -261,12 +391,142 @@ ServerSkinSyncStatus ServerSkinSyncService::statusForServer(const QString& serve
     st.port = it->port;
     st.rootUrl = it->rootUrl;
     st.skinCount = it->recordsByLowerUser.size();
+    int activeCreds = 0;
+    for (auto cit = it->credentialsByKeyId.constBegin(); cit != it->credentialsByKeyId.constEnd(); ++cit) {
+        if (!cit.value().revoked) ++activeCreds;
+    }
+    st.activePlayerCredentials = activeCreds;
     st.totalTextureBytes = computeTextureStorageBytes(*it);
     return st;
 }
 
 bool ServerSkinSyncService::isRunningForServer(const QString& serverId) const {
     return statusForServer(serverId).running;
+}
+
+SkinPlayerCredential ServerSkinSyncService::issuePlayerCredentialDirect(const QString& serverId,
+                                                                        const QString& boundUsername,
+                                                                        const QString& ownerAccountId,
+                                                                        QString* errorOut) {
+    SkinPlayerCredential out;
+    auto it = m_endpoints.find(serverId);
+    if (it == m_endpoints.end()) {
+        if (errorOut) *errorOut = "Skin sync service is not running for this server.";
+        return out;
+    }
+    const QString user = boundUsername.trimmed();
+    const QString owner = ownerAccountId.trimmed();
+    if (!isValidSkinUsername(user)) {
+        if (errorOut) *errorOut = "Invalid Minecraft username for player credential.";
+        return out;
+    }
+    if (!isValidOwnerAccountId(owner)) {
+        if (errorOut) *errorOut = "Invalid owner account ID for player credential.";
+        return out;
+    }
+    if (it->credentialsByKeyId.size() >= kMaxCredentialsPerServer) {
+        if (errorOut) *errorOut = "Maximum per-server player credentials reached.";
+        return out;
+    }
+    // Block issuing a credential for a username already actively owned by a DIFFERENT account
+    const QString lower = user.toLower();
+    if (it->recordsByLowerUser.contains(lower)) {
+        const auto& existing = it->recordsByLowerUser[lower];
+        if (!existing.ownerAccountId.isEmpty() && existing.ownerAccountId != owner) {
+            if (errorOut) *errorOut = QString("Username '%1' is already bound to a different account.").arg(user);
+            return out;
+        }
+    }
+
+    out.keyId = QStringLiteral("pl_") + generateSecureRandomHex(8);
+    out.boundUsername = user;
+    out.ownerAccountId = owner;
+    out.secretKeyHex = generateSecureRandomHex(32);
+    out.createdAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+    out.revoked = false;
+    it->credentialsByKeyId.insert(out.keyId, out);
+    if (!saveEndpointCredentials(*it, errorOut)) {
+        it->credentialsByKeyId.remove(out.keyId);
+        return {};
+    }
+    return out;
+}
+
+bool ServerSkinSyncService::revokePlayerCredentialDirect(const QString& serverId,
+                                                         const QString& keyId,
+                                                         QString* errorOut) {
+    auto it = m_endpoints.find(serverId);
+    if (it == m_endpoints.end()) {
+        if (errorOut) *errorOut = "Skin sync service is not running for this server.";
+        return false;
+    }
+    auto cit = it->credentialsByKeyId.find(keyId.trimmed());
+    if (cit == it->credentialsByKeyId.end()) {
+        if (errorOut) *errorOut = "Credential keyId not found.";
+        return false;
+    }
+    cit->revoked = true;
+    return saveEndpointCredentials(*it, errorOut);
+}
+
+bool ServerSkinSyncService::rotateAdminTokenDirect(const QString& serverId,
+                                                   const QString& newAdminSecretToken,
+                                                   QString* errorOut) {
+    auto it = m_endpoints.find(serverId);
+    if (it == m_endpoints.end()) {
+        if (errorOut) *errorOut = "Skin sync service is not running for this server.";
+        return false;
+    }
+    if (newAdminSecretToken.trimmed().size() < 16) {
+        if (errorOut) *errorOut = "New admin secret must be at least 16 characters.";
+        return false;
+    }
+    it->adminSecretUtf8 = newAdminSecretToken.trimmed().toUtf8();
+    it->seenNoncesExpirySec.clear();
+    return true;
+}
+
+QVector<SkinPlayerCredential> ServerSkinSyncService::listPlayerCredentials(const QString& serverId) const {
+    QVector<SkinPlayerCredential> out;
+    auto it = m_endpoints.constFind(serverId);
+    if (it == m_endpoints.constEnd()) return out;
+    for (auto cit = it->credentialsByKeyId.constBegin(); cit != it->credentialsByKeyId.constEnd(); ++cit) {
+        out.push_back(cit.value());
+    }
+    return out;
+}
+
+SkinInviteCode ServerSkinSyncService::issuePlayerInviteCodeDirect(const QString& serverId,
+                                                                  const QString& boundUsername,
+                                                                  int ttlSeconds,
+                                                                  QString* errorOut) {
+    SkinInviteCode inv;
+    auto it = m_endpoints.find(serverId);
+    if (it == m_endpoints.end()) {
+        if (errorOut) *errorOut = "Skin sync service is not running for this server.";
+        return inv;
+    }
+    const QString user = boundUsername.trimmed();
+    if (!user.isEmpty() && !isValidSkinUsername(user)) {
+        if (errorOut) *errorOut = "Invalid pre-bound username for invite code.";
+        return inv;
+    }
+    // Prune expired invites
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    for (auto iit = it->invitesByCode.begin(); iit != it->invitesByCode.end(); ) {
+        if (iit.value().used || iit.value().expiresAtMs <= nowMs) iit = it->invitesByCode.erase(iit);
+        else ++iit;
+    }
+    if (it->invitesByCode.size() >= 128) {
+        if (errorOut) *errorOut = "Too many active pending invite codes.";
+        return inv;
+    }
+    inv.code = generateSecureRandomHex(16);
+    inv.boundUsername = user;
+    inv.expiresAtMs = nowMs + static_cast<qint64>(qBound(60, ttlSeconds, 86400)) * 1000LL;
+    inv.used = false;
+    it->invitesByCode.insert(inv.code, inv);
+    return inv;
 }
 
 bool ServerSkinSyncService::upsertSkinInternal(ServerEndpoint& ep,
@@ -290,7 +550,7 @@ bool ServerSkinSyncService::upsertSkinInternal(ServerEndpoint& ep,
     }
     const QString owner = ownerAccountId.trimmed();
     if (!isValidOwnerAccountId(owner)) {
-        return fail(400, "Invalid or missing account owner identifier.");
+        return fail(400, "Invalid or missing server-verified account owner identifier.");
     }
     if (rawPngBytes.isEmpty() || rawPngBytes.size() > kMaxHttpBodyBytes) {
         return fail(413, "Skin payload is empty or exceeds the 2 MiB safety limit.");
@@ -332,12 +592,18 @@ bool ServerSkinSyncService::upsertSkinInternal(ServerEndpoint& ep,
         }
     }
 
-    SynchronizedSkinRecord rec;
+    SynchronizedSkinRecord rec = ep.recordsByLowerUser.value(lowerKey);
+    const bool textureChanged = (rec.sha256 != val.sha256);
     rec.username = user;
     rec.ownerAccountId = owner;
     rec.model = model;
     rec.sha256 = val.sha256;
     rec.updatedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+    if (textureChanged) {
+        // Clear any stale experimental signed Vanilla property when the PNG changes
+        rec.signedTextureValue.clear();
+        rec.signedTextureSignature.clear();
+    }
     ep.recordsByLowerUser.insert(lowerKey, rec);
 
     QString saveErr;
@@ -447,9 +713,41 @@ bool ServerSkinSyncService::renameOwnerSkinDirect(const QString& serverId,
     moved.updatedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
     it->recordsByLowerUser.remove(oldKey);
     it->recordsByLowerUser.insert(newKey, moved);
+
+    // Update any active per-player credential bound to this owner+oldUsername
+    bool credsChanged = false;
+    for (auto cit = it->credentialsByKeyId.begin(); cit != it->credentialsByKeyId.end(); ++cit) {
+        if (!cit->revoked && cit->ownerAccountId == ownerAccountId.trimmed()
+            && cit->boundUsername.compare(oldUsername.trimmed(), Qt::CaseInsensitive) == 0) {
+            cit->boundUsername = newTrim;
+            credsChanged = true;
+        }
+    }
+    if (credsChanged) saveEndpointCredentials(*it);
+
     const bool ok = saveEndpointStore(*it, errorOut);
     if (ok) emit skinsChanged(serverId, it->recordsByLowerUser.size());
     return ok;
+}
+
+bool ServerSkinSyncService::setVanillaSignedTextureDirect(const QString& serverId,
+                                                          const QString& username,
+                                                          const QString& signedValue,
+                                                          const QString& signedSignature,
+                                                          QString* errorOut) {
+    auto it = m_endpoints.find(serverId);
+    if (it == m_endpoints.end()) {
+        if (errorOut) *errorOut = "Skin sync service is not running for this server.";
+        return false;
+    }
+    const QString lowerKey = username.trimmed().toLower();
+    if (!it->recordsByLowerUser.contains(lowerKey)) {
+        if (errorOut) *errorOut = "No synchronized skin record exists for username.";
+        return false;
+    }
+    it->recordsByLowerUser[lowerKey].signedTextureValue = signedValue.trimmed();
+    it->recordsByLowerUser[lowerKey].signedTextureSignature = signedSignature.trimmed();
+    return saveEndpointStore(*it, errorOut);
 }
 
 QVector<SynchronizedSkinRecord> ServerSkinSyncService::listSkins(const QString& serverId) const {
@@ -464,6 +762,22 @@ QVector<SynchronizedSkinRecord> ServerSkinSyncService::listSkins(const QString& 
 
 bool ServerSkinSyncService::checkRateLimit(ServerEndpoint& ep, const QString& peerIp, bool isWrite) {
     const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    // Evict ONLY expired windows when table grows >256; if still full, evict oldest non-matching window.
+    // NEVER wipe the entire table (prevents rate-limit bypass via IP rotation: HIKO-SEC-009)!
+    if (ep.rateByIp.size() >= 256 && !ep.rateByIp.contains(peerIp)) {
+        for (auto it = ep.rateByIp.begin(); it != ep.rateByIp.end(); ) {
+            if ((nowMs - it.value().windowStartMs) >= 60000) it = ep.rateByIp.erase(it);
+            else ++it;
+        }
+        if (ep.rateByIp.size() >= 256) {
+            auto oldestIt = ep.rateByIp.begin();
+            for (auto it = ep.rateByIp.begin(); it != ep.rateByIp.end(); ++it) {
+                if (it.value().windowStartMs < oldestIt.value().windowStartMs) oldestIt = it;
+            }
+            if (oldestIt != ep.rateByIp.end()) ep.rateByIp.erase(oldestIt);
+        }
+    }
+
     auto& w = ep.rateByIp[peerIp];
     if (w.windowStartMs == 0 || (nowMs - w.windowStartMs) >= 60000) {
         w.windowStartMs = nowMs;
@@ -477,8 +791,92 @@ bool ServerSkinSyncService::checkRateLimit(ServerEndpoint& ep, const QString& pe
         if (w.readCount >= kMaxReadRequestsPerMinutePerIp) return false;
         ++w.readCount;
     }
-    if (ep.rateByIp.size() > 256) ep.rateByIp.clear();
     return true;
+}
+
+ServerSkinSyncService::AuthenticatedCaller ServerSkinSyncService::authenticateSignedRequest(
+    ServerEndpoint& ep,
+    const PendingHttpConn& conn,
+    const QByteArray& body) {
+    AuthenticatedCaller res;
+    // Explicitly reject legacy cleartext X-Hiko-Skin-Token authentication (HIKO-SEC-001)
+    if (conn.headers.contains("x-hiko-skin-token") && !conn.headers.contains("x-hiko-signature")) {
+        res.httpStatus = 401;
+        res.errorMessage = "Cleartext X-Hiko-Skin-Token is disabled; HMAC-SHA256 signed credentials are required.";
+        return res;
+    }
+
+    const QString keyId = conn.headers.value("x-hiko-key-id").trimmed();
+    const QString tsStr = conn.headers.value("x-hiko-timestamp").trimmed();
+    const QString nonce = conn.headers.value("x-hiko-nonce").trimmed().toLower();
+    const QByteArray sigHex = conn.headers.value("x-hiko-signature").trimmed().toLower().toUtf8();
+
+    if (!isValidKeyId(keyId) || !isValidNonce(nonce) || !isValidSha256Hex(QString::fromLatin1(sigHex))) {
+        res.httpStatus = 401;
+        res.errorMessage = "Missing or malformed HMAC authentication headers (X-Hiko-Key-Id, Timestamp, Nonce, Signature).";
+        return res;
+    }
+
+    bool tsOk = false;
+    const qint64 tsSec = tsStr.toLongLong(&tsOk);
+    const qint64 nowSec = QDateTime::currentSecsSinceEpoch();
+    if (!tsOk || qAbs(nowSec - tsSec) > kMaxClockSkewSeconds) {
+        res.httpStatus = 401;
+        res.errorMessage = "Request timestamp expired or outside allowed clock skew window.";
+        return res;
+    }
+
+    // Prune expired nonces and block replay
+    const QString nonceKey = keyId + ":" + nonce;
+    if (ep.seenNoncesExpirySec.contains(nonceKey)) {
+        res.httpStatus = 401;
+        res.errorMessage = "Replayed request nonce rejected.";
+        return res;
+    }
+    if (ep.seenNoncesExpirySec.size() >= kMaxNonceCacheEntries) {
+        for (auto nit = ep.seenNoncesExpirySec.begin(); nit != ep.seenNoncesExpirySec.end(); ) {
+            if (nit.value() <= nowSec) nit = ep.seenNoncesExpirySec.erase(nit);
+            else ++nit;
+        }
+        if (ep.seenNoncesExpirySec.size() >= kMaxNonceCacheEntries) {
+            res.httpStatus = 503;
+            res.errorMessage = "Replay cache saturated; retry shortly.";
+            return res;
+        }
+    }
+
+    QByteArray secretBytes;
+    if (keyId == QStringLiteral("admin")) {
+        secretBytes = ep.adminSecretUtf8;
+        res.isAdmin = true;
+        res.keyId = keyId;
+        res.ownerAccountId = QStringLiteral("server-admin");
+    } else {
+        auto cit = ep.credentialsByKeyId.constFind(keyId);
+        if (cit == ep.credentialsByKeyId.constEnd() || cit->revoked) {
+            res.httpStatus = 401;
+            res.errorMessage = "Unknown or revoked player skin credential.";
+            return res;
+        }
+        secretBytes = cit->secretKeyHex.toUtf8();
+        res.isAdmin = false;
+        res.keyId = cit->keyId;
+        res.boundUsername = cit->boundUsername;
+        res.ownerAccountId = cit->ownerAccountId;
+    }
+
+    const QByteArray canonical = buildCanonicalSigningPayload(conn.method, conn.path, tsSec, nonce, body);
+    const QByteArray expectedHex = computeHmacSha256Hex(secretBytes, canonical);
+    if (!constantTimeEquals(sigHex, expectedHex)) {
+        res.httpStatus = 401;
+        res.errorMessage = "Invalid HMAC-SHA256 request signature.";
+        return res;
+    }
+
+    ep.seenNoncesExpirySec.insert(nonceKey, nowSec + kMaxClockSkewSeconds + 15);
+    res.ok = true;
+    res.httpStatus = 200;
+    return res;
 }
 
 void ServerSkinSyncService::handleNewConnection(const QString& serverId) {
@@ -501,7 +899,6 @@ void ServerSkinSyncService::handleNewConnection(const QString& serverId) {
         conn.peerIp = sock->peerAddress().toString();
         m_conns.insert(sock, conn);
 
-        // Enforce strict 5s request timeout so stalled clients cannot hold resources
         auto* timer = new QTimer(sock);
         timer->setSingleShot(true);
         connect(timer, &QTimer::timeout, sock, [sock]() {
@@ -527,7 +924,16 @@ void ServerSkinSyncService::handleSocketData(QTcpSocket* sock) {
     auto it = m_conns.find(sock);
     if (it == m_conns.end() || it->handled) return;
 
-    it->buffer.append(sock->readAll());
+    // Strictly bounded read so a single TCP burst cannot spike RAM before cap checks (HIKO-SEC-009)
+    const qint64 hardBufCap = kMaxHttpHeaderBytes + kMaxHttpBodyBytes + 16;
+    const qint64 maxToRead = hardBufCap - it->buffer.size();
+    if (maxToRead <= 0) {
+        it->handled = true;
+        sendHttpResponse(sock, 413, "Payload Too Large", "text/plain", "Request exceeds safety buffer limit");
+        return;
+    }
+    it->buffer.append(sock->read(maxToRead));
+
     if (!it->headersComplete) {
         const int idx = it->buffer.indexOf("\r\n\r\n");
         if (idx < 0) {
@@ -562,21 +968,40 @@ void ServerSkinSyncService::handleSocketData(QTcpSocket* sock) {
         const int qPos = rawTarget.indexOf('?');
         it->path = (qPos >= 0) ? rawTarget.left(qPos) : rawTarget;
 
+        bool sawContentLength = false;
         for (int i = 1; i < lines.size(); ++i) {
             const QByteArray line = lines[i].trimmed();
+            if (line.isEmpty()) continue;
             const int colon = line.indexOf(':');
-            if (colon <= 0) continue;
+            if (colon <= 0) {
+                it->handled = true;
+                sendHttpResponse(sock, 400, "Bad Request", "text/plain", "Malformed HTTP header");
+                return;
+            }
             const QString key = QString::fromLatin1(line.left(colon)).trimmed().toLower();
             const QString val = QString::fromUtf8(line.mid(colon + 1)).trimmed();
+            if (key == QStringLiteral("transfer-encoding")) {
+                it->handled = true;
+                sendHttpResponse(sock, 400, "Bad Request", "text/plain", "Transfer-Encoding is not supported");
+                return;
+            }
+            if (key == QStringLiteral("content-length")) {
+                if (sawContentLength) {
+                    it->handled = true;
+                    sendHttpResponse(sock, 400, "Bad Request", "text/plain", "Duplicate Content-Length header rejected");
+                    return;
+                }
+                sawContentLength = true;
+            }
             it->headers.insert(key, val);
         }
 
-        bool lenOk = true;
-        if (it->headers.contains("content-length")) {
+        if (sawContentLength) {
+            bool lenOk = false;
             it->contentLength = it->headers.value("content-length").toLongLong(&lenOk);
             if (!lenOk || it->contentLength < 0 || it->contentLength > kMaxHttpBodyBytes) {
                 it->handled = true;
-                sendHttpResponse(sock, 413, "Payload Too Large", "text/plain", "Payload exceeds 2 MiB limit");
+                sendHttpResponse(sock, 413, "Payload Too Large", "text/plain", "Invalid or oversized Content-Length");
                 return;
             }
         }
@@ -602,7 +1027,6 @@ void ServerSkinSyncService::dispatchHttpRequest(QTcpSocket* sock, PendingHttpCon
     }
     ServerEndpoint& ep = *epIt;
 
-    // Reject path traversal sequences early
     if (conn.path.contains("..") || conn.path.contains('\\') || conn.path.contains('\0')) {
         sendHttpResponse(sock, 400, "Bad Request", "text/plain", "Invalid path");
         return;
@@ -620,6 +1044,7 @@ void ServerSkinSyncService::dispatchHttpRequest(QTcpSocket* sock, PendingHttpCon
         QJsonObject o;
         o["ok"] = true;
         o["skinCount"] = ep.recordsByLowerUser.size();
+        o["authProtocol"] = "hmac-sha256-v1";
         const QByteArray payload = QJsonDocument(o).toJson(QJsonDocument::Compact);
         sendHttpResponse(sock, 200, "OK", "application/json",
                          conn.method == "HEAD" ? QByteArray() : payload);
@@ -634,7 +1059,7 @@ void ServerSkinSyncService::dispatchHttpRequest(QTcpSocket* sock, PendingHttpCon
         return;
     }
 
-    // 3. GET /csl/textures/{sha256} (also tolerate optional .png suffix)
+    // 3. GET /csl/textures/{sha256}
     if ((conn.method == "GET" || conn.method == "HEAD") && conn.path.startsWith("/csl/textures/")) {
         QString hash = conn.path.mid(QStringLiteral("/csl/textures/").size());
         if (hash.endsWith(".png", Qt::CaseInsensitive)) hash.chop(4);
@@ -644,7 +1069,8 @@ void ServerSkinSyncService::dispatchHttpRequest(QTcpSocket* sock, PendingHttpCon
             return;
         }
         const QString texPath = ep.texturesDir + "/" + hash + ".png";
-        if (!DataPaths::isPathStrictlyInside(ep.texturesDir, texPath) || !QFileInfo::exists(texPath)) {
+        const QFileInfo tfi(texPath);
+        if (!DataPaths::isPathStrictlyInside(ep.texturesDir, texPath) || !tfi.exists() || !tfi.isFile() || tfi.isSymLink()) {
             sendHttpResponse(sock, 404, "Not Found", "text/plain", "Texture not found");
             return;
         }
@@ -653,7 +1079,7 @@ void ServerSkinSyncService::dispatchHttpRequest(QTcpSocket* sock, PendingHttpCon
             sendHttpResponse(sock, 500, "Internal Server Error", "text/plain", "Failed reading texture");
             return;
         }
-        const QByteArray pngBytes = f.readAll();
+        const QByteArray pngBytes = f.read(kMaxHttpBodyBytes);
         sendHttpResponse(sock, 200, "OK", "image/png",
                          conn.method == "HEAD" ? QByteArray() : pngBytes,
                          "Cache-Control: public, max-age=31536000, immutable\r\n");
@@ -689,18 +1115,114 @@ void ServerSkinSyncService::dispatchHttpRequest(QTcpSocket* sock, PendingHttpCon
         return;
     }
 
-    // 5. PUT / DELETE /hiko/v1/skins/{username} (Token-authenticated skin management)
+    // 5. GET /hiko/v1/vanilla-signed/{username}.json (optional experimental genuine Mojang-signed texture pair)
+    if ((conn.method == "GET" || conn.method == "HEAD")
+        && conn.path.startsWith("/hiko/v1/vanilla-signed/") && conn.path.endsWith(".json")) {
+        const int prefLen = QStringLiteral("/hiko/v1/vanilla-signed/").size();
+        const QString rawUser = QUrl::fromPercentEncoding(
+            conn.path.mid(prefLen, conn.path.size() - prefLen - 5).toUtf8());
+        if (!isValidSkinUsername(rawUser)) {
+            sendHttpResponse(sock, 400, "Bad Request", "application/json", R"({"error":"Invalid username"})");
+            return;
+        }
+        const QString lowerKey = rawUser.toLower();
+        if (!ep.recordsByLowerUser.contains(lowerKey)
+            || ep.recordsByLowerUser[lowerKey].signedTextureValue.isEmpty()
+            || ep.recordsByLowerUser[lowerKey].signedTextureSignature.isEmpty()) {
+            sendHttpResponse(sock, 404, "Not Found", "application/json",
+                             R"({"error":"No signed Vanilla texture available for this player"})");
+            return;
+        }
+        const auto& rec = ep.recordsByLowerUser[lowerKey];
+        QJsonObject o;
+        o["username"] = rec.username;
+        o["name"] = "textures";
+        o["value"] = rec.signedTextureValue;
+        o["signature"] = rec.signedTextureSignature;
+        const QByteArray payload = QJsonDocument(o).toJson(QJsonDocument::Compact);
+        sendHttpResponse(sock, 200, "OK", "application/json",
+                         conn.method == "HEAD" ? QByteArray() : payload,
+                         "Cache-Control: no-cache, no-store, must-revalidate\r\n");
+        return;
+    }
+
+    // 6. POST /hiko/v1/register (single-use expiring invite redemption -> narrowly scoped player credential)
+    if (conn.method == "POST" && conn.path == "/hiko/v1/register") {
+        const QByteArray body = conn.buffer.mid(conn.headerEndPos, static_cast<int>(conn.contentLength));
+        const auto doc = QJsonDocument::fromJson(body);
+        if (!doc.isObject()) {
+            sendHttpResponse(sock, 400, "Bad Request", "application/json", R"({"error":"Invalid JSON registration payload"})");
+            return;
+        }
+        const QString code = doc.object().value("inviteCode").toString().trimmed().toLower();
+        const QString reqUser = doc.object().value("username").toString().trimmed();
+        if (code.size() < 16 || !isValidSkinUsername(reqUser)) {
+            sendHttpResponse(sock, 400, "Bad Request", "application/json", R"({"error":"Invalid inviteCode or username"})");
+            return;
+        }
+        auto iit = ep.invitesByCode.find(code);
+        const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+        if (iit == ep.invitesByCode.end() || iit->used || iit->expiresAtMs <= nowMs) {
+            sendHttpResponse(sock, 401, "Unauthorized", "application/json", R"({"error":"Invalid, used, or expired invite code"})");
+            return;
+        }
+        if (!iit->boundUsername.isEmpty() && iit->boundUsername.compare(reqUser, Qt::CaseInsensitive) != 0) {
+            sendHttpResponse(sock, 403, "Forbidden", "application/json", R"({"error":"Invite code is bound to a different username"})");
+            return;
+        }
+        const QString targetUser = iit->boundUsername.isEmpty() ? reqUser : iit->boundUsername;
+        const QString derivedOwner = QStringLiteral("invited_") + generateSecureRandomHex(8);
+        QString credErr;
+        const auto cred = issuePlayerCredentialDirect(ep.serverId, targetUser, derivedOwner, &credErr);
+        if (cred.keyId.isEmpty()) {
+            QJsonObject e; e["error"] = credErr;
+            sendHttpResponse(sock, 409, "Conflict", "application/json", QJsonDocument(e).toJson(QJsonDocument::Compact));
+            return;
+        }
+        iit->used = true;
+        ep.invitesByCode.erase(iit);
+
+        QJsonObject ok;
+        ok["ok"] = true;
+        ok["keyId"] = cred.keyId;
+        ok["secretKey"] = cred.secretKeyHex;
+        ok["boundUsername"] = cred.boundUsername;
+        sendHttpResponse(sock, 200, "OK", "application/json", QJsonDocument(ok).toJson(QJsonDocument::Compact));
+        return;
+    }
+
+    // 7. PUT / DELETE /hiko/v1/skins/{username} (HMAC-SHA256 replay-resistant, separated-privilege auth!)
     if ((conn.method == "PUT" || conn.method == "DELETE") && conn.path.startsWith("/hiko/v1/skins/")) {
-        const QByteArray providedToken = conn.headers.value("x-hiko-skin-token").toUtf8();
-        if (!constantTimeEquals(providedToken, ep.uploadTokenUtf8)) {
-            sendHttpResponse(sock, 401, "Unauthorized", "application/json",
-                             R"({"error":"Missing or invalid X-Hiko-Skin-Token"})");
+        const QByteArray body = conn.buffer.mid(conn.headerEndPos, static_cast<int>(conn.contentLength));
+        const auto caller = authenticateSignedRequest(ep, conn, body);
+        if (!caller.ok) {
+            QJsonObject e; e["error"] = caller.errorMessage;
+            sendHttpResponse(sock, caller.httpStatus, "Unauthorized", "application/json",
+                             QJsonDocument(e).toJson(QJsonDocument::Compact));
             return;
         }
 
         const QString rawUser = QUrl::fromPercentEncoding(
             conn.path.mid(QStringLiteral("/hiko/v1/skins/").size()).toUtf8());
-        const QString ownerId = conn.headers.value("x-hiko-account-id");
+        if (!isValidSkinUsername(rawUser)) {
+            sendHttpResponse(sock, 400, "Bad Request", "application/json", R"({"error":"Invalid username"})");
+            return;
+        }
+
+        // Enforce strict per-player scope: ordinary player credentials may ONLY modify their own boundUsername!
+        if (!caller.isAdmin && rawUser.compare(caller.boundUsername, Qt::CaseInsensitive) != 0) {
+            sendHttpResponse(sock, 403, "Forbidden", "application/json",
+                             R"({"error":"Player credential is not authorized to modify another player's skin"})");
+            return;
+        }
+
+        // Derive ownerAccountId strictly from the server-verified credential (never from untrusted player headers!).
+        // Only the local host admin role may specify an explicit ownerAccountId when syncing local host accounts.
+        QString effectiveOwner = caller.ownerAccountId;
+        if (caller.isAdmin) {
+            const QString adminOwnerHdr = conn.headers.value("x-hiko-account-id").trimmed();
+            if (isValidOwnerAccountId(adminOwnerHdr)) effectiveOwner = adminOwnerHdr;
+        }
 
         int statusCode = 200;
         QString errMsg;
@@ -712,9 +1234,8 @@ void ServerSkinSyncService::dispatchHttpRequest(QTcpSocket* sock, PendingHttpCon
                 return;
             }
             const SkinModel model = (modelHdr == "slim") ? SkinModel::Slim : SkinModel::Classic;
-            const QByteArray body = conn.buffer.mid(conn.headerEndPos, static_cast<int>(conn.contentLength));
             QString shaOut;
-            if (!upsertSkinInternal(ep, rawUser, ownerId, body, model, false, &statusCode, &shaOut, &errMsg)) {
+            if (!upsertSkinInternal(ep, rawUser, effectiveOwner, body, model, false, &statusCode, &shaOut, &errMsg)) {
                 QJsonObject e;
                 e["error"] = errMsg;
                 sendHttpResponse(sock, statusCode, "Error", "application/json",
@@ -730,7 +1251,7 @@ void ServerSkinSyncService::dispatchHttpRequest(QTcpSocket* sock, PendingHttpCon
                              QJsonDocument(ok).toJson(QJsonDocument::Compact));
             return;
         } else {
-            if (!removeSkinInternal(ep, rawUser, ownerId, false, &statusCode, &errMsg)) {
+            if (!removeSkinInternal(ep, rawUser, effectiveOwner, false, &statusCode, &errMsg)) {
                 QJsonObject e;
                 e["error"] = errMsg;
                 sendHttpResponse(sock, statusCode, "Error", "application/json",
@@ -761,7 +1282,7 @@ void ServerSkinSyncService::sendHttpResponse(QTcpSocket* sock,
     resp.append(contentType);
     resp.append("\r\nContent-Length: ");
     resp.append(QByteArray::number(body.size()));
-    resp.append("\r\nConnection: close\r\n");
+    resp.append("\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'\r\nConnection: close\r\n");
     if (!extraHeaders.isEmpty()) resp.append(extraHeaders);
     resp.append("\r\n");
     resp.append(body);
@@ -777,32 +1298,46 @@ static QString baseUrlFromCslRoot(const QString& cslRootUrl) {
     return base;
 }
 
-bool ServerSkinSyncService::publishSkinOverHttp(const QString& cslRootUrl,
-                                                const QString& uploadToken,
-                                                const QString& ownerAccountId,
-                                                const QString& username,
-                                                const QByteArray& rawPngBytes,
-                                                SkinModel model,
-                                                int timeoutMs,
-                                                QString* sha256Out,
-                                                QString* errorOut) {
+bool ServerSkinSyncService::publishSkinSignedOverHttp(const QString& cslRootUrl,
+                                                      const QString& keyId,
+                                                      const QString& secretKey,
+                                                      const QString& username,
+                                                      const QByteArray& rawPngBytes,
+                                                      SkinModel model,
+                                                      const QString& adminTargetOwnerAccountId,
+                                                      int timeoutMs,
+                                                      QString* sha256Out,
+                                                      QString* errorOut,
+                                                      int* httpStatusOut) {
     if (!isValidSkinUsername(username.trimmed())) {
         if (errorOut) *errorOut = "Invalid username for skin upload.";
         return false;
     }
     const QString base = baseUrlFromCslRoot(cslRootUrl);
-    const QUrl url(base + "/hiko/v1/skins/" + QString::fromLatin1(QUrl::toPercentEncoding(username.trimmed())));
+    const QString reqPath = "/hiko/v1/skins/" + QString::fromLatin1(QUrl::toPercentEncoding(username.trimmed()));
+    const QUrl url(base + reqPath);
     if (!url.isValid() || (url.scheme() != "http" && url.scheme() != "https")) {
         if (errorOut) *errorOut = "Invalid skin sync server URL.";
         return false;
     }
 
+    const qint64 tsSec = QDateTime::currentSecsSinceEpoch();
+    const QString nonce = generateSecureRandomHex(16);
+    const QByteArray canonical = buildCanonicalSigningPayload("PUT", reqPath, tsSec, nonce, rawPngBytes);
+    const QByteArray sigHex = computeHmacSha256Hex(secretKey.trimmed().toUtf8(), canonical);
+
     QNetworkAccessManager nam;
     QNetworkRequest req(url);
     req.setHeader(QNetworkRequest::ContentTypeHeader, "image/png");
-    req.setRawHeader("X-Hiko-Skin-Token", uploadToken.trimmed().toUtf8());
-    req.setRawHeader("X-Hiko-Account-Id", ownerAccountId.trimmed().toUtf8());
+    req.setRawHeader("X-Hiko-Key-Id", keyId.trimmed().toUtf8());
+    req.setRawHeader("X-Hiko-Timestamp", QByteArray::number(tsSec));
+    req.setRawHeader("X-Hiko-Nonce", nonce.toUtf8());
+    req.setRawHeader("X-Hiko-Signature", sigHex);
     req.setRawHeader("X-Hiko-Skin-Model", (model == SkinModel::Slim) ? "slim" : "classic");
+    if (!adminTargetOwnerAccountId.trimmed().isEmpty()) {
+        req.setRawHeader("X-Hiko-Account-Id", adminTargetOwnerAccountId.trimmed().toUtf8());
+    }
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
 
     QNetworkReply* reply = nam.put(req, rawPngBytes);
     QEventLoop loop;
@@ -818,52 +1353,67 @@ bool ServerSkinSyncService::publishSkinOverHttp(const QString& cslRootUrl,
     timer.start(qBound(500, timeoutMs, 15000));
     loop.exec();
 
-    const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    if (httpStatusOut) *httpStatusOut = status;
     const QByteArray respBody = reply->readAll();
-    const QString netErr = reply->errorString();
+    const auto netErr = reply->error();
+    const QString netErrStr = reply->errorString();
     reply->deleteLater();
 
     if (timedOut) {
-        if (errorOut) *errorOut = "Skin sync upload timed out.";
+        if (errorOut) *errorOut = "Timed out publishing skin to server skin sync service.";
         return false;
     }
-    if (httpStatus != 200) {
+    if (netErr != QNetworkReply::NoError || status < 200 || status >= 300) {
         const auto doc = QJsonDocument::fromJson(respBody);
-        const QString serverErr = doc.object().value("error").toString();
+        const QString serverMsg = doc.isObject() ? doc.object().value("error").toString() : QString();
         if (errorOut) {
-            *errorOut = serverErr.isEmpty()
-                            ? QString("Skin sync upload failed (HTTP %1): %2").arg(httpStatus).arg(netErr)
-                            : serverErr;
+            *errorOut = !serverMsg.isEmpty() ? serverMsg : QString("HTTP %1: %2").arg(status).arg(netErrStr);
         }
         return false;
     }
-    if (sha256Out) {
-        *sha256Out = QJsonDocument::fromJson(respBody).object().value("sha256").toString();
+    const auto doc = QJsonDocument::fromJson(respBody);
+    if (sha256Out && doc.isObject()) {
+        *sha256Out = doc.object().value("sha256").toString();
     }
     return true;
 }
 
-bool ServerSkinSyncService::removeSkinOverHttp(const QString& cslRootUrl,
-                                               const QString& uploadToken,
-                                               const QString& ownerAccountId,
-                                               const QString& username,
-                                               int timeoutMs,
-                                               QString* errorOut) {
+bool ServerSkinSyncService::removeSkinSignedOverHttp(const QString& cslRootUrl,
+                                                     const QString& keyId,
+                                                     const QString& secretKey,
+                                                     const QString& username,
+                                                     const QString& adminTargetOwnerAccountId,
+                                                     int timeoutMs,
+                                                     QString* errorOut,
+                                                     int* httpStatusOut) {
     if (!isValidSkinUsername(username.trimmed())) {
         if (errorOut) *errorOut = "Invalid username.";
         return false;
     }
     const QString base = baseUrlFromCslRoot(cslRootUrl);
-    const QUrl url(base + "/hiko/v1/skins/" + QString::fromLatin1(QUrl::toPercentEncoding(username.trimmed())));
+    const QString reqPath = "/hiko/v1/skins/" + QString::fromLatin1(QUrl::toPercentEncoding(username.trimmed()));
+    const QUrl url(base + reqPath);
     if (!url.isValid() || (url.scheme() != "http" && url.scheme() != "https")) {
         if (errorOut) *errorOut = "Invalid skin sync server URL.";
         return false;
     }
 
+    const qint64 tsSec = QDateTime::currentSecsSinceEpoch();
+    const QString nonce = generateSecureRandomHex(16);
+    const QByteArray canonical = buildCanonicalSigningPayload("DELETE", reqPath, tsSec, nonce, QByteArray());
+    const QByteArray sigHex = computeHmacSha256Hex(secretKey.trimmed().toUtf8(), canonical);
+
     QNetworkAccessManager nam;
     QNetworkRequest req(url);
-    req.setRawHeader("X-Hiko-Skin-Token", uploadToken.trimmed().toUtf8());
-    req.setRawHeader("X-Hiko-Account-Id", ownerAccountId.trimmed().toUtf8());
+    req.setRawHeader("X-Hiko-Key-Id", keyId.trimmed().toUtf8());
+    req.setRawHeader("X-Hiko-Timestamp", QByteArray::number(tsSec));
+    req.setRawHeader("X-Hiko-Nonce", nonce.toUtf8());
+    req.setRawHeader("X-Hiko-Signature", sigHex);
+    if (!adminTargetOwnerAccountId.trimmed().isEmpty()) {
+        req.setRawHeader("X-Hiko-Account-Id", adminTargetOwnerAccountId.trimmed().toUtf8());
+    }
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
 
     QNetworkReply* reply = nam.deleteResource(req);
     QEventLoop loop;
@@ -879,25 +1429,93 @@ bool ServerSkinSyncService::removeSkinOverHttp(const QString& cslRootUrl,
     timer.start(qBound(500, timeoutMs, 15000));
     loop.exec();
 
-    const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    if (httpStatusOut) *httpStatusOut = status;
     const QByteArray respBody = reply->readAll();
-    const QString netErr = reply->errorString();
+    const auto netErr = reply->error();
     reply->deleteLater();
-
-    if (timedOut) {
-        if (errorOut) *errorOut = "Skin sync delete timed out.";
-        return false;
-    }
-    if (httpStatus != 200) {
-        const QString serverErr = QJsonDocument::fromJson(respBody).object().value("error").toString();
-        if (errorOut) {
-            *errorOut = serverErr.isEmpty()
-                            ? QString("Skin sync removal failed (HTTP %1): %2").arg(httpStatus).arg(netErr)
-                            : serverErr;
-        }
+    if (timedOut || netErr != QNetworkReply::NoError || status < 200 || status >= 300) {
+        const auto doc = QJsonDocument::fromJson(respBody);
+        const QString serverMsg = doc.isObject() ? doc.object().value("error").toString() : QString();
+        if (errorOut) *errorOut = !serverMsg.isEmpty() ? serverMsg : QString("Failed removing skin (HTTP %1)").arg(status);
         return false;
     }
     return true;
+}
+
+bool ServerSkinSyncService::redeemInviteCodeOverHttp(const QString& cslRootUrl,
+                                                     const QString& inviteCode,
+                                                     const QString& requestedUsername,
+                                                     SkinPlayerCredential* credOut,
+                                                     int timeoutMs,
+                                                     QString* errorOut) {
+    const QString base = baseUrlFromCslRoot(cslRootUrl);
+    const QUrl url(base + "/hiko/v1/register");
+    if (!url.isValid() || (url.scheme() != "http" && url.scheme() != "https")) {
+        if (errorOut) *errorOut = "Invalid skin sync URL.";
+        return false;
+    }
+    QJsonObject reqObj;
+    reqObj["inviteCode"] = inviteCode.trimmed();
+    reqObj["username"] = requestedUsername.trimmed();
+    const QByteArray body = QJsonDocument(reqObj).toJson(QJsonDocument::Compact);
+
+    QNetworkAccessManager nam;
+    QNetworkRequest req(url);
+    req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+
+    QNetworkReply* reply = nam.post(req, body);
+    QEventLoop loop;
+    QTimer timer;
+    timer.setSingleShot(true);
+    bool timedOut = false;
+    QObject::connect(&timer, &QTimer::timeout, &loop, [&]() { timedOut = true; reply->abort(); loop.quit(); });
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    timer.start(qBound(500, timeoutMs, 15000));
+    loop.exec();
+
+    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    const QByteArray respBody = reply->readAll();
+    const auto netErr = reply->error();
+    reply->deleteLater();
+    if (timedOut || netErr != QNetworkReply::NoError || status < 200 || status >= 300) {
+        const auto doc = QJsonDocument::fromJson(respBody);
+        if (errorOut) *errorOut = doc.isObject() ? doc.object().value("error").toString("Invite redemption failed.") : "Invite redemption failed.";
+        return false;
+    }
+    const auto obj = QJsonDocument::fromJson(respBody).object();
+    if (credOut) {
+        credOut->keyId = obj.value("keyId").toString();
+        credOut->secretKeyHex = obj.value("secretKey").toString();
+        credOut->boundUsername = obj.value("boundUsername").toString();
+        credOut->revoked = false;
+    }
+    return true;
+}
+
+bool ServerSkinSyncService::publishSkinOverHttp(const QString& cslRootUrl,
+                                                const QString& adminSecretToken,
+                                                const QString& ownerAccountId,
+                                                const QString& username,
+                                                const QByteArray& rawPngBytes,
+                                                SkinModel model,
+                                                int timeoutMs,
+                                                QString* sha256Out,
+                                                QString* errorOut) {
+    return publishSkinSignedOverHttp(cslRootUrl, QStringLiteral("admin"), adminSecretToken,
+                                     username, rawPngBytes, model, ownerAccountId,
+                                     timeoutMs, sha256Out, errorOut);
+}
+
+bool ServerSkinSyncService::removeSkinOverHttp(const QString& cslRootUrl,
+                                               const QString& adminSecretToken,
+                                               const QString& ownerAccountId,
+                                               const QString& username,
+                                               int timeoutMs,
+                                               QString* errorOut) {
+    return removeSkinSignedOverHttp(cslRootUrl, QStringLiteral("admin"), adminSecretToken,
+                                    username, ownerAccountId, timeoutMs, errorOut);
 }
 
 } // namespace hiko

@@ -3,8 +3,10 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHostAddress>
 #include <QRegularExpression>
 #include <QStandardPaths>
+#include <QUrl>
 
 namespace hiko {
 
@@ -225,7 +227,7 @@ bool DataPaths::isPathStrictlyInside(const QString& parentDir, const QString& ca
     QFileInfo parentInfo(parentDir);
     QFileInfo candInfo(candidatePath);
 
-    // Reject symlinks on the target path itself to prevent symlink deletion escapes
+    // Reject symlinks on the target path itself to prevent symlink deletion/write escapes
     if (candInfo.isSymLink()) return false;
 
     const QString parentCanon = parentInfo.exists() ? parentInfo.canonicalFilePath()
@@ -236,16 +238,79 @@ bool DataPaths::isPathStrictlyInside(const QString& parentDir, const QString& ca
     if (candInfo.exists()) {
         candCheck = candInfo.canonicalFilePath();
     } else {
-        // Check parent of non-existent candidate
-        QFileInfo candParent(candInfo.absolutePath());
-        const QString pCanon = candParent.exists() ? candParent.canonicalFilePath()
-                                                   : QDir::cleanPath(candParent.absoluteFilePath());
-        candCheck = QDir::cleanPath(pCanon + "/" + candInfo.fileName());
+        // Walk upward to the deepest existing ancestor so intermediate symlinks in non-existent
+        // multi-level paths (e.g. <parent>/symlink/newdir/file) cannot bypass containment!
+        const QString cleanAbs = QDir::cleanPath(candInfo.absoluteFilePath());
+        QString probe = cleanAbs;
+        QStringList tailParts;
+        while (!probe.isEmpty()) {
+            QFileInfo pInfo(probe);
+            if (pInfo.isSymLink()) return false;
+            if (pInfo.exists()) {
+                const QString baseCanon = pInfo.canonicalFilePath();
+                if (baseCanon.isEmpty()) return false;
+                candCheck = tailParts.isEmpty() ? baseCanon : QDir::cleanPath(baseCanon + "/" + tailParts.join('/'));
+                break;
+            }
+            const QString parent = pInfo.absolutePath();
+            if (parent == probe) {
+                candCheck = cleanAbs;
+                break;
+            }
+            tailParts.prepend(pInfo.fileName());
+            probe = parent;
+        }
     }
     if (candCheck.isEmpty()) return false;
 
     const QString prefix = parentCanon.endsWith('/') ? parentCanon : (parentCanon + "/");
     return candCheck.startsWith(prefix) && candCheck.size() > prefix.size();
+}
+
+bool DataPaths::isPublicRemoteHttpsUrl(const QString& rawUrl, QString* reasonOut) {
+    const QUrl u(rawUrl.trimmed());
+    if (!u.isValid() || u.scheme().compare(QStringLiteral("https"), Qt::CaseInsensitive) != 0) {
+        if (reasonOut) *reasonOut = "URL must be a valid https:// address.";
+        return false;
+    }
+    if (!u.userInfo().isEmpty()) {
+        if (reasonOut) *reasonOut = "URL must not contain embedded user credentials.";
+        return false;
+    }
+    const QString host = u.host().trimmed().toLower();
+    if (host.isEmpty() || host == QStringLiteral("localhost") || host.endsWith(QStringLiteral(".local"))
+        || host.endsWith(QStringLiteral(".internal")) || host.endsWith(QStringLiteral(".localhost"))) {
+        if (reasonOut) *reasonOut = "Refused local or private hostname in remote HTTPS URL.";
+        return false;
+    }
+    QHostAddress addr;
+    if (addr.setAddress(host)) {
+        if (addr.isLoopback() || addr.isLinkLocal() || addr.isMulticast() || addr.isNull()) {
+            if (reasonOut) *reasonOut = "Refused loopback, link-local, or multicast IP address in remote URL.";
+            return false;
+        }
+        if (addr.protocol() == QAbstractSocket::IPv4Protocol) {
+            const quint32 ip4 = addr.toIPv4Address();
+            const quint8 a = static_cast<quint8>((ip4 >> 24) & 0xFFu);
+            const quint8 b = static_cast<quint8>((ip4 >> 16) & 0xFFu);
+            // Block 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10 (CGNAT), 127.0.0.0/8, 169.254.0.0/16,
+            // 172.16.0.0/12, 192.168.0.0/16
+            if (a == 0 || a == 10 || a == 127 || (a == 100 && b >= 64 && b <= 127)
+                || (a == 169 && b == 254) || (a == 172 && b >= 16 && b <= 31)
+                || (a == 192 && b == 168)) {
+                if (reasonOut) *reasonOut = "Refused private/reserved IPv4 address in remote URL.";
+                return false;
+            }
+        } else if (addr.protocol() == QAbstractSocket::IPv6Protocol) {
+            const Q_IPV6ADDR v6 = addr.toIPv6Address();
+            // Block Unique Local Addresses fc00::/7 and site-local fec0::/10
+            if ((v6[0] & 0xFEu) == 0xFCu || (v6[0] == 0xFEu && (v6[1] & 0xC0u) == 0xC0u)) {
+                if (reasonOut) *reasonOut = "Refused private IPv6 address in remote URL.";
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 static bool removeDirWithoutFollowingSymlinks(const QString& dirPath, QString* errorOut) {

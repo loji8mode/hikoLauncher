@@ -102,29 +102,21 @@ ServerInvitationDialog::ServerInvitationDialog(AppState* state, const QString& s
     const QString skinRootUrl = srv->skinSyncEnabled
                                     ? srv->displaySkinSyncRootUrl(inp.effectiveConnectHost)
                                     : QString();
-    auto rebuildInvText = [this, srv, skinRootUrl](bool includeUploadToken) {
+    auto rebuildInvText = [this, srv, skinRootUrl]() {
         QString txt = m_inv.invitationText;
         if (srv->skinSyncEnabled && !skinRootUrl.isEmpty()) {
-            txt += QString("\nMultiplayer Skin Sync (CustomSkinAPI): %1\n"
-                           "  (Modded clients with CustomSkinLoader GPL-3.0-only automatically display synchronized skins;\n"
-                           "   unmodified Vanilla clients cannot render unsigned offline custom skins.)\n")
+            txt += QString("\nMultiplayer Skin Sync (CustomSkinAPI, Read-Only Public Endpoint): %1\n"
+                           "  - Modded clients (Fabric/Forge/NeoForge) with CustomSkinLoader (GPL-3.0-only) automatically\n"
+                           "    display synchronized local account skins from this server.\n"
+                           "  - Players on other launchers (Prism/MultiMC) can use 'Copy ExtraList JSON' (secret-free).\n"
+                           "  - Unmodified Vanilla clients enforce Mojang RSA signatures and cannot render unsigned offline PNGs.\n"
+                           "  - Admin & player upload credentials are NEVER included in server invitations.\n")
                        .arg(skinRootUrl);
-            if (includeUploadToken && !srv->skinSyncToken.isEmpty()) {
-                txt += QString("  Skin Upload Token (trusted players only): %1\n").arg(srv->skinSyncToken);
-            }
         }
         m_textEdit->setPlainText(txt);
     };
-    rebuildInvText(false);
+    rebuildInvText();
     root->addWidget(m_textEdit, 1);
-
-    QCheckBox* incTokenCheck = nullptr;
-    if (srv->skinSyncEnabled && !srv->skinSyncToken.isEmpty()) {
-        incTokenCheck = new QCheckBox("Include private skin-upload token (trusted friends only; omitted by default)", this);
-        incTokenCheck->setChecked(false);
-        root->addWidget(incTokenCheck);
-        connect(incTokenCheck, &QCheckBox::toggled, this, [rebuildInvText](bool on) { rebuildInvText(on); });
-    }
 
     auto* foot = new QHBoxLayout();
     foot->setSpacing(8);

@@ -14,7 +14,9 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRegularExpression>
 #include <QSaveFile>
+#include <QSet>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QStorageInfo>
@@ -120,10 +122,13 @@ bool BackupService::isExcludedRelativePath(const QString& relativePath) {
     if (norm.isEmpty()) return true;
     if (norm.contains("..")) return true;
 
-    // Never include credentials, API keys, auth tokens, or private signing keys in portable backups (§13)
+    // Never include credentials, API keys, auth tokens, or private signing keys in portable backups (HIKO-SEC-014)
+    // Uses precise filename/path patterns so legitimate Minecraft mods containing "token" in their name are preserved.
     static const QStringList kSecretPatterns = {
-        "secrets/", "curseforge_api_key", "authtoken.secret", "skin_sync_token",
-        "launcher_accounts.json", "token", "private.key", ".pem", ".p12"
+        "secrets/", "provider_secrets.ini", "curseforge_api_key", "authtoken.secret",
+        "skin_sync_token", "skin_sync/credentials.json", "skin_sync/invites.json",
+        "launcher_accounts.json", "supervisor.sock", "supervisor.lock",
+        "private.key", ".pem", ".key", ".p12"
     };
     for (const QString& pat : kSecretPatterns) {
         if (norm.contains(pat)) return true;
@@ -360,19 +365,48 @@ BackupCreateResult BackupService::createBackupSync(const BackupCreateRequest& re
         return res;
     }
 
-    // RAII guard guaranteeing 'save-on' is ALWAYS restored if we paused live server auto-saving (§15)!
+    const QString backupId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const QString tsIso = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+    const QString tsFile = QDateTime::currentDateTimeUtc().toString("yyyyMMdd-HHmmss");
+    const QString journalPath = QDir(destDir).filePath(".backup-journal-" + backupId.left(8) + ".json");
+    QString tempDbSnapshotPath;
+
+    auto writeBackupJournal = [&](const QString& tmpZip, const QString& finZip, const QString& pausedSid) {
+        QJsonObject j;
+        j["backupId"] = backupId;
+        j["tempZipPath"] = tmpZip;
+        j["finalZipPath"] = finZip;
+        j["pausedServerId"] = pausedSid;
+        j["startedAt"] = tsIso;
+        QSaveFile jf(journalPath);
+        if (jf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            jf.write(QJsonDocument(j).toJson(QJsonDocument::Compact));
+            jf.commit();
+        }
+    };
+
+    // RAII guard guaranteeing 'save-on' is ALWAYS restored if we paused live server auto-saving
+    // AND cleaning up any staged temp DB snapshot (HIKO-SEC-006)!
     bool pausedServerSaving = false;
     QString pausedServerId;
+    bool leaveJournalForCrashTest = false;
     struct SaveOnGuard {
         BackupService* self;
         bool& paused;
         QString& sid;
+        QString& tmpDb;
+        const QString& jPath;
+        bool& keepJournal;
         ~SaveOnGuard() {
-            if (paused && !sid.isEmpty()) {
-                self->coordinateLiveServerSaveOn(sid);
+            if (!keepJournal) {
+                if (paused && !sid.isEmpty()) {
+                    self->coordinateLiveServerSaveOn(sid);
+                }
+                if (!jPath.isEmpty()) QFile::remove(jPath);
             }
+            if (!tmpDb.isEmpty()) QFile::remove(tmpDb);
         }
-    } saveGuard{this, pausedServerSaving, pausedServerId};
+    } saveGuard{this, pausedServerSaving, pausedServerId, tempDbSnapshotPath, journalPath, leaveJournalForCrashTest};
 
     QString targetName;
     QString mcVersion;
@@ -459,6 +493,8 @@ BackupCreateResult BackupService::createBackupSync(const BackupCreateRequest& re
                 return res;
             }
             QString coordErr;
+            // Persist pausedServerId in crash journal BEFORE disabling Minecraft auto-saving (HIKO-SEC-006)
+            writeBackupJournal(QString(), QString(), s->id);
             if (!coordinateLiveServerSaveOff(s->id, 10000, &coordErr)) {
                 res.errorMessage = coordErr;
                 return res;
@@ -533,18 +569,41 @@ BackupCreateResult BackupService::createBackupSync(const BackupCreateRequest& re
         effectiveTargetId = "settings";
         const QString ini = m_paths->rootDir() + "/settings.ini";
         if (QFileInfo::exists(ini)) {
-            diskEntries.push_back({"payload/settings.ini", ini});
-            rawBytes += QFileInfo(ini).size();
+            QFile f(ini);
+            if (f.open(QIODevice::ReadOnly)) {
+                // Scrub any key/secret/token/password lines defensively before archiving (HIKO-SEC-014)
+                QByteArray sanitized;
+                for (const QByteArray& rawLine : f.readAll().split('\n')) {
+                    const QByteArray low = rawLine.trimmed().toLower();
+                    const int eq = low.indexOf('=');
+                    const QByteArray key = (eq > 0) ? low.left(eq).trimmed() : QByteArray();
+                    if (!key.isEmpty() && (key.contains("secret") || key.contains("api_key") || key.contains("apikey")
+                                           || key.contains("token") || key.contains("password"))) {
+                        continue;
+                    }
+                    sanitized.append(rawLine);
+                    sanitized.append('\n');
+                }
+                memEntries.push_back({"payload/settings.ini", sanitized});
+                rawBytes += sanitized.size();
+            }
         }
-    } else if (req.scope == BackupScope::Database && m_db) {
+    } else if (req.scope == BackupScope::Database && m_db && m_db->isOpen()) {
         targetName = "SQLite Database";
         effectiveTargetId = "hiko.sqlite";
-        if (!QFileInfo::exists(m_db->databasePath())) {
-            res.errorMessage = "SQLite database file does not exist.";
+        // Produce a 100% consistent WAL-safe SQLite snapshot via VACUUM INTO (HIKO-SEC-006)
+        tempDbSnapshotPath = QDir(destDir).filePath(".hiko-db-snap-" + backupId.left(8) + ".sqlite");
+        QFile::remove(tempDbSnapshotPath);
+        QSqlQuery vq(m_db->connection());
+        vq.prepare("VACUUM INTO ?");
+        vq.addBindValue(tempDbSnapshotPath);
+        if (!vq.exec() || !QFileInfo::exists(tempDbSnapshotPath)) {
+            res.errorMessage = "Failed creating consistent SQLite WAL snapshot (VACUUM INTO): " + vq.lastError().text();
             return res;
         }
-        diskEntries.push_back({"payload/hiko.sqlite", m_db->databasePath()});
-        rawBytes += QFileInfo(m_db->databasePath()).size();
+        QFile::setPermissions(tempDbSnapshotPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        diskEntries.push_back({"payload/hiko.sqlite", tempDbSnapshotPath});
+        rawBytes += QFileInfo(tempDbSnapshotPath).size();
     } else {
         res.errorMessage = "Unsupported backup scope or missing repository.";
         return res;
@@ -570,28 +629,13 @@ BackupCreateResult BackupService::createBackupSync(const BackupCreateRequest& re
         return res;
     }
 
-    const QString backupId = QUuid::createUuid().toString(QUuid::WithoutBraces);
-    const QString tsIso = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
-    const QString tsFile = QDateTime::currentDateTimeUtc().toString("yyyyMMdd-HHmmss");
     const QString fileName = QString("%1_%2_%3_%4.hikobackup.zip")
                                  .arg(backupScopeId(req.scope), sanitizeFileToken(targetName), tsFile, backupId.left(8));
     const QString finalZipPath = QDir(destDir).filePath(fileName);
     const QString tempZipPath = finalZipPath + ".tmp";
-    const QString journalPath = QDir(destDir).filePath(".backup-journal-" + backupId.left(8) + ".json");
 
-    // Write crash-recovery journal before writing archive (§17)
-    {
-        QJsonObject j;
-        j["backupId"] = backupId;
-        j["tempZipPath"] = tempZipPath;
-        j["finalZipPath"] = finalZipPath;
-        j["startedAt"] = tsIso;
-        QSaveFile jf(journalPath);
-        if (jf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-            jf.write(QJsonDocument(j).toJson(QJsonDocument::Compact));
-            jf.commit();
-        }
-    }
+    // Update crash-recovery journal with tempZipPath & pausedServerId before writing archive (§17, HIKO-SEC-006)
+    writeBackupJournal(tempZipPath, finalZipPath, pausedServerId);
 
     // Build backup-manifest.json with per-file SHA-256 checksums!
     QJsonArray filesArr;
@@ -642,7 +686,8 @@ BackupCreateResult BackupService::createBackupSync(const BackupCreateRequest& re
     }
 
     if (req.simulateInterruptedCrash) {
-        // Leave tempZipPath + journalPath on disk to test startup crash recovery deterministically!
+        // Leave tempZipPath + journalPath (with pausedServerId if any) on disk to test startup crash recovery deterministically!
+        leaveJournalForCrashTest = true;
         res.errorMessage = "Simulated crash before backup finalization.";
         return res;
     }
@@ -736,17 +781,39 @@ int BackupService::recoverInterruptedBackups() {
             if (!tmp.isEmpty() && DataPaths::isPathStrictlyInside(destDir, tmp) && QFileInfo::exists(tmp)) {
                 QFile::remove(tmp);
             }
+            // If process crashed while a running dedicated server had save-off active, restore save-on now (HIKO-SEC-006)!
+            const QString pausedSid = obj.value("pausedServerId").toString().trimmed();
+            if (!pausedSid.isEmpty() && DataPaths::isValidServerId(pausedSid)) {
+                coordinateLiveServerSaveOn(pausedSid);
+            }
         }
         QFile::remove(fi.absoluteFilePath());
         ++cleaned;
     }
-    for (const QFileInfo& fi : d.entryInfoList({"*.hikobackup.zip.tmp"}, QDir::Files)) {
+    for (const QFileInfo& fi : d.entryInfoList({".restore-journal-*.json"}, QDir::Files | QDir::Hidden)) {
+        QFile jf(fi.absoluteFilePath());
+        if (jf.open(QIODevice::ReadOnly)) {
+            const auto obj = QJsonDocument::fromJson(jf.readAll()).object();
+            const QString dst = obj.value("destDir").toString();
+            const QString rb = obj.value("rollbackDir").toString();
+            if (!dst.isEmpty() && !rb.isEmpty() && QDir(rb).exists() && !QFileInfo(rb).isSymLink()) {
+                if (m_paths && DataPaths::isPathStrictlyInside(m_paths->rootDir(), dst)
+                    && DataPaths::isPathStrictlyInside(m_paths->rootDir(), rb)) {
+                    QDir(dst).removeRecursively();
+                    QDir().rename(rb, dst);
+                }
+            }
+        }
+        QFile::remove(fi.absoluteFilePath());
+        ++cleaned;
+    }
+    for (const QFileInfo& fi : d.entryInfoList({"*.hikobackup.zip.tmp", ".hiko-db-snap-*.sqlite"}, QDir::Files | QDir::Hidden)) {
         QFile::remove(fi.absoluteFilePath());
         ++cleaned;
     }
     if (cleaned > 0) {
         emit logMessage(LogSeverity::Warning, "Backups",
-                        QString("Recovered and cleaned %1 interrupted backup temporary file(s).").arg(cleaned));
+                        QString("Recovered and cleaned %1 interrupted backup/restore temporary file(s).").arg(cleaned));
     }
     return cleaned;
 }
@@ -824,36 +891,75 @@ BackupVerifyReport BackupService::verifyBackupArchive(const QString& archivePath
     rep.mcVersion = m.value("mcVersion").toString();
     rep.loader = static_cast<LoaderType>(m.value("loader").toInt());
 
+    // Build exact set of all non-directory payload entries actually present in the ZIP (HIKO-SEC-004)
+    QSet<QString> zipFileEntries;
+    for (const auto& e : entries) {
+        if (e.isDirectory) continue;
+        if (e.normalizedPath == QStringLiteral("backup-manifest.json")) continue;
+        if (zipFileEntries.contains(e.normalizedPath)) {
+            rep.hasUnsafeEntries = true;
+            rep.errorMessage = "Duplicate entry detected inside backup archive: " + e.normalizedPath;
+            return rep;
+        }
+        zipFileEntries.insert(e.normalizedPath);
+    }
+
+    static const QRegularExpression shaRx(QStringLiteral("^[0-9a-f]{64}$"));
+    QSet<QString> manifestSeen;
     const QJsonArray files = m.value("files").toArray();
     rep.fileCount = files.size();
     for (const auto& fv : files) {
         const auto fo = fv.toObject();
-        const QString relPath = fo.value("path").toString();
-        const QString expectedSha = fo.value("sha256").toString().toLower();
-        if (!ContentArchiveReader::isSafeZipEntryPath(relPath)) {
+        const QString rawPath = fo.value("path").toString();
+        const QString expectedSha = fo.value("sha256").toString().trimmed().toLower();
+        QString normPath;
+        if (!ContentArchiveReader::isSafeZipEntryPath(rawPath, &normPath)) {
             rep.hasUnsafeEntries = true;
-            rep.errorMessage = "Unsafe path inside manifest: " + relPath;
+            rep.errorMessage = "Unsafe path inside manifest: " + rawPath;
             return rep;
         }
-        const auto r = ContentArchiveReader::readZipEntry(archivePath, relPath, 512LL * 1024 * 1024);
+        if (!shaRx.match(expectedSha).hasMatch()) {
+            rep.errorMessage = QString("Missing or invalid SHA-256 checksum in manifest for '%1'.").arg(normPath);
+            return rep;
+        }
+        if (manifestSeen.contains(normPath)) {
+            rep.errorMessage = QString("Duplicate manifest file entry '%1'.").arg(normPath);
+            return rep;
+        }
+        manifestSeen.insert(normPath);
+
+        const auto r = ContentArchiveReader::readZipEntry(archivePath, normPath, 512LL * 1024 * 1024);
         if (!r.ok) {
-            rep.errorMessage = QString("Missing or corrupt entry '%1': %2").arg(relPath, r.error);
+            rep.errorMessage = QString("Missing or corrupt entry '%1': %2").arg(normPath, r.error);
+            return rep;
+        }
+        if (fo.contains("size") && fo.value("size").toVariant().toLongLong() != r.data.size()) {
+            rep.errorMessage = QString("Byte size mismatch for '%1' (archive corrupted or tampered).").arg(normPath);
             return rep;
         }
         const QString actualSha = QString::fromLatin1(QCryptographicHash::hash(r.data, QCryptographicHash::Sha256).toHex());
-        if (!expectedSha.isEmpty() && actualSha != expectedSha) {
-            rep.errorMessage = QString("SHA-256 checksum mismatch for '%1' (archive corrupted or tampered).").arg(relPath);
+        if (actualSha != expectedSha) {
+            rep.errorMessage = QString("SHA-256 checksum mismatch for '%1' (archive corrupted or tampered).").arg(normPath);
             return rep;
         }
         ++rep.verifiedFiles;
 
-        if (relPath.endsWith("/level.dat") || relPath == "payload/world/level.dat") {
+        if (normPath.endsWith("/level.dat") || normPath == "payload/world/level.dat") {
             const auto lvl = ContentArchiveReader::parseLevelDatBytes(r.data);
             if (lvl.valid) {
                 rep.hasLevelDat = true;
                 rep.worldDataVersion = lvl.dataVersion;
                 rep.worldVersionName = lvl.versionName;
             }
+        }
+    }
+
+    // Reject any unlisted extra file present in the ZIP that was not covered by backup-manifest.json!
+    for (const QString& zipEntry : zipFileEntries) {
+        if (!manifestSeen.contains(zipEntry)) {
+            rep.hasUnsafeEntries = true;
+            rep.errorMessage = QString("Archive contains unverified file not listed in backup-manifest.json: '%1'.").arg(zipEntry);
+            return rep;
         }
     }
 
@@ -878,12 +984,27 @@ BackupRestoreResult BackupService::restoreBackupSync(const QString& backupIdOrAr
 
     auto extractWithRollback = [&](const QString& destDir, const QString& stripPrefix, bool isOverwrite) -> bool {
         QString rollbackDir;
+        QString restoreJournalPath;
         if (isOverwrite && QDir(destDir).exists()) {
-            rollbackDir = destDir + ".hiko-rollback-" + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
+            const QString tok = QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
+            rollbackDir = destDir + ".hiko-rollback-" + tok;
             QString cpErr;
             if (!copyDirectoryRecursiveNoSymlinks(destDir, rollbackDir, &cpErr)) {
                 res.errorMessage = "Failed creating pre-restore rollback snapshot: " + cpErr;
                 return false;
+            }
+            const QString bDest = effectiveDestinationDir();
+            if (!bDest.isEmpty()) {
+                QDir().mkpath(bDest);
+                restoreJournalPath = QDir(bDest).filePath(".restore-journal-" + tok + ".json");
+                QJsonObject rj;
+                rj["destDir"] = destDir;
+                rj["rollbackDir"] = rollbackDir;
+                QSaveFile rjf(restoreJournalPath);
+                if (rjf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                    rjf.write(QJsonDocument(rj).toJson(QJsonDocument::Compact));
+                    rjf.commit();
+                }
             }
             QDir(destDir).removeRecursively();
         }
@@ -902,12 +1023,14 @@ BackupRestoreResult BackupService::restoreBackupSync(const QString& backupIdOrAr
                 QDir().rename(rollbackDir, destDir);
                 res.rolledBack = true;
             }
+            if (!restoreJournalPath.isEmpty()) QFile::remove(restoreJournalPath);
             res.errorMessage = "Restore failed" + QString(res.rolledBack ? " (rolled back original data intact): " : ": ") + extErr;
             return false;
         }
         if (!rollbackDir.isEmpty()) {
             QDir(rollbackDir).removeRecursively();
         }
+        if (!restoreJournalPath.isEmpty()) QFile::remove(restoreJournalPath);
         return true;
     };
 
@@ -953,6 +1076,10 @@ BackupRestoreResult BackupService::restoreBackupSync(const QString& backupIdOrAr
             const auto* existing = m_profiles->findById(opts.targetProfileOrServerId);
             if (!existing) {
                 res.errorMessage = "Existing profile not found for overwrite restoration.";
+                return res;
+            }
+            if (m_isProfileRunningFn && m_isProfileRunningFn(existing->id)) {
+                res.errorMessage = "Close the running Minecraft session for this profile before overwriting its files.";
                 return res;
             }
             if (!extractWithRollback(existing->gameDir, "payload/", true)) return res;
@@ -1099,7 +1226,20 @@ bool BackupService::deleteBackup(const QString& backupId, bool deleteArchiveFile
         }
     }
     if (deleteArchiveFile && !path.isEmpty() && QFileInfo::exists(path)) {
-        QFile::remove(path);
+        // Strictly restrict archive deletion to verified .hikobackup.zip non-symlinks inside effectiveDestinationDir() (HIKO-SEC-005)
+        const QString destDir = effectiveDestinationDir();
+        const QFileInfo fi(path);
+        const bool safeArchive = !fi.isSymLink()
+                                 && fi.isFile()
+                                 && fi.fileName().endsWith(QStringLiteral(".hikobackup.zip"), Qt::CaseInsensitive)
+                                 && !destDir.isEmpty()
+                                 && DataPaths::isPathStrictlyInside(destDir, path);
+        if (safeArchive) {
+            QFile::remove(path);
+        } else {
+            emit logMessage(LogSeverity::Warning, "Backups",
+                            QString("Refused deleting file outside managed backup directory during cleanup: %1").arg(path));
+        }
     }
     m_backups.removeAt(idx);
     emit backupsChanged();

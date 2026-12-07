@@ -13,6 +13,7 @@
 #include <QStringList>
 #include <QVector>
 #include <atomic>
+#include <functional>
 
 namespace hiko {
 
@@ -187,8 +188,11 @@ public:
     // Pre-migration SQLite snapshot helper (§14, §22)
     BackupCreateResult createDatabaseBackupSync(const QString& reason = QStringLiteral("pre_migration"));
 
-    // Clean up any leftover .tmp archives or interrupted backup journals on startup (§17)
+    // Clean up any leftover .tmp archives, interrupted backup/restore journals, and re-enable live server save-on (§17)
     int recoverInterruptedBackups();
+
+    // Optional callback to block overwriting a client profile currently locked by a running/detached Minecraft JVM
+    void setProfileRunningChecker(std::function<bool(const QString&)> fn) { m_isProfileRunningFn = std::move(fn); }
 
     // Enforce retentionCount & maxStorageMb for destination directory
     int applyRetentionPolicy(BackupScope scope, const QString& targetId);
@@ -228,6 +232,7 @@ private:
 
     QVector<BackupRecord> m_backups;
     std::atomic<bool> m_cancelRequested{false};
+    std::function<bool(const QString&)> m_isProfileRunningFn;
 };
 
 } // namespace hiko

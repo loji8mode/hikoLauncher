@@ -89,9 +89,8 @@ void RemoteMediaCache::fetchImage(const QString& url, bool offlineMode) {
     }
     if (offlineMode) return;
 
-    const QUrl u(trimmed);
-    if (!u.isValid() || u.scheme().compare("https", Qt::CaseInsensitive) != 0) {
-        return; // Strictly HTTPS only for remote media
+    if (!DataPaths::isPublicRemoteHttpsUrl(trimmed)) {
+        return; // Strictly public HTTPS only (blocks loopback/private SSRF targets)
     }
     if (m_queuedOrActive.contains(trimmed)) return;
 

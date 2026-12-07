@@ -18,13 +18,22 @@ namespace hiko {
 
 namespace {
 
-constexpr quint32 kUnixFileTypeMask = 0170000;
-constexpr quint32 kUnixSymlinkMode = 0120000;
+constexpr quint32 kUnixFileTypeMask = 0170000u;
+constexpr quint32 kUnixSymlinkMode = 0120000u;
+constexpr quint32 kUnixFifoMode = 0010000u;
+constexpr quint32 kUnixCharDevMode = 0020000u;
+constexpr quint32 kUnixBlockDevMode = 0060000u;
+constexpr quint32 kUnixSocketMode = 0140000u;
+
+bool isZipEntrySymlinkOrSpecial(const unz_file_info64& info) {
+    // Check POSIX mode bits in upper 16 bits of external_fa for symlinks, FIFOs, devices, sockets
+    const quint32 unixMode = (static_cast<quint32>(info.external_fa) >> 16u) & kUnixFileTypeMask;
+    return unixMode == kUnixSymlinkMode || unixMode == kUnixFifoMode || unixMode == kUnixCharDevMode
+           || unixMode == kUnixBlockDevMode || unixMode == kUnixSocketMode;
+}
 
 bool isZipEntrySymlink(const unz_file_info64& info) {
-    // Version made by upper byte == 3 (Unix) or 19 (macOS); check POSIX mode bits in upper 16 bits of external_fa
-    const quint32 unixMode = (static_cast<quint32>(info.external_fa) >> 16) & kUnixFileTypeMask;
-    return unixMode == kUnixSymlinkMode;
+    return isZipEntrySymlinkOrSpecial(info);
 }
 
 QString normalizeLookupPath(QString p) {
@@ -145,7 +154,7 @@ public:
     explicit NbtCursor(const QByteArray& data) : m_data(data) {}
 
     bool canRead(int n) const {
-        return n >= 0 && (m_pos + n) <= m_data.size();
+        return n >= 0 && m_pos <= m_data.size() && n <= (m_data.size() - m_pos);
     }
 
     bool readByte(qint8& out) {
@@ -483,7 +492,7 @@ ZipReadResult ContentArchiveReader::readZipEntry(const QString& zipPath,
 
     unz_file_info64 info{};
     if (unzGetCurrentFileInfo64(uf, &info, nullptr, 0, nullptr, 0, nullptr, 0) == UNZ_OK) {
-        if (static_cast<qint64>(info.uncompressed_size) > maxBytes) {
+        if (maxBytes < 0 || static_cast<quint64>(info.uncompressed_size) > static_cast<quint64>(maxBytes)) {
             unzClose(uf);
             res.error = QString("Archive entry '%1' exceeds size limit.").arg(target);
             return res;
@@ -528,7 +537,7 @@ QHash<QString, QByteArray> ContentArchiveReader::readZipEntriesBatch(const QStri
                 allEntriesOut->push_back(normName);
             }
             if (wanted.contains(normName) && !out.contains(normName)) {
-                if (static_cast<qint64>(info.uncompressed_size) <= maxBytesPerEntry) {
+                if (maxBytesPerEntry >= 0 && static_cast<quint64>(info.uncompressed_size) <= static_cast<quint64>(maxBytesPerEntry)) {
                     QByteArray buf;
                     if (readCurrentUnzFileBounded(uf, maxBytesPerEntry, buf, nullptr)) {
                         out.insert(normName, buf);
@@ -637,7 +646,7 @@ QHash<QString, QByteArray> ContentArchiveReader::readZipEntriesFromMemory(const 
             const QString norm = normalizeLookupPath(QString::fromUtf8(nameBuf));
             auto it = normToOriginal.constFind(norm);
             if (it != normToOriginal.constEnd() && !isZipEntrySymlink(info)) {
-                if (static_cast<qint64>(info.uncompressed_size) <= maxBytesPerEntry) {
+                if (maxBytesPerEntry >= 0 && static_cast<quint64>(info.uncompressed_size) <= static_cast<quint64>(maxBytesPerEntry)) {
                     QByteArray data;
                     if (readCurrentUnzFileBounded(uf, maxBytesPerEntry, data, nullptr)) {
                         found.insert(it.value(), std::move(data));
@@ -670,9 +679,10 @@ bool ContentArchiveReader::extractZipSafely(const QString& zipPath,
     while (normPrefix.startsWith('/')) normPrefix.remove(0, 1);
     if (!normPrefix.isEmpty() && !normPrefix.endsWith('/')) normPrefix += '/';
 
-    // Pre-validation pass: check all entries for path traversal, symlinks, file count, and declared size
+    // Pre-validation pass: check all entries for path traversal, symlinks, file count, and declared size (unsigned overflow-safe)
     int fileCount = 0;
-    qint64 declaredTotalBytes = 0;
+    quint64 declaredTotalBytes = 0;
+    const quint64 maxTotalUnsigned = (maxTotalBytes > 0) ? static_cast<quint64>(maxTotalBytes) : 0ULL;
     int err = unzGoToFirstFile(uf);
     while (err == UNZ_OK) {
         unz_file_info64 info{};
@@ -687,7 +697,7 @@ bool ContentArchiveReader::extractZipSafely(const QString& zipPath,
 
         if (isZipEntrySymlink(info)) {
             unzClose(uf);
-            if (errorOut) *errorOut = "Refused archive containing symbolic link entry: " + rawName;
+            if (errorOut) *errorOut = "Refused archive containing symbolic link or special file entry: " + rawName;
             return false;
         }
 
@@ -705,12 +715,13 @@ bool ContentArchiveReader::extractZipSafely(const QString& zipPath,
                 if (errorOut) *errorOut = QString("Refused archive exceeding maximum file count (%1).").arg(maxFiles);
                 return false;
             }
-            declaredTotalBytes += static_cast<qint64>(info.uncompressed_size);
-            if (declaredTotalBytes > maxTotalBytes) {
+            const quint64 entrySize = static_cast<quint64>(info.uncompressed_size);
+            if (entrySize > maxTotalUnsigned || declaredTotalBytes > (maxTotalUnsigned - entrySize)) {
                 unzClose(uf);
                 if (errorOut) *errorOut = QString("Refused archive exceeding maximum uncompressed size (%1 MB).").arg(maxTotalBytes / (1024 * 1024));
                 return false;
             }
+            declaredTotalBytes += entrySize;
         }
         err = unzGoToNextFile(uf);
     }
@@ -891,7 +902,8 @@ bool ContentArchiveReader::inspectZipEntries(const QString& zipPath,
     }
 
     int count = 0;
-    qint64 totalBytes = 0;
+    quint64 totalBytes = 0;
+    const quint64 maxTotalUnsigned = (maxTotalBytes > 0) ? static_cast<quint64>(maxTotalBytes) : 0ULL;
     int err = unzGoToFirstFile(uf);
     while (err == UNZ_OK) {
         if (++count > maxEntries) {
@@ -907,19 +919,21 @@ bool ContentArchiveReader::inspectZipEntries(const QString& zipPath,
             return false;
         }
         nameBuf[sizeof(nameBuf) - 1] = '\0';
-        ZipEntryInfo e;
-        e.rawPath = QString::fromUtf8(nameBuf);
-        e.uncompressedSize = static_cast<qint64>(info.uncompressed_size);
-        e.isDirectory = e.rawPath.endsWith('/');
-        e.isSymlink = isZipEntrySymlink(info);
-        e.isSafePath = isSafeZipEntryPath(e.rawPath, &e.normalizedPath);
-
-        totalBytes += e.uncompressedSize;
-        if (totalBytes > maxTotalBytes) {
+        const quint64 entrySize = static_cast<quint64>(info.uncompressed_size);
+        if (entrySize > maxTotalUnsigned || totalBytes > (maxTotalUnsigned - entrySize)) {
             unzClose(uf);
             if (errorOut) *errorOut = QString("Archive uncompressed size exceeds safety cap (%1 MB).").arg(maxTotalBytes / (1024 * 1024));
             return false;
         }
+        totalBytes += entrySize;
+
+        ZipEntryInfo e;
+        e.rawPath = QString::fromUtf8(nameBuf);
+        e.uncompressedSize = static_cast<qint64>(entrySize);
+        e.isDirectory = e.rawPath.endsWith('/');
+        e.isSymlink = isZipEntrySymlink(info);
+        e.isSafePath = isSafeZipEntryPath(e.rawPath, &e.normalizedPath);
+
         if (entriesOut) entriesOut->push_back(std::move(e));
         err = unzGoToNextFile(uf);
     }

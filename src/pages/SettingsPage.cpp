@@ -755,8 +755,30 @@ QWidget* SettingsPage::buildAccountsPage() {
         m_state->notifySettingsChanged();
     });
     sec->addRow("Custom Local Skin Rendering",
-                "Uses open-source CustomSkinLoader (GPL-3.0-only, offline LocalSkin mode) in supported modded profiles. Vanilla is unsupported.",
+                "Uses open-source CustomSkinLoader (GPL-3.0-only, offline LocalSkin + multiplayer CustomSkinAPI) in supported Fabric, Forge, and NeoForge profiles.",
                 skinEnableChk);
+
+    auto* expVanillaChk = new QCheckBox("Experimental Vanilla Skin Support (Opt-In)", sec);
+    expVanillaChk->setChecked(m_state->settings().experimentalVanillaSkins);
+    connect(expVanillaChk, &QCheckBox::toggled, this, [this](bool v) {
+        m_state->settings().experimentalVanillaSkins = v;
+        m_state->notifySettingsChanged();
+    });
+    sec->addRow("Experimental Vanilla Skin Support",
+                "Experimental: Skin visibility may not work on all Minecraft versions or servers. "
+                "Unmodified Vanilla clients verify Mojang RSA signatures and cannot render unsigned local PNGs on pure Vanilla servers; "
+                "Vanilla profiles are never silently converted to Fabric, and personal skins are never uploaded externally without explicit consent.",
+                expVanillaChk);
+
+    auto* expWarnLbl = new QLabel(
+        "Warning — Experimental: Skin visibility may not work on all Minecraft versions or servers. "
+        "For reliable mutual multiplayer skin visibility without external skin uploads, use Fabric, Forge, or NeoForge with CustomSkinLoader.",
+        sec);
+    expWarnLbl->setWordWrap(true);
+    expWarnLbl->setStyleSheet(
+        "QLabel { background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.45); "
+        "border-radius: 6px; padding: 6px 10px; font-size: 11px; font-weight: 600; }");
+    sec->addFullWidget(expWarnLbl);
 
     auto* notice = new QLabel(
         "Local accounts are clearly distinguished from authenticated Microsoft accounts and are intended for supported offline contexts "

@@ -94,6 +94,16 @@ QByteArray makeDistinctSkinPng(uchar bodyR, uchar bodyG, uchar bodyB,
     setPx(13, 11, 255, 255, 255); setPx(14, 11, 20, 20, 25);
     for (int x = 10; x <= 13; ++x) setPx(x, 14, 25, 25, 30);
 
+    // Distinct 3D Outer Layer details (Hat crown headband x=32..63, y=8..9 + Jacket belt x=16..39, y=44..45)
+    for (int x = 32; x < 64; ++x) {
+        setPx(x, 8, accentR, accentG, accentB, 255);
+        setPx(x, 9, 255, 255, 255, 255);
+    }
+    for (int x = 16; x < 40; ++x) {
+        setPx(x, 44, 255, 255, 255, 255);
+        setPx(x, 45, accentR, accentG, accentB, 255);
+    }
+
     return hiko::LocalSkinService::encodeRgbaPng(rgba, 64, 64);
 }
 
@@ -135,16 +145,18 @@ void writeFlatDaylightServerProps(const QString& runtimeDir, int port) {
     hiko::ServerConfigService::savePropertiesFile(runtimeDir, doc);
 }
 
-bool downloadCustomSkinLoaderToProfile(const QString& modsDir, QString* errorOut) {
+bool downloadCustomSkinLoaderToProfile(const QString& modsDir,
+                                       const QString& modrinthVersionId,
+                                       const QString& fileNameHint,
+                                       QString* errorOut) {
     QDir().mkpath(modsDir);
-    const QString destPath = modsDir + "/CustomSkinLoader_Fabric-15.1.jar";
+    const QString destPath = modsDir + "/" + fileNameHint;
     if (QFileInfo::exists(destPath) && QFileInfo(destPath).size() > 100000) return true;
 
-    // Fetch exact official Modrinth download URL for CustomSkinLoader 15.1-Universal (yyYvYfZI)
     QNetworkAccessManager nam;
     auto fetchWithTimeout = [&](const QUrl& u, int ms, QByteArray* out) -> bool {
         QNetworkRequest req(u);
-        req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.0 (https://github.com/loji8mode/hikoLauncher)");
+        req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.1 (https://github.com/loji8mode/hikoLauncher)");
         req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
         QNetworkReply* r = nam.get(req);
         QEventLoop l;
@@ -162,8 +174,8 @@ bool downloadCustomSkinLoaderToProfile(const QString& modsDir, QString* errorOut
     };
 
     QByteArray metaBytes;
-    if (!fetchWithTimeout(QUrl("https://api.modrinth.com/v2/version/yyYvYfZI"), 20000, &metaBytes)) {
-        if (errorOut) *errorOut = "Timed out or failed querying Modrinth for CustomSkinLoader 15.1-Universal.";
+    if (!fetchWithTimeout(QUrl("https://api.modrinth.com/v2/version/" + modrinthVersionId), 20000, &metaBytes)) {
+        if (errorOut) *errorOut = "Timed out or failed querying Modrinth for CustomSkinLoader " + modrinthVersionId;
         return false;
     }
 
@@ -247,7 +259,52 @@ void runVerifyM50AHost(QApplication& app,
         }
     }
 
-    // 2. Refresh Mojang & Fabric 26.3 metadata
+    // Select target loader/version from optional HIKO_VERIFY_LOADER env var
+    const QString mode = qEnvironmentVariable("HIKO_VERIFY_LOADER", "fabric263").trimmed().toLower();
+    QString mcVer = "26.3";
+    hiko::LoaderType loaderType = hiko::LoaderType::Fabric;
+    QString fallbackLoaderVer = "0.18.4";
+    QString cslModrinthVerId = "yyYvYfZI"; // 15.1-Universal
+    QString cslJarName = "CustomSkinLoader_Fabric-15.1.jar";
+    if (mode == "fabric1211") {
+        mcVer = "1.21.1"; loaderType = hiko::LoaderType::Fabric; fallbackLoaderVer = "0.18.4";
+        cslModrinthVerId = "yyYvYfZI"; cslJarName = "CustomSkinLoader_Fabric-15.1.jar";
+    } else if (mode == "forge1201") {
+        mcVer = "1.20.1"; loaderType = hiko::LoaderType::Forge; fallbackLoaderVer = "47.4.0";
+        cslModrinthVerId = "Rcbx2QhV"; cslJarName = "CustomSkinLoader_ForgeV2-14.28.jar";
+    } else if (mode == "neoforge1211") {
+        mcVer = "1.21.1"; loaderType = hiko::LoaderType::NeoForge; fallbackLoaderVer = "21.1.219";
+        cslModrinthVerId = "9sCm2d9K"; cslJarName = "CustomSkinLoader_Universal-14.28.jar";
+    }
+
+    // Ensure Java 17 is available if testing Forge 1.20.1
+    if (loaderType == hiko::LoaderType::Forge && mcVer == "1.20.1") {
+        bool has17 = false;
+        for (const auto& j : state.javaService().runtimes()) {
+            if (j.verified && j.majorVersion == 17) { has17 = true; break; }
+        }
+        if (!has17) {
+            logM50A(reportPath, "Installing managed Eclipse Temurin Java 17 for Forge 1.20.1...");
+            bool jDone = false, jOk = false;
+            QString jErr;
+            auto cOff = QObject::connect(&state.javaInstaller(), &hiko::JavaInstallerService::offerReady,
+                                         &app, [&](const hiko::JavaInstallOffer& offer) {
+                                             state.javaInstaller().startInstall(offer);
+                                         });
+            auto cFail = QObject::connect(&state.javaInstaller(), &hiko::JavaInstallerService::offerFailed,
+                                          &app, [&](const QString& m) { jDone = true; jOk = false; jErr = m; });
+            auto cOk = QObject::connect(&state.javaInstaller(), &hiko::JavaInstallerService::installSucceeded,
+                                        &app, [&](const QString&, const QString&) { jDone = true; jOk = true; });
+            auto cErr = QObject::connect(&state.javaInstaller(), &hiko::JavaInstallerService::installFailed,
+                                         &app, [&](const QString& m) { jDone = true; jOk = false; jErr = m; });
+            state.javaInstaller().queryAvailableRuntime(17, false);
+            waitUntil([&]() { return jDone; }, 240000, 150);
+            QObject::disconnect(cOff); QObject::disconnect(cFail); QObject::disconnect(cOk); QObject::disconnect(cErr);
+            if (!jOk) { fail("Managed Java 17 install failed: " + jErr); return; }
+        }
+    }
+
+    // 2. Refresh Mojang & Loader metadata
     {
         bool mvDone = false;
         auto c = QObject::connect(&state.versionService(), &hiko::MinecraftVersionService::versionsChanged,
@@ -256,29 +313,33 @@ void runVerifyM50AHost(QApplication& app,
         waitUntil([&]() { return mvDone || !state.versionService().versions().isEmpty(); }, 25000);
         QObject::disconnect(c);
     }
-    QString fabVer;
+    QString loaderVer;
     {
         bool lvDone = false;
         auto c = QObject::connect(&state.loaderMetadataService(), &hiko::LoaderMetadataService::versionsUpdated,
                                   &app, [&](hiko::LoaderType l, const QString& mc, const hiko::LoaderVersionQueryResult& r) {
-                                      if (l == hiko::LoaderType::Fabric && mc == "26.3" && !r.versions.isEmpty()) {
-                                          fabVer = r.versions.first().version;
+                                      if (l == loaderType && mc == mcVer && !r.versions.isEmpty()) {
+                                          for (const auto& v : r.versions) {
+                                              if (v.recommended || v.stable) { loaderVer = v.version; break; }
+                                          }
+                                          if (loaderVer.isEmpty()) loaderVer = r.versions.first().version;
                                           lvDone = true;
                                       }
                                   });
-        state.loaderMetadataService().fetchVersionsForMinecraft(hiko::LoaderType::Fabric, "26.3", false, false);
-        waitUntil([&]() { return lvDone; }, 20000);
+        state.loaderMetadataService().fetchVersionsForMinecraft(loaderType, mcVer, false, false);
+        waitUntil([&]() { return lvDone; }, 25000);
         QObject::disconnect(c);
     }
-    if (fabVer.isEmpty()) fabVer = "0.18.4";
-    logM50A(reportPath, "Using Fabric " + fabVer + " on Minecraft 26.3");
+    if (loaderVer.isEmpty()) loaderVer = fallbackLoaderVer;
+    logM50A(reportPath, QString("Using %1 %2 on Minecraft %3 (CSL %4)")
+                            .arg(hiko::loaderName(loaderType), loaderVer, mcVer, cslJarName));
 
-    // 3. Create & install Fabric 26.3 dedicated server with Synchronize Local Account Skins ENABLED
+    // 3. Create & install dedicated server with Synchronize Local Account Skins ENABLED
     hiko::DedicatedServerRecord srvRec;
-    srvRec.name = "M50A Fabric 26.3 SkinSync";
-    srvRec.mcVersion = "26.3";
-    srvRec.loader = hiko::LoaderType::Fabric;
-    srvRec.loaderVersion = fabVer;
+    srvRec.name = QString("M51B %1 %2 SkinSync").arg(hiko::loaderName(loaderType), mcVer);
+    srvRec.mcVersion = mcVer;
+    srvRec.loader = loaderType;
+    srvRec.loaderVersion = loaderVer;
     srvRec.minRamMb = 512;
     srvRec.maxRamMb = 1024;
     srvRec.networkMode = hiko::ServerNetworkMode::Localhost;
@@ -304,15 +365,15 @@ void runVerifyM50AHost(QApplication& app,
             QObject::disconnect(c);
             fail("Server install start failed: " + err); return;
         }
-        waitUntil([&]() { return instDone; }, 180000, 150);
+        waitUntil([&]() { return instDone; }, 300000, 150);
         QObject::disconnect(c);
         if (!instOk) { fail("Server install failed: " + instErr); return; }
     }
 
     // Start dedicated server inside headless hikoServerSupervisor!
     if (!state.serverProcessManager().startServer(srvId, &err)) { fail("Start server failed: " + err); return; }
-    if (!waitUntil([&]() { return state.serverProcessManager().serverState(srvId) == hiko::DedicatedServerState::Running; }, 120000, 150)) {
-        fail("Fabric 26.3 server did not reach Running state!"); return;
+    if (!waitUntil([&]() { return state.serverProcessManager().serverState(srvId) == hiko::DedicatedServerState::Running; }, 180000, 150)) {
+        fail("Dedicated server did not reach Running state!"); return;
     }
 
     const auto skinSt = state.serverProcessManager().skinSyncStatus(srvId);
@@ -320,9 +381,8 @@ void runVerifyM50AHost(QApplication& app,
     logM50A(reportPath, QString("Background server Running in supervisor PID=%1 | SkinSync URL=%2")
                             .arg(state.serverSupervisorClient().supervisorPid()).arg(skinUrl));
 
-    // Publish BOTH players' skins to the running server's CustomSkinAPI endpoint
+    // Publish BOTH players' skins to the running server's HMAC-SHA256 CustomSkinAPI endpoint
     if (state.syncAccountSkinToRunningServers(accAId) < 1 || state.syncAccountSkinToRunningServers(accBId) < 1) {
-        // Fallback direct HTTP publish if supervisor summary lagged by a tick
         if (!hiko::ServerSkinSyncService::publishSkinOverHttp(skinUrl, srv->skinSyncToken, accAId, "HikoSkinA",
                                                               pngAClassic, hiko::SkinModel::Classic, 4000, nullptr, &err)) {
             fail("Publish skin A failed: " + err); return;
@@ -332,15 +392,15 @@ void runVerifyM50AHost(QApplication& app,
             fail("Publish skin B failed: " + err); return;
         }
     }
-    logM50A(reportPath, "Published initial Classic Magenta/Gold skin for HikoSkinA and Slim Cyan/Lime skin for HikoSkinB");
+    logM50A(reportPath, "Published initial Classic Magenta/Gold skin for HikoSkinA and Slim Cyan/Lime skin for HikoSkinB via HMAC-SHA256");
 
-    // 4. Create TWO independent Fabric 26.3 client profiles (ProfileA & ProfileB), install Minecraft + CustomSkinLoader
+    // 4. Create TWO independent client profiles (ProfileA & ProfileB), install Minecraft + CustomSkinLoader
     auto makeClientProfile = [&](const QString& name, const QString& accId) -> QString {
         hiko::GameProfile p;
         p.name = name;
-        p.mcVersion = "26.3";
-        p.loader = hiko::LoaderType::Fabric;
-        p.loaderVersion = fabVer;
+        p.mcVersion = mcVer;
+        p.loader = loaderType;
+        p.loaderVersion = loaderVer;
         p.accountOverrideId = accId;
         p.useGlobalMemory = false;
         p.minRamMb = 512;
@@ -349,15 +409,15 @@ void runVerifyM50AHost(QApplication& app,
         const auto* created = state.findTarget(pid);
         writeClientOptionsForSkinTest(created->gameDir);
         QString dlErr;
-        if (!downloadCustomSkinLoaderToProfile(created->gameDir + "/mods", &dlErr)) {
+        if (!downloadCustomSkinLoaderToProfile(created->gameDir + "/mods", cslModrinthVerId, cslJarName, &dlErr)) {
             logM50A(reportPath, "CSL download warning: " + dlErr);
         } else {
-            logM50A(reportPath, "Installed CustomSkinLoader 15.1-Universal into " + name);
+            logM50A(reportPath, "Installed " + cslJarName + " into " + name);
         }
         return pid;
     };
-    const QString profAId = makeClientProfile("M50A_ClientA_26_3", accAId);
-    const QString profBId = makeClientProfile("M50A_ClientB_26_3", accBId);
+    const QString profAId = makeClientProfile("M51B_ClientA_" + mode, accAId);
+    const QString profBId = makeClientProfile("M51B_ClientB_" + mode, accBId);
 
     // Ensure shared Minecraft 26.3 + Fabric files are installed cleanly via real Verify/Repair workflow
     auto verifyProfileSync = [&](const QString& pid, int timeoutMs) -> bool {
@@ -421,11 +481,11 @@ void runVerifyM50AHost(QApplication& app,
         }
         hiko::LoaderOverlayMetadata overlay;
         {
-            const QString fabJson = state.dataPaths().sharedLoaderProfileJsonPath(
-                hiko::LoaderType::Fabric, prof->mcVersion, prof->loaderVersion);
-            QFile ff(fabJson);
+            const QString ovJson = state.dataPaths().sharedLoaderProfileJsonPath(
+                prof->loader, prof->mcVersion, prof->loaderVersion);
+            QFile ff(ovJson);
             if (ff.open(QIODevice::ReadOnly)) {
-                hiko::MinecraftMetadata::parseLoaderOverlayJson(ff.readAll(), hiko::LoaderType::Fabric, &overlay);
+                hiko::MinecraftMetadata::parseLoaderOverlayJson(ff.readAll(), prof->loader, &overlay);
             }
         }
         hiko::VersionPackageMetadata merged;

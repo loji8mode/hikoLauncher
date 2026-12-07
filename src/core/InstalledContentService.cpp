@@ -459,10 +459,9 @@ bool InstalledContentService::isProfileLockedForModification(const QString& prof
         }
         return true;
     }
-    if (m_launcherService && m_launcherService->isRunningGame() &&
-        m_launcherService->activeProfileId() == profileId) {
+    if (m_launcherService && m_launcherService->isProfileLockedByRunningClient(profileId)) {
         if (reasonOut) {
-            *reasonOut = "This profile is currently running Minecraft. Close the game before modifying installed mods, packs, or worlds.";
+            *reasonOut = "This profile is currently running Minecraft (including any detached session). Close the game before modifying installed mods, packs, or worlds.";
         }
         return true;
     }

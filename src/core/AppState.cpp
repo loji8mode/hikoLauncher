@@ -272,14 +272,22 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
                 }
             });
     connect(m_serverSupervisorClient.get(), &ServerSupervisorClient::connectedToSupervisor,
-            this, [this](qint64, int) { emit serversChanged(); });
+            this, [this](qint64, int) {
+        if (m_backupService) {
+            m_backupService->recoverInterruptedBackups();
+        }
+        emit serversChanged();
+    });
     connect(m_serverSupervisorClient.get(), &ServerSupervisorClient::disconnectedFromSupervisor,
             this, [this](bool) { emit serversChanged(); });
     m_serverProcessManager->setSupervisorClient(m_serverSupervisorClient.get());
 
-    // Initialize native Backup & Recovery service + recover any interrupted backup temp files (Milestone 5.0B)
+    // Initialize native Backup & Recovery service + recover any interrupted backup/restore journals (Milestone 5.0B / 5.1B)
     m_backupService = std::make_unique<BackupService>(
         &m_database, &m_paths, &m_profileRepo, m_serverRepo.get(), m_serverProcessManager.get(), &m_settings, this);
+    m_backupService->setProfileRunningChecker([this](const QString& profileId) {
+        return m_launcherService.isProfileLockedByRunningClient(profileId);
+    });
     connect(m_backupService.get(), &BackupService::logMessage, this, &AppState::addLog);
     connect(m_backupService.get(), &BackupService::backupsChanged, this, &AppState::backupsChanged);
     if (m_database.isOpen()) {
@@ -591,6 +599,7 @@ void AppState::loadSettings() {
     m_settings.checkUpdatesOnStartup = s.value("general/checkUpdatesOnStartup", m_settings.checkUpdatesOnStartup).toBool();
     m_settings.rememberSelectedAccount = s.value("general/rememberAccount", m_settings.rememberSelectedAccount).toBool();
     m_settings.enableCustomLocalSkins = s.value("accounts/enableCustomLocalSkins", m_settings.enableCustomLocalSkins).toBool();
+    m_settings.experimentalVanillaSkins = s.value("accounts/experimentalVanillaSkins", m_settings.experimentalVanillaSkins).toBool();
     m_settings.rememberSelectedTarget = s.value("general/rememberTarget", m_settings.rememberSelectedTarget).toBool();
     m_settings.closeBehavior = static_cast<CloseBehavior>(
         s.value("general/closeBehavior", static_cast<int>(m_settings.closeBehavior)).toInt());
@@ -663,6 +672,7 @@ void AppState::saveSettings() {
     s.setValue("general/checkUpdatesOnStartup", m_settings.checkUpdatesOnStartup);
     s.setValue("general/rememberAccount", m_settings.rememberSelectedAccount);
     s.setValue("accounts/enableCustomLocalSkins", m_settings.enableCustomLocalSkins);
+    s.setValue("accounts/experimentalVanillaSkins", m_settings.experimentalVanillaSkins);
     s.setValue("general/rememberTarget", m_settings.rememberSelectedTarget);
     m_settings.backgroundModeEnabled = m_settings.tray.enableSystemTray;
     s.setValue("general/closeBehavior", static_cast<int>(m_settings.closeBehavior));

@@ -49,18 +49,24 @@ QString ServerSupervisorProtocol::metadataFilePathForDataRoot(const QString& dat
 }
 
 bool ServerSupervisorProtocol::ensureSecureRuntimeDir(const QString& runtimeDir, QString* errorOut) {
-    QDir d(runtimeDir);
-    if (!d.exists()) {
-        if (!d.mkpath(".")) {
-            if (errorOut) *errorOut = "Failed to create secure supervisor runtime directory: " + runtimeDir;
-            return false;
-        }
-    }
     const QByteArray native = QFile::encodeName(runtimeDir);
     struct stat st{};
     if (::lstat(native.constData(), &st) != 0) {
-        if (errorOut) *errorOut = "Failed to inspect runtime directory permissions.";
-        return false;
+        const QString parentDir = QFileInfo(runtimeDir).absolutePath();
+        if (!parentDir.isEmpty() && !QDir(parentDir).exists() && !QDir().mkpath(parentDir)) {
+            if (errorOut) *errorOut = "Failed to create parent runtime directory: " + parentDir;
+            return false;
+        }
+        // Atomic 0700 leaf creation avoids any temporary world-readable window in /tmp fallback
+        if (::mkdir(native.constData(), 0700) != 0 && errno != EEXIST) {
+            if (errorOut) *errorOut = QString("Failed to create secure supervisor runtime directory '%1': %2")
+                                          .arg(runtimeDir, QString::fromLocal8Bit(std::strerror(errno)));
+            return false;
+        }
+        if (::lstat(native.constData(), &st) != 0) {
+            if (errorOut) *errorOut = "Failed to inspect runtime directory permissions.";
+            return false;
+        }
     }
     if (!S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode)) {
         if (errorOut) *errorOut = "Refusing to use symlink or non-directory as supervisor runtime directory.";

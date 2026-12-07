@@ -1063,11 +1063,12 @@ bool LocalSkinService::fetchAndValidateSkinFromHttpsUrl(const QString& rawUrl, b
         if (immediateErrorOut) *immediateErrorOut = "Offline Mode is enabled. Import a local PNG file instead.";
         return false;
     }
-    const QUrl url(rawUrl.trimmed());
-    if (!url.isValid() || url.scheme().compare("https", Qt::CaseInsensitive) != 0 || url.host().trimmed().isEmpty()) {
-        if (immediateErrorOut) *immediateErrorOut = "Skin URL must be a valid https:// address.";
+    QString urlErr;
+    if (!DataPaths::isPublicRemoteHttpsUrl(rawUrl, &urlErr)) {
+        if (immediateErrorOut) *immediateErrorOut = urlErr;
         return false;
     }
+    const QUrl url(rawUrl.trimmed());
 
     cancelUrlFetch();
     m_urlBuffer.clear();
@@ -1096,7 +1097,16 @@ bool LocalSkinService::fetchAndValidateSkinFromHttpsUrl(const QString& rawUrl, b
         if (isCurrent) m_urlReply = nullptr;
         const auto err = reply->error();
         const QString errStr = reply->errorString();
-        if (isCurrent) m_urlBuffer.append(reply->readAll());
+        if (isCurrent) {
+            const QByteArray rem = reply->readAll();
+            if (m_urlBuffer.size() + rem.size() > kMaxSkinFileBytes) {
+                reply->deleteLater();
+                m_urlBuffer.clear();
+                emit urlSkinFailed("Downloaded skin exceeds 2 MB safety limit.");
+                return;
+            }
+            m_urlBuffer.append(rem);
+        }
         reply->deleteLater();
         if (!isCurrent) return;
 

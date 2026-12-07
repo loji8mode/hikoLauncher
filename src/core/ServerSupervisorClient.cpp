@@ -194,7 +194,14 @@ bool ServerSupervisorClient::sendRequestSync(const QString& cmd,
 }
 
 void ServerSupervisorClient::onSocketReadyRead() {
-    m_recvBuffer.append(m_socket.readAll());
+    constexpr qint64 kMaxRecvBufBytes = static_cast<qint64>(ServerSupervisorProtocol::kMaxFrameBytes) + 8;
+    const qint64 remaining = kMaxRecvBufBytes - m_recvBuffer.size();
+    if (remaining <= 0) {
+        emit logMessage(LogSeverity::Warning, "Supervisor", "IPC receive buffer exceeded maximum frame limit; disconnecting.");
+        m_socket.disconnectFromServer();
+        return;
+    }
+    m_recvBuffer.append(m_socket.read(remaining));
     QVector<QJsonObject> frames;
     QString err;
     if (!ServerSupervisorProtocol::extractFrames(m_recvBuffer, frames, &err)) {
