@@ -1731,22 +1731,80 @@ QWidget* SettingsPage::buildUpdatesPage() {
     auto* w = new QWidget(this);
     auto* lay = new QVBoxLayout(w);
     lay->setContentsMargins(0, 0, 8, 0);
-    auto* sec = new SettingsSection("hikoLauncher Updates (§37)", "In-place update flow — asks before opening the main GUI and continues seamlessly.", w);
+    auto* sec = new SettingsSection(
+        "Secure Automatic Launcher Updates (Milestone 5.0)",
+        "Cryptographically signed Ed25519 release verification, atomic dual-binary replacement (GUI + supervisor), and automatic rollback.",
+        w);
 
-    auto* chan = new QComboBox(sec); chan->addItems({"Stable", "Beta / Preview"});
-    sec->addRow("Update Channel", "Select release channel for future self-updates.", chan);
+    const auto installMode = LauncherUpdateService::detectInstallationMode();
+    auto* verLbl = new QLabel(
+        QString("v%1  •  Install Mode: %2  •  Production Signing Key: %3")
+            .arg(LauncherUpdateService::currentLauncherVersion(),
+                 launcherInstallModeName(installMode),
+                 m_state->launcherUpdateService().isProductionSigningConfigured()
+                     ? QStringLiteral("Configured (Ed25519)")
+                     : QStringLiteral("Unconfigured (awaiting maintainer release key)")),
+        sec);
+    verLbl->setObjectName("SecondaryText");
+    verLbl->setWordWrap(true);
+    sec->addRow("Current Installation", "Package-managed installations (Arch pacman/AUR, Flatpak) defer cleanly to the package manager.", verLbl);
 
-    auto* autoChk = new QCheckBox("Check for updates on startup", sec);
-    autoChk->setChecked(m_state->settings().checkUpdatesOnStartup);
-    connect(autoChk, &QCheckBox::toggled, this, [this](bool v) {
-        m_state->settings().checkUpdatesOnStartup = v; m_state->notifySettingsChanged();
+    auto* chan = new QComboBox(sec);
+    chan->addItems({"Stable", "Beta", "Development"});
+    const int cIdx = chan->findText(m_state->settings().updates.channel, Qt::MatchFixedString);
+    chan->setCurrentIndex(cIdx >= 0 ? cIdx : 0);
+    connect(chan, &QComboBox::currentTextChanged, this, [this](const QString& t) {
+        m_state->settings().updates.channel = t;
+        m_state->settings().updateChannel = t;
+        m_state->notifySettingsChanged();
     });
-    sec->addRow("Startup Check", "When an update is ready, asks before loading the full main window.", autoChk);
+    sec->addRow("Release Channel", "Select Stable, Beta, or Development (explicit opt-in).", chan);
 
-    auto* checkNow = new QPushButton("Preview Update Dialog (Mock)...", sec);
-    checkNow->setObjectName("PrimaryBtn");
-    connect(checkNow, &QPushButton::clicked, this, &SettingsPage::openUpdateDialogRequested);
-    sec->addRow("Manual Update Check", "Current version: 0.1.0-gui-prototype (No real self-update yet).", checkNow);
+    auto* autoChk = new QCheckBox("Check for signed updates before opening main GUI", sec);
+    autoChk->setChecked(m_state->settings().updates.autoCheckBeforeGui);
+    connect(autoChk, &QCheckBox::toggled, this, [this](bool v) {
+        m_state->settings().updates.autoCheckBeforeGui = v;
+        m_state->settings().checkUpdatesOnStartup = v;
+        m_state->notifySettingsChanged();
+    });
+    sec->addRow("Pre-GUI Update Check", "Never interrupts active Minecraft games or background dedicated servers.", autoChk);
+
+    auto* autoInst = new QCheckBox("Automatically apply verified updates and continue into updated launcher", sec);
+    autoInst->setChecked(m_state->settings().updates.autoInstallUpdates);
+    connect(autoInst, &QCheckBox::toggled, this, [this](bool v) {
+        m_state->settings().updates.autoInstallUpdates = v;
+        m_state->notifySettingsChanged();
+    });
+    sec->addRow("Automatic Install", "Applies only Ed25519-signed releases matching Linux x86_64 with downgrade protection.", autoInst);
+
+    auto* statusLbl = new QLabel("Ready — unsigned or unverified updates are strictly refused.", sec);
+    statusLbl->setObjectName("SecondaryText");
+    statusLbl->setWordWrap(true);
+    sec->addRow("Update Status", "Checks official GitHub release manifests over HTTPS.", statusLbl);
+
+    auto* btnRow = new QWidget(sec);
+    auto* btnLay = new QHBoxLayout(btnRow);
+    btnLay->setContentsMargins(0, 0, 0, 0);
+    btnLay->setSpacing(8);
+    auto* checkNowBtn = new QPushButton("Check for Updates Now", btnRow);
+    checkNowBtn->setObjectName("PrimaryBtn");
+    auto* clearSkipBtn = new QPushButton("Clear Skipped Version", btnRow);
+    clearSkipBtn->setEnabled(!m_state->settings().updates.skippedVersion.isEmpty());
+    btnLay->addWidget(checkNowBtn);
+    btnLay->addWidget(clearSkipBtn);
+    btnLay->addStretch();
+    sec->addRow("Actions", "Inspect latest signed release status without modifying running games or servers.", btnRow);
+
+    connect(checkNowBtn, &QPushButton::clicked, this, [this, statusLbl]() {
+        const auto res = m_state->launcherUpdateService().checkForUpdatesSync();
+        statusLbl->setText(res.statusSummary.isEmpty() ? res.errorMessage : res.statusSummary);
+    });
+    connect(clearSkipBtn, &QPushButton::clicked, this, [this, clearSkipBtn, statusLbl]() {
+        m_state->settings().updates.skippedVersion.clear();
+        m_state->notifySettingsChanged();
+        clearSkipBtn->setEnabled(false);
+        statusLbl->setText("Cleared skipped version preference.");
+    });
 
     lay->addWidget(sec);
     lay->addStretch();

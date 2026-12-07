@@ -12,6 +12,7 @@ set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Svg Sql Network)
+find_package(OpenSSL REQUIRED)
 find_package(ZLIB REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(MINIZIP REQUIRED IMPORTED_TARGET minizip)
@@ -113,6 +114,8 @@ set(HIKO_CORE_SOURCES
     src/core/ServerSkinSyncService.cpp
     src/core/BackupService.h
     src/core/BackupService.cpp
+    src/core/LauncherUpdateService.h
+    src/core/LauncherUpdateService.cpp
     src/core/ServerSupervisorProtocol.h
     src/core/ServerSupervisorProtocol.cpp
     src/core/ServerSupervisorClient.h
@@ -200,7 +203,7 @@ set(HIKO_GUI_SOURCES
 )
 
 add_library(hiko_core STATIC ${HIKO_CORE_SOURCES})
-target_link_libraries(hiko_core PUBLIC Qt6::Core Qt6::Sql Qt6::Network ZLIB::ZLIB PkgConfig::MINIZIP)
+target_link_libraries(hiko_core PUBLIC Qt6::Core Qt6::Sql Qt6::Network OpenSSL::Crypto ZLIB::ZLIB PkgConfig::MINIZIP)
 target_include_directories(hiko_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_options(hiko_core PRIVATE -Wall -Wextra)
 

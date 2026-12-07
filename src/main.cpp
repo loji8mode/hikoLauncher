@@ -178,6 +178,27 @@ int main(int argc, char* argv[]) {
         upd.exec();
     }
 
+    // Pre-GUI signed automatic update check & seamless re-execution (§18, §20)
+    // Runs before opening MainWindow ONLY when enabled and a signing public key is provisioned (0 ms when unconfigured).
+    if (!state.isOfflineMode()
+        && state.settings().updates.autoCheckBeforeGui
+        && state.settings().updates.autoInstallUpdates
+        && state.launcherUpdateService().isProductionSigningConfigured()) {
+        const auto chk = state.launcherUpdateService().checkForUpdatesSync(QString(), 5000, false);
+        if (chk.ok && chk.signatureVerified && chk.updateAvailable && !chk.skippedByUser && !chk.deferredPackageManager) {
+            const QString installDir = QFileInfo(QCoreApplication::applicationFilePath()).absolutePath();
+            const auto appRes = state.launcherUpdateService().applyVerifiedUpdateSync(
+                chk.manifest, installDir, false, false);
+            if (appRes.ok && appRes.readyForReexec && !appRes.newExecutablePath.isEmpty()) {
+                QStringList relaunchArgs = app.arguments();
+                if (!relaunchArgs.isEmpty()) relaunchArgs.removeFirst();
+                if (QProcess::startDetached(appRes.newExecutablePath, relaunchArgs)) {
+                    return 0; // Continue seamlessly into the updated launcher executable!
+                }
+            }
+        }
+    }
+
     hiko::MainWindow win(&state, &themeManager);
     win.show();
 

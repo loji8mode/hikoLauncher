@@ -40,6 +40,7 @@
 #include "core/ServerModClassifier.h"
 #include "core/ServerSkinSyncService.h"
 #include "core/BackupService.h"
+#include "core/LauncherUpdateService.h"
 #include "core/ServerProcessManager.h"
 #include "core/ServerRepository.h"
 #include "core/ServerSupervisorClient.h"
@@ -8412,6 +8413,140 @@ versionRange="*"
               "Blocked unsafe restoration of 26.3 world into older 1.20.1 profile without explicit override");
     }
 
-    std::cout << "hiko_models_test PASSED (all 160 Milestone 2.0–5.0B suites verified)\n";
+    // 161. Secure Ed25519 Signed Update Manifest Verification & Rejection Matrix (§20, §22)
+    {
+        const auto kp = hiko::LauncherUpdateService::generateEphemeralTestEd25519Keypair();
+        const auto kpWrong = hiko::LauncherUpdateService::generateEphemeralTestEd25519Keypair();
+        CHECK(kp.ok && kpWrong.ok, "Generated ephemeral Ed25519 test keypairs via OpenSSL EVP_PKEY");
+        CHECK(hiko::LauncherUpdateService::configuredProductionPublicKeyPem().isEmpty(),
+              "Production signing key intentionally unconfigured until maintainer provisions offline release key");
+
+        auto makeSignedEnvelope = [&](const QJsonObject& payload, const QByteArray& privPem) {
+            const QByteArray raw = QJsonDocument(payload).toJson(QJsonDocument::Compact);
+            const QByteArray sig = hiko::LauncherUpdateService::signPayloadEd25519(raw, privPem);
+            QJsonObject env;
+            env["payloadRaw"] = QString::fromUtf8(raw);
+            env["signature"] = QString::fromLatin1(sig.toBase64());
+            return QJsonDocument(env).toJson(QJsonDocument::Compact);
+        };
+
+        QJsonObject good;
+        good["version"] = "0.6.0";
+        good["channel"] = "Stable";
+        good["os"] = "linux";
+        good["arch"] = "x86_64";
+        good["artifactUrl"] = "https://github.com/loji8mode/hikoLauncher/releases/download/v0.6.0/hiko.zip";
+        good["artifactSha256"] = QString(64, 'a');
+        good["artifactSizeBytes"] = 4096;
+        good["supervisorProtocolVersion"] = 1;
+
+        const QByteArray goodEnv = makeSignedEnvelope(good, kp.privateKeyPem);
+        const auto okMan = hiko::LauncherUpdateService::parseAndVerifyManifest(
+            goodEnv, kp.publicKeyPem, "0.5.0", "Stable", "linux", "x86_64");
+        CHECK(okMan.valid && okMan.version == "0.6.0", "Valid Ed25519-signed Linux x86_64 manifest verified");
+
+        // Reject wrong signature (signed by untrusted key)
+        const auto badSig = hiko::LauncherUpdateService::parseAndVerifyManifest(
+            makeSignedEnvelope(good, kpWrong.privateKeyPem), kp.publicKeyPem, "0.5.0", "Stable", "linux", "x86_64");
+        CHECK(!badSig.valid, "Rejected manifest signed by untrusted Ed25519 key");
+
+        // Reject wrong architecture
+        QJsonObject arm = good; arm["arch"] = "aarch64";
+        CHECK(!hiko::LauncherUpdateService::parseAndVerifyManifest(
+                  makeSignedEnvelope(arm, kp.privateKeyPem), kp.publicKeyPem, "0.5.0", "Stable", "linux", "x86_64").valid,
+              "Rejected manifest targeting wrong CPU architecture");
+
+        // Reject unexpected downgrade (0.4.2 < 0.5.0)
+        QJsonObject down = good; down["version"] = "0.4.2";
+        CHECK(!hiko::LauncherUpdateService::parseAndVerifyManifest(
+                  makeSignedEnvelope(down, kp.privateKeyPem), kp.publicKeyPem, "0.5.0", "Stable", "linux", "x86_64").valid,
+              "Rejected signed downgrade from v0.5.0 to v0.4.2");
+
+        // Reject insecure HTTP artifact URL
+        QJsonObject httpArt = good; httpArt["artifactUrl"] = "http://insecure.example/hiko.zip";
+        CHECK(!hiko::LauncherUpdateService::parseAndVerifyManifest(
+                  makeSignedEnvelope(httpArt, kp.privateKeyPem), kp.publicKeyPem, "0.5.0", "Stable", "linux", "x86_64").valid,
+              "Rejected insecure non-HTTPS artifact URL");
+    }
+
+    // 162. Atomic Dual-Binary Update Apply, Checksum Tamper Rejection, Deferral & Automatic Rollback (§19, §22)
+    {
+        QTemporaryDir d;
+        QTemporaryDir installDir;
+        const QString guiPath = installDir.filePath("hikoLauncher");
+        const QString supPath = installDir.filePath("hikoServerSupervisor");
+        { QFile f(guiPath); CHECK(f.open(QIODevice::WriteOnly), "old gui"); f.write("OLD_GUI_V050"); }
+        { QFile f(supPath); CHECK(f.open(QIODevice::WriteOnly), "old sup"); f.write("OLD_SUP_V050"); }
+
+        // Build real signed update ZIP containing BOTH hikoLauncher + hikoServerSupervisor
+        const QString bundleZip = d.filePath("update-0.6.0.zip");
+        CHECK(hiko::ContentArchiveReader::createZipFromEntries(
+                  bundleZip,
+                  {{"hikoLauncher", QByteArray("NEW_GUI_V060")},
+                   {"hikoServerSupervisor", QByteArray("NEW_SUP_V060")}},
+                  {}),
+              "Created test dual-binary update ZIP");
+        QFile bf(bundleZip);
+        CHECK(bf.open(QIODevice::ReadOnly), "open bundle");
+        const QString bundleSha = QString::fromLatin1(QCryptographicHash::hash(bf.readAll(), QCryptographicHash::Sha256).toHex());
+        const qint64 bundleSize = bf.size();
+        bf.close();
+
+        const auto kp = hiko::LauncherUpdateService::generateEphemeralTestEd25519Keypair();
+        QJsonObject payload;
+        payload["version"] = "0.6.0";
+        payload["channel"] = "Stable";
+        payload["os"] = "linux";
+        payload["arch"] = "x86_64";
+        payload["artifactUrl"] = QUrl::fromLocalFile(bundleZip).toString();
+        payload["artifactSha256"] = bundleSha;
+        payload["artifactSizeBytes"] = bundleSize;
+        payload["supervisorProtocolVersion"] = hiko::ServerSupervisorProtocol::kProtocolVersion;
+        const QByteArray raw = QJsonDocument(payload).toJson(QJsonDocument::Compact);
+        QJsonObject env;
+        env["payloadRaw"] = QString::fromUtf8(raw);
+        env["signature"] = QString::fromLatin1(hiko::LauncherUpdateService::signPayloadEd25519(raw, kp.privateKeyPem).toBase64());
+
+        hiko::AppState st(d.path(), false);
+        st.launcherUpdateService().setTestTrustedPublicKeyPem(kp.publicKeyPem);
+        const auto chk = st.launcherUpdateService().checkSignedManifestBytes(
+            QJsonDocument(env).toJson(QJsonDocument::Compact), true, guiPath);
+        CHECK(chk.ok && chk.signatureVerified && chk.updateAvailable, "Verified isolated signed update available");
+
+        // 1. Package-managed path (/usr/bin/hikoLauncher) defers cleanly to package manager
+        const auto pkgChk = st.launcherUpdateService().checkSignedManifestBytes(
+            QJsonDocument(env).toJson(QJsonDocument::Compact), true, "/usr/bin/hikoLauncher");
+        CHECK(pkgChk.ok && pkgChk.deferredPackageManager, "Package-managed /usr/bin installation respects pacman/AUR ownership");
+
+        // 2. Running game defers update cleanly without interrupting gameplay!
+        const auto defRes = st.launcherUpdateService().applyVerifiedUpdateSync(chk.manifest, installDir.path(), true, true);
+        CHECK(!defRes.ok && defRes.deferredRunningProcesses, "Active running game deferred update safely");
+
+        // 3. Insufficient disk space aborts cleanly
+        const auto lowDisk = st.launcherUpdateService().applyVerifiedUpdateSync(chk.manifest, installDir.path(), false, true, 1024);
+        CHECK(!lowDisk.ok, "Insufficient storage aborted update safely");
+
+        // 4. Simulated post-install startup health failure -> AUTOMATIC ROLLBACK restores OLD_GUI_V050 + OLD_SUP_V050!
+        const auto rbRes = st.launcherUpdateService().applyVerifiedUpdateSync(chk.manifest, installDir.path(), false, true, -1, true);
+        CHECK(!rbRes.ok && rbRes.rolledBack, "Post-install health failure triggered automatic rollback");
+        { QFile f(guiPath); CHECK(f.open(QIODevice::ReadOnly) && f.readAll() == "OLD_GUI_V050", "Rollback restored exact old GUI binary"); }
+        { QFile f(supPath); CHECK(f.open(QIODevice::ReadOnly) && f.readAll() == "OLD_SUP_V050", "Rollback restored exact old Supervisor binary"); }
+
+        // 5. Real atomic apply succeeds, replaces BOTH binaries, creates pre-update DB snapshot, and confirms health!
+        const auto okApply = st.launcherUpdateService().applyVerifiedUpdateSync(chk.manifest, installDir.path(), false, true);
+        CHECK(okApply.ok && okApply.readyForReexec && !okApply.dbBackupArchivePath.isEmpty(),
+              "Atomic signed update replaced BOTH binaries & created pre-update DB backup");
+        { QFile f(guiPath); CHECK(f.open(QIODevice::ReadOnly) && f.readAll() == "NEW_GUI_V060", "Updated GUI binary in place"); }
+        { QFile f(supPath); CHECK(f.open(QIODevice::ReadOnly) && f.readAll() == "NEW_SUP_V060", "Updated Supervisor binary in place"); }
+        CHECK(st.launcherUpdateService().confirmPostUpdateStartupHealthy(), "Post-update health confirmed cleanly");
+
+        // 6. Checksum mismatch rejected BEFORE touching binaries!
+        hiko::SignedUpdateManifest badHashMan = chk.manifest;
+        badHashMan.artifactSha256 = QString(64, 'f');
+        const auto badHashRes = st.launcherUpdateService().applyVerifiedUpdateSync(badHashMan, installDir.path(), false, true);
+        CHECK(!badHashRes.ok, "Artifact SHA-256 mismatch rejected before extraction");
+    }
+
+    std::cout << "hiko_models_test PASSED (all 162 Milestone 2.0–5.0C suites verified)\n";
     return 0;
 }

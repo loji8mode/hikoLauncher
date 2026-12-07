@@ -27,6 +27,7 @@
 #include "ServerSupervisorClient.h"
 #include "ZeroTierService.h"
 #include "BackupService.h"
+#include "LauncherUpdateService.h"
 
 #include <QObject>
 #include <QSettings>
@@ -118,6 +119,8 @@ public:
     const ServerCompatibilityService& serverCompatibilityService() const { return *m_serverCompatService; }
     BackupService& backupService() { return *m_backupService; }
     const BackupService& backupService() const { return *m_backupService; }
+    LauncherUpdateService& launcherUpdateService() { return *m_launcherUpdateService; }
+    const LauncherUpdateService& launcherUpdateService() const { return *m_launcherUpdateService; }
     const QVector<DedicatedServerRecord>& dedicatedServers() const { return m_serverRepo->servers(); }
     void stopAllDedicatedServersGracefully(int maxWaitMs = 15000);
 
@@ -314,6 +317,7 @@ private:
     ZeroTierService m_zeroTierService;
     std::unique_ptr<ServerCompatibilityService> m_serverCompatService;
     std::unique_ptr<BackupService> m_backupService;
+    std::unique_ptr<LauncherUpdateService> m_launcherUpdateService;
     QTimer m_scheduledBackupTimer;
 
     SystemProbeInfo m_systemInfo;

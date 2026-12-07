@@ -287,6 +287,13 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
     }
     m_backupService->recoverInterruptedBackups();
 
+    // Initialize secure Ed25519 launcher updater + recover/confirm post-update startup health (Milestone 5.0C)
+    m_launcherUpdateService = std::make_unique<LauncherUpdateService>(
+        &m_paths, m_backupService.get(), m_serverProcessManager.get(), &m_settings, this);
+    connect(m_launcherUpdateService.get(), &LauncherUpdateService::logMessage, this, &AppState::addLog);
+    m_launcherUpdateService->recoverInterruptedUpdateOnStartup();
+    m_launcherUpdateService->confirmPostUpdateStartupHealthy();
+
     // Opt-in scheduled backups timer (fires only when user explicitly enables autoBackupEnabled, §14)
     m_scheduledBackupTimer.setInterval(15 * 60 * 1000); // Check every 15 min when enabled (0 overhead when disabled)
     connect(&m_scheduledBackupTimer, &QTimer::timeout, this, [this]() {
