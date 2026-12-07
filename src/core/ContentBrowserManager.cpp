@@ -1,6 +1,7 @@
 #include "ContentBrowserManager.h"
 
 #include <QDateTime>
+#include <QMetaObject>
 #include <QSqlQuery>
 #include <algorithm>
 
@@ -20,24 +21,24 @@ ContentBrowserManager::ContentBrowserManager(Database* db,
       m_registry(paths, &m_cache, this),
       m_installService(db, paths, profileRepo, contentService, this),
       m_transactionService(db, paths, profileRepo, contentService, &m_installService, this) {
-    // Register all supported Milestone 3.0 providers
+    // Modrinth is the primary native online catalog; GitHub/GitLab/DirectUrl are explicit-URL only.
     auto* mr = new ModrinthProvider(&m_cache, &m_registry);
-    auto* cf = new CurseForgeProvider(&m_cache, &m_registry);
     auto* gh = new GitHubProvider(&m_cache, &m_registry);
     auto* gl = new GitLabProvider(&m_cache, &m_registry);
     auto* du = new DirectUrlProvider(&m_registry);
 
     m_registry.registerProvider(mr);
-    m_registry.registerProvider(cf);
     m_registry.registerProvider(gh);
     m_registry.registerProvider(gl);
     m_registry.registerProvider(du);
 
     wireProviderSignals(mr);
-    wireProviderSignals(cf);
     wireProviderSignals(gh);
     wireProviderSignals(gl);
     wireProviderSignals(du);
+
+    m_searchDeadlineTimer.setSingleShot(true);
+    connect(&m_searchDeadlineTimer, &QTimer::timeout, this, &ContentBrowserManager::onSearchDeadlineExpired);
 
     connect(&m_registry, &ContentProviderRegistry::logMessage, this, &ContentBrowserManager::logMessage);
     connect(&m_installService, &ContentInstallService::logMessage, this, &ContentBrowserManager::logMessage);
@@ -92,16 +93,19 @@ quint64 ContentBrowserManager::search(const ProviderSearchQuery& query) {
         res.requestId = reqId;
         res.query = m_pendingQuery;
         res.ok = false;
-        res.errorMessage = "No search-capable content providers are currently enabled and configured. Enable Modrinth or configure CurseForge in Settings -> Content Sources.";
-        emit unifiedSearchFinished(res);
+        res.terminalState = SearchTerminalState::Failed;
+        res.errorMessage = "Modrinth content provider is currently disabled. Re-enable Modrinth in Settings -> Content Sources.";
+        m_activeRequestId = 0;
+        emitTerminalResultQueued(res);
         return reqId;
     }
 
-    // Register all pending provider IDs BEFORE calling search() because synchronous
-    // cache hits or error emissions may invoke onProviderSearchFinished immediately!
+    // Register all pending provider IDs and start bounded overall search deadline BEFORE dispatching
     for (IContentProvider* p : targets) {
         m_pendingProviders.insert(static_cast<int>(p->id()));
     }
+    m_searchDeadlineTimer.start(m_searchDeadlineMs);
+
     for (IContentProvider* p : targets) {
         if (m_activeRequestId != reqId) break;
         p->search(m_pendingQuery);
@@ -111,14 +115,44 @@ quint64 ContentBrowserManager::search(const ProviderSearchQuery& query) {
 }
 
 void ContentBrowserManager::cancelSearch() {
+    m_searchDeadlineTimer.stop();
     m_activeRequestId = 0;
     m_pendingProviders.clear();
     m_receivedPages.clear();
-    for (ProviderId pid : {ProviderId::Modrinth, ProviderId::CurseForge, ProviderId::GitHub, ProviderId::GitLab, ProviderId::DirectUrl}) {
+    for (ProviderId pid : {ProviderId::Modrinth, ProviderId::GitHub, ProviderId::GitLab, ProviderId::DirectUrl}) {
         if (auto* p = m_registry.provider(pid)) {
             p->cancelSearch();
         }
     }
+}
+
+void ContentBrowserManager::onSearchDeadlineExpired() {
+    if (m_activeRequestId == 0 || m_pendingProviders.isEmpty()) return;
+    const quint64 timedOutId = m_activeRequestId;
+    const QSet<int> stillPending = m_pendingProviders;
+    for (int pidInt : stillPending) {
+        const auto pid = static_cast<ProviderId>(pidInt);
+        if (auto* p = m_registry.provider(pid)) {
+            p->cancelSearch();
+        }
+        ProviderSearchPage tp;
+        tp.providerId = pid;
+        tp.requestId = timedOutId;
+        tp.ok = false;
+        tp.timedOut = true;
+        tp.errorMessage = QString("%1 request timed out after %2 seconds. Check your internet connection and click Retry.")
+                              .arg(providerDisplayName(pid))
+                              .arg(qMax(1, m_searchDeadlineMs / 1000));
+        m_receivedPages.push_back(tp);
+    }
+    m_pendingProviders.clear();
+    finalizePendingSearch();
+}
+
+void ContentBrowserManager::emitTerminalResultQueued(const UnifiedSearchResult& res) {
+    QMetaObject::invokeMethod(this, [this, res]() {
+        emit unifiedSearchFinished(res);
+    }, Qt::QueuedConnection);
 }
 
 void ContentBrowserManager::onProviderSearchFinished(const ProviderSearchPage& page) {
@@ -139,12 +173,17 @@ void ContentBrowserManager::onProviderSearchFinished(const ProviderSearchPage& p
 }
 
 void ContentBrowserManager::finalizePendingSearch() {
+    m_searchDeadlineTimer.stop();
+
     UnifiedSearchResult res;
     res.requestId = m_activeRequestId;
     res.query = m_pendingQuery;
+    m_activeRequestId = 0;
 
     int okCount = 0;
     int allCachedCount = 0;
+    int timedOutCount = 0;
+    int unsupportedCount = 0;
     QVector<RemoteProjectSummary> combined;
     QStringList hardErrors;
 
@@ -161,6 +200,12 @@ void ContentBrowserManager::finalizePendingSearch() {
         }
         if (p.rateLimited) {
             res.anyRateLimited = true;
+        }
+        if (p.unsupported) {
+            ++unsupportedCount;
+        }
+        if (p.timedOut) {
+            ++timedOutCount;
         }
         if (p.ok) {
             ++okCount;
@@ -187,16 +232,37 @@ void ContentBrowserManager::finalizePendingSearch() {
             res.providerNotices << QString("%1 unavailable: %2").arg(pname, cleanErr);
         }
     }
+    m_receivedPages.clear();
 
     // Conservative cross-provider identity grouping (ONLY on verified links / identical normalized source repo URL)
     res.items = CanonicalIdentityMatcher::mergeVerifiedMultiSource(combined, &m_cache);
     res.ok = (okCount > 0);
     res.fromCache = (okCount > 0 && allCachedCount == okCount);
-    if (!res.ok && !hardErrors.isEmpty()) {
+    res.timedOut = (!res.ok && timedOutCount > 0);
+    res.unsupported = (unsupportedCount > 0 && res.items.isEmpty());
+
+    if (res.cancelled && okCount == 0 && hardErrors.isEmpty()) {
+        res.terminalState = SearchTerminalState::Cancelled;
+    } else if (res.timedOut) {
+        res.terminalState = SearchTerminalState::TimedOut;
         res.errorMessage = hardErrors.join(" | ");
+    } else if (res.unsupported && okCount == 0) {
+        res.terminalState = SearchTerminalState::Unsupported;
+        if (!hardErrors.isEmpty()) res.errorMessage = hardErrors.join(" | ");
+    } else if (!res.ok) {
+        res.terminalState = SearchTerminalState::Failed;
+        res.errorMessage = hardErrors.isEmpty() ? QStringLiteral("Content search failed.") : hardErrors.join(" | ");
+    } else if (res.unsupported) {
+        res.terminalState = SearchTerminalState::Unsupported;
+    } else if (res.items.isEmpty()) {
+        res.terminalState = SearchTerminalState::Empty;
+    } else {
+        res.terminalState = SearchTerminalState::Success;
     }
 
-    emit unifiedSearchFinished(res);
+    // Always deliver asynchronously via QueuedConnection so synchronous cache hits / unsupported
+    // responses NEVER arrive before callers capture the returned requestId!
+    emitTerminalResultQueued(res);
 }
 
 void ContentBrowserManager::fetchProjectDetails(ProviderId pid, const QString& projectId, bool bypassCache) {
@@ -230,7 +296,7 @@ void ContentBrowserManager::testProviderConnection(ProviderId pid) {
         res.providerId = pid;
         res.ok = false;
         res.resultingState = ProviderRuntimeState::NotImplemented;
-        res.message = QString("%1 is not implemented in v0.5.1.").arg(providerDisplayName(pid));
+        res.message = QString("%1 is not implemented in v0.5.2.").arg(providerDisplayName(pid));
         emit connectionTestFinished(res);
         return;
     }

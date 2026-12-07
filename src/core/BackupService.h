@@ -3,6 +3,7 @@
 #include "DataPaths.h"
 #include "Database.h"
 #include "Models.h"
+#include "TaskManager.h"
 #include "ProfileRepository.h"
 #include "ServerModels.h"
 #include "ServerProcessManager.h"
@@ -193,6 +194,7 @@ public:
 
     // Optional callback to block overwriting a client profile currently locked by a running/detached Minecraft JVM
     void setProfileRunningChecker(std::function<bool(const QString&)> fn) { m_isProfileRunningFn = std::move(fn); }
+    void setTaskManager(TaskManager* tm) { m_taskManager = tm; }
 
     // Enforce retentionCount & maxStorageMb for destination directory
     int applyRetentionPolicy(BackupScope scope, const QString& targetId);
@@ -233,6 +235,7 @@ private:
     QVector<BackupRecord> m_backups;
     std::atomic<bool> m_cancelRequested{false};
     std::function<bool(const QString&)> m_isProfileRunningFn;
+    TaskManager* m_taskManager = nullptr;
 };
 
 } // namespace hiko

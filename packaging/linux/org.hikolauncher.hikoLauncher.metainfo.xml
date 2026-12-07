@@ -25,6 +25,11 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.5.2" date="2026-12-07">
+      <description>
+        <p>v0.5.2 Release Cleanup &amp; Stability: Removed CurseForge scraping and API-key UI clutter in favor of a focused Modrinth catalog plus a compact CurseForge website button, fixed indefinite Browse loading with strict search generation tracking and bounded timeouts, silenced routine hide-to-tray notifications on Minecraft launch, enabled direct one-click compatible mod installation with automatic required dependency resolution, removed all remaining prototype/mock elements, and shipped a real application-wide Download &amp; Task Queue.</p>
+      </description>
+    </release>
     <release version="0.5.1" date="2026-12-07">
       <description>
         <p>Milestone 5.1 Public Release: Full security audit and hardening (HMAC-SHA256 per-player skin sync authorization, WAL-safe database backups, updater/archive hardening), verified 4-loader multiplayer skins (Fabric 26.3, Fabric 1.21.1, Forge 1.20.1, NeoForge 1.21.1), individual provider icon badges, native libxml2 HTML sanitization, non-destructive XDG data-root handling, and Linux distribution packages.</p>

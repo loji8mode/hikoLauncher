@@ -19,7 +19,7 @@ ServerSupervisorDaemon::ServerSupervisorDaemon(const QString& customDataRoot,
       m_autoExitWhenIdle(autoExitWhenIdle),
       m_idleExitSeconds(qMax(2, idleExitSeconds)),
       m_paths(customDataRoot) {
-    m_sysInfo = MockData::probeSystemReadOnly();
+    m_sysInfo = SystemProbe::probeReadOnly();
     m_idleExitTimer.setSingleShot(true);
     connect(&m_idleExitTimer, &QTimer::timeout, this, [this]() {
         if (m_autoExitWhenIdle && runningServerCount() == 0 && m_clients.isEmpty()) {

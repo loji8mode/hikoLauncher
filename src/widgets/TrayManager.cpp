@@ -150,34 +150,6 @@ void TrayManager::refreshState() {
     updateToolTip();
 }
 
-void TrayManager::showAutoHideNotice(const QString& profileName) {
-    if (!isActive() || !QSystemTrayIcon::supportsMessages()) return;
-    m_tray->showMessage(
-        "hikoLauncher hidden to system tray",
-        QString("Minecraft (%1) is running. Click the hikoLauncher tray icon to reopen.")
-            .arg(profileName.isEmpty() ? QStringLiteral("Game") : profileName),
-        QSystemTrayIcon::Information, 3000);
-}
-
-void TrayManager::showBackgroundNotice() {
-    if (!isActive() || !QSystemTrayIcon::supportsMessages()) return;
-    const int runningSrv = m_state ? m_state->runningServerCount() : 0;
-    const int runningGames = m_state ? m_state->launcherService().runningGameCount() : 0;
-    QString msg;
-    if (runningGames > 0 && runningSrv > 0) {
-        msg = QString("%1 game(s) and %2 local server(s) remain active. Click the tray icon to reopen.")
-                  .arg(runningGames).arg(runningSrv);
-    } else if (runningSrv > 0) {
-        msg = QString("%1 local server(s) remain active in the background. Click the tray icon to reopen.")
-                  .arg(runningSrv);
-    } else if (runningGames > 0) {
-        msg = QString("%1 Minecraft game(s) remain active. Click the tray icon to reopen.").arg(runningGames);
-    } else {
-        msg = QStringLiteral("hikoLauncher is running in the system tray. Click the icon to reopen.");
-    }
-    m_tray->showMessage("hikoLauncher in System Tray", msg, QSystemTrayIcon::Information, 3000);
-}
-
 void TrayManager::updateToolTip() {
     if (!m_tray || !m_state) return;
     const int games = m_state->launcherService().runningGameCount();

@@ -304,6 +304,59 @@ struct DependencyResolutionResult {
     int backtrackSteps = 0;
 };
 
+// Pure v0.5.2 §6 policy: determine whether an install plan requires an interactive confirmation dialog.
+// Ordinary compatible installations (including automatic required dependencies) proceed immediately
+// without a redundant confirmation dialog. Confirmation is retained ONLY when a genuine user decision
+// is required (conflicts, replacing existing files, changing pinned versions, unverified/incompatible
+// artifacts, external-only downloads, or enabling previously disabled dependencies).
+inline bool requiresInstallConfirmation(const DependencyResolutionResult& result,
+                                        bool replacingExistingItem = false,
+                                        QString* reasonOut = nullptr) {
+    if (replacingExistingItem) {
+        if (reasonOut) *reasonOut = QStringLiteral("Replacing or reinstalling existing content requires confirmation.");
+        return true;
+    }
+    if (!result.solved || result.hasBlockingConflicts || !result.conflicts.isEmpty()) {
+        if (reasonOut) {
+            *reasonOut = !result.conflicts.isEmpty()
+                             ? result.conflicts.first().explanation
+                             : QStringLiteral("Dependency resolution encountered a conflict or incompatible release.");
+        }
+        return true;
+    }
+    if (!result.unresolvedRelationships.isEmpty()) {
+        if (reasonOut) *reasonOut = QStringLiteral("Some dependency relationships could not be verified automatically.");
+        return true;
+    }
+    if (result.actions.isEmpty()) {
+        if (reasonOut) *reasonOut = QStringLiteral("No downloadable action was resolved.");
+        return true;
+    }
+    for (const auto& a : result.actions) {
+        if (a.kind == PlannedActionKind::UpdateExisting) {
+            if (reasonOut) *reasonOut = QStringLiteral("Replacing an existing installed file requires confirmation.");
+            return true;
+        }
+        if (a.kind == PlannedActionKind::EnableDisabledDependency) {
+            if (reasonOut) *reasonOut = QStringLiteral("Re-enabling a previously disabled dependency requires confirmation.");
+            return true;
+        }
+        if (a.kind == PlannedActionKind::InstallOptionalDependency) {
+            if (reasonOut) *reasonOut = QStringLiteral("Optional dependencies are never installed without explicit selection.");
+            return true;
+        }
+        if (a.compatibilityUnknown) {
+            if (reasonOut) *reasonOut = QStringLiteral("Artifact compatibility could not be verified automatically.");
+            return true;
+        }
+        if (a.selectedFile.downloadUrl.trimmed().isEmpty()) {
+            if (reasonOut) *reasonOut = QStringLiteral("Artifact does not offer a direct verified download URL.");
+            return true;
+        }
+    }
+    return false;
+}
+
 // ================= Removal / Disable Impact Analysis (§17) =================
 
 struct DependentModWarning {

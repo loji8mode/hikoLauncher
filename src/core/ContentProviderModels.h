@@ -314,9 +314,20 @@ struct ProviderSearchPage {
     bool fromCache = false;
     bool cacheExpired = false;
     bool rateLimited = false;
+    bool timedOut = false;
+    bool unsupported = false;
     int retryAfterSeconds = 0;
     QString errorMessage;
     quint64 requestId = 0;
+};
+
+enum class SearchTerminalState {
+    Success = 0,
+    Empty = 1,
+    Failed = 2,
+    TimedOut = 3,
+    Cancelled = 4,
+    Unsupported = 5
 };
 
 struct ProviderConnectionTestResult {

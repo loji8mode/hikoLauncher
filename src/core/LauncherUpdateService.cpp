@@ -87,7 +87,7 @@ LauncherUpdateService::LauncherUpdateService(const DataPaths* paths,
 
 QString LauncherUpdateService::currentLauncherVersion() {
     const QString appVer = QCoreApplication::applicationVersion().trimmed();
-    return appVer.isEmpty() ? QStringLiteral("0.5.1") : appVer;
+    return appVer.isEmpty() ? QStringLiteral("0.5.2") : appVer;
 }
 
 LauncherInstallMode LauncherUpdateService::detectInstallationMode(const QString& executablePath) {
@@ -504,6 +504,30 @@ UpdateApplyResult LauncherUpdateService::applyVerifiedUpdateSync(const SignedUpd
                                                                  qint64 simulatedAvailableBytesOverride,
                                                                  bool simulatePostInstallHealthFailure) {
     UpdateApplyResult res;
+    QString taskId;
+    if (m_taskManager) {
+        taskId = m_taskManager->registerTask(
+            QString("Update hikoLauncher to v%1").arg(manifest.version),
+            AppTaskType::LauncherUpdate,
+            "hikoLauncher",
+            "Verifying release manifest...",
+            AppTaskState::Running);
+    }
+    struct UpdateTaskGuard {
+        TaskManager* tm = nullptr;
+        QString tid;
+        const UpdateApplyResult* res = nullptr;
+        ~UpdateTaskGuard() {
+            if (!tm || tid.isEmpty() || !res) return;
+            if (res->ok) {
+                tm->finishTask(tid, AppTaskState::Completed, "Update staged and applied");
+            } else if (res->deferredRunningProcesses) {
+                tm->finishTask(tid, AppTaskState::Cancelled, res->errorMessage);
+            } else {
+                tm->finishTask(tid, AppTaskState::Failed, "Update failed", res->errorMessage);
+            }
+        }
+    } taskGuard{m_taskManager, taskId, &res};
     if (!manifest.valid || !isStrictSemVerString(manifest.version)) {
         res.errorMessage = "Refused applying unverified or malformed update manifest.";
         return res;
@@ -537,7 +561,7 @@ UpdateApplyResult LauncherUpdateService::applyVerifiedUpdateSync(const SignedUpd
     const QString stageParent = updatesRoot + "/staging";
     const QString rollbackParent = updatesRoot + "/rollback";
     const QString stageDir = stageParent + "/" + manifest.version;
-    const QString curVer = isStrictSemVerString(currentLauncherVersion()) ? currentLauncherVersion() : QStringLiteral("0.5.1");
+    const QString curVer = isStrictSemVerString(currentLauncherVersion()) ? currentLauncherVersion() : QStringLiteral("0.5.2");
     const QString rollbackDir = rollbackParent + "/" + curVer;
     const QString journalPath = updatesRoot + "/update-state.json";
     if (!DataPaths::isPathStrictlyInside(stageParent, stageDir)

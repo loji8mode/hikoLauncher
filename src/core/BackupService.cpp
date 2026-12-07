@@ -359,6 +359,42 @@ BackupCreateResult BackupService::createBackupSync(const BackupCreateRequest& re
     m_cancelRequested.store(false);
     BackupCreateResult res;
 
+    QString taskId;
+    if (m_taskManager) {
+        QString targetDisplay = req.targetId;
+        if ((req.scope == BackupScope::ClientProfile || req.scope == BackupScope::World) && m_profiles) {
+            if (const auto* p = m_profiles->findById(req.targetId)) targetDisplay = p->name;
+        } else if ((req.scope == BackupScope::DedicatedServer || req.scope == BackupScope::ServerWorld) && m_servers) {
+            if (const auto* s = m_servers->findById(req.targetId)) targetDisplay = s->name;
+        }
+        if (targetDisplay.trimmed().isEmpty()) targetDisplay = backupScopeDisplayName(req.scope);
+        taskId = m_taskManager->registerTask(
+            QString("Create %1 Backup").arg(backupScopeDisplayName(req.scope)),
+            AppTaskType::Backup,
+            targetDisplay,
+            "Preparing backup...",
+            AppTaskState::Running,
+            this, [this]() { cancelActiveBackup(); });
+    }
+    struct BackupTaskGuard {
+        TaskManager* tm = nullptr;
+        QString tid;
+        const BackupCreateResult* res = nullptr;
+        ~BackupTaskGuard() {
+            if (!tm || tid.isEmpty() || !res) return;
+            if (res->ok) {
+                tm->finishTask(tid, AppTaskState::Completed,
+                               QString("Verified %1 files (%2)")
+                                   .arg(res->record.fileCount)
+                                   .arg(TaskManager::formatBytes(res->record.sizeBytes)));
+            } else if (res->cancelled) {
+                tm->finishTask(tid, AppTaskState::Cancelled, "Backup cancelled");
+            } else {
+                tm->finishTask(tid, AppTaskState::Failed, "Backup failed", res->errorMessage);
+            }
+        }
+    } taskGuard{m_taskManager, taskId, &res};
+
     const QString destDir = effectiveDestinationDir();
     if (destDir.isEmpty() || !QDir().mkpath(destDir)) {
         res.errorMessage = "Unable to access or create backup destination directory: " + destDir;
@@ -970,6 +1006,29 @@ BackupVerifyReport BackupService::verifyBackupArchive(const QString& archivePath
 BackupRestoreResult BackupService::restoreBackupSync(const QString& backupIdOrArchivePath,
                                                      const BackupRestoreOptions& opts) {
     BackupRestoreResult res;
+    QString taskId;
+    if (m_taskManager) {
+        taskId = m_taskManager->registerTask(
+            "Restore Backup Archive",
+            AppTaskType::Restore,
+            opts.newTargetName.isEmpty() ? QFileInfo(backupIdOrArchivePath).fileName() : opts.newTargetName,
+            "Verifying backup integrity...",
+            AppTaskState::Running);
+    }
+    struct RestoreTaskGuard {
+        TaskManager* tm = nullptr;
+        QString tid;
+        const BackupRestoreResult* res = nullptr;
+        ~RestoreTaskGuard() {
+            if (!tm || tid.isEmpty() || !res) return;
+            if (res->ok) {
+                tm->finishTask(tid, AppTaskState::Completed,
+                               res->summary.isEmpty() ? QStringLiteral("Backup restored") : res->summary);
+            } else {
+                tm->finishTask(tid, AppTaskState::Failed, "Restore failed", res->errorMessage);
+            }
+        }
+    } taskGuard{m_taskManager, taskId, &res};
     QString archivePath = backupIdOrArchivePath;
     if (const auto* rec = findById(backupIdOrArchivePath)) {
         archivePath = rec->archivePath;

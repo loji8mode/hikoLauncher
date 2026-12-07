@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(hikoLauncher VERSION 0.5.1 LANGUAGES CXX)
+project(hikoLauncher VERSION 0.5.2 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 
@@ -20,7 +20,10 @@ pkg_check_modules(LIBXML2 REQUIRED IMPORTED_TARGET libxml-2.0)
 
 set(HIKO_CORE_SOURCES
     src/core/Models.h
-    src/core/BackendBoundary.h
+    src/core/TaskManager.h
+    src/core/TaskManager.cpp
+    src/core/SystemProbe.h
+    src/core/SystemProbe.cpp
     src/core/DataPaths.h
     src/core/DataPaths.cpp
     src/core/ProcessSignalGuard.h
@@ -60,8 +63,8 @@ set(HIKO_CORE_SOURCES
     src/core/ModrinthProvider.cpp
     src/core/CurseForgeProvider.h
     src/core/CurseForgeProvider.cpp
-    src/core/CurseForgeWebProvider.h
-    src/core/CurseForgeWebProvider.cpp
+    src/core/HtmlSanitizer.h
+    src/core/HtmlSanitizer.cpp
     src/core/RepoDirectProvider.h
     src/core/RepoDirectProvider.cpp
     src/core/ContentInstallService.h
@@ -130,8 +133,6 @@ set(HIKO_CORE_SOURCES
     src/core/ServerProcessManager.h
     src/core/ServerProcessManager.cpp
     src/core/TrayVisibilityPolicy.h
-    src/core/MockData.h
-    src/core/MockData.cpp
     src/core/AppState.h
     src/core/AppState.cpp
 )
@@ -182,16 +183,12 @@ set(HIKO_GUI_SOURCES
     src/dialogs/CopyContentDialog.cpp
     src/dialogs/TemplateEditorDialog.h
     src/dialogs/TemplateEditorDialog.cpp
-    src/dialogs/ServerModAnalysisDialog.h
-    src/dialogs/ServerModAnalysisDialog.cpp
     src/dialogs/ServerCompatibilityDialog.h
     src/dialogs/ServerCompatibilityDialog.cpp
     src/dialogs/ServerNetworkDialogs.h
     src/dialogs/ServerNetworkDialogs.cpp
     src/dialogs/CreateServerWizard.h
     src/dialogs/CreateServerWizard.cpp
-    src/dialogs/ServerManagerDialog.h
-    src/dialogs/ServerManagerDialog.cpp
     src/dialogs/InstanceVersionEditorDialog.h
     src/dialogs/InstanceVersionEditorDialog.cpp
     src/pages/HomePlayPage.h

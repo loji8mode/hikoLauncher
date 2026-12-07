@@ -4,7 +4,7 @@ set -euo pipefail
 # Build and GPG-sign a native Arch Linux pacman repository for hikoLauncher.
 # Usage:
 #   ./packaging/pacman-repo/build-pacman-repo.sh \
-#       --pkg <path/to/hikolauncher-0.5.1-1-x86_64.pkg.tar.zst> \
+#       --pkg <path/to/hikolauncher-0.5.2-1-x86_64.pkg.tar.zst> \
 #       --out-dir <path/to/repo/x86_64> \
 #       --gpg-key <KEY_FINGERPRINT_OR_EMAIL> \
 #       [--gnupg-home <path>]

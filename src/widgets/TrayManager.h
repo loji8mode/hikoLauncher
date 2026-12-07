@@ -29,8 +29,6 @@ public:
     void setMainWindowVisible(bool visible);
     void applyPreferences(const TrayPreferences& prefs);
     void refreshState();
-    void showAutoHideNotice(const QString& profileName);
-    void showBackgroundNotice();
 
 signals:
     void openLauncherRequested();

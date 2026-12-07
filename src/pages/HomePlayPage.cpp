@@ -539,9 +539,20 @@ void HomePlayPage::showProfileContextMenu(const QString& profileId, const QPoint
         ProfileExportDialog dlg(m_state, profileId, this);
         dlg.exec();
     });
-    menu.addAction("Backup... (Planned)", [this, copy]() {
-        CreateBackupDialog dlg(m_state, copy.name, this);
-        if (dlg.exec() == QDialog::Accepted) m_state->addBackup(dlg.createdBackup());
+    menu.addAction("Create Backup...", [this, copy]() {
+        BackupCreateRequest req;
+        req.scope = BackupScope::ClientProfile;
+        req.targetId = copy.id;
+        req.triggerReason = "manual";
+        const auto res = m_state->backupService().createBackupSync(req);
+        if (res.ok) {
+            QMessageBox::information(
+                this, "Backup Created",
+                QString("Created verified backup for '%1'.\n\nArchive:\n%2\nSize: %3")
+                    .arg(copy.name, res.record.archivePath, TaskManager::formatBytes(res.record.sizeBytes)));
+        } else {
+            QMessageBox::warning(this, "Backup Failed", res.errorMessage);
+        }
     });
 
     menu.addSeparator();

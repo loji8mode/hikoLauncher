@@ -141,12 +141,9 @@ QWidget* SettingsPage::buildGeneralPage() {
 
     auto* sec1 = new SettingsSection("General Preferences", "Language, startup behavior, and launch state persistence.", w);
     auto* lang = new QComboBox(sec1);
-    lang->addItems({"English (US)", "Українська (Planned)", "Deutsch (Planned)", "日本語 (Planned)"});
-    lang->setCurrentText(m_state->settings().language);
-    connect(lang, &QComboBox::currentTextChanged, this, [this](const QString& t) {
-        m_state->settings().language = t; m_state->notifySettingsChanged();
-    });
-    sec1->addRow("Interface Language", "Translations will be loaded via Qt Linguist in a future milestone.", lang);
+    lang->addItem("English (US)");
+    lang->setCurrentIndex(0);
+    sec1->addRow("Interface Language", "English (US) is currently supported.", lang);
 
     auto* launchBeh = new QComboBox(sec1);
     launchBeh->addItems({"Remember last selected version or instance", "Always select newest installed instance"});
@@ -707,10 +704,7 @@ QWidget* SettingsPage::buildAccountsPage() {
     addRow->setSpacing(6);
     auto* addLocalBtn = new QPushButton("+ Add Local Account", actionWrap);
     addLocalBtn->setObjectName("PrimaryBtn");
-    auto* signInMsBtn = new QPushButton("Sign in with Microsoft (Planned)", actionWrap);
-    signInMsBtn->setObjectName("PinkBtn");
     addRow->addWidget(addLocalBtn);
-    addRow->addWidget(signInMsBtn);
     addRow->addStretch();
     awl->addLayout(addRow);
 
@@ -797,13 +791,6 @@ QWidget* SettingsPage::buildAccountsPage() {
     };
 
     connect(addLocalBtn, &QPushButton::clicked, this, &SettingsPage::openAddLocalAccountDialog);
-    connect(signInMsBtn, &QPushButton::clicked, this, [this]() {
-        QMessageBox::information(
-            this, "Microsoft Sign-In Not Yet Implemented",
-            "Real Microsoft OAuth device-code authentication is planned for a future milestone.\n\n"
-            "hikoLauncher will never fabricate Microsoft credentials, tokens, or authentication states. "
-            "Use '+ Add Local Account' to configure a real local offline account right now.");
-    });
     connect(switchBtn, &QPushButton::clicked, this, [this, selectedAccId]() {
         const QString id = selectedAccId();
         if (!id.isEmpty()) m_state->setActiveAccount(id);
@@ -912,15 +899,11 @@ QWidget* SettingsPage::buildLanguagePage() {
     lay->setContentsMargins(0, 0, 8, 0);
     lay->setSpacing(12);
 
-    auto* sec = new SettingsSection("Language & Localization", "Select the display language for hikoLauncher.", w);
+    auto* sec = new SettingsSection("Language & Localization", "Display language and regional formatting for hikoLauncher.", w);
     auto* lang = new QComboBox(sec);
-    lang->addItems({"English (US)", "Українська (Planned)", "Deutsch (Planned)", "日本語 (Planned)", "Español (Planned)"});
-    lang->setCurrentText(m_state->settings().language);
-    connect(lang, &QComboBox::currentTextChanged, this, [this](const QString& t) {
-        m_state->settings().language = t;
-        m_state->notifySettingsChanged();
-    });
-    sec->addRow("Interface Language", "Translations will be loaded cleanly via Qt Linguist (.qm) files.", lang);
+    lang->addItem("English (US)");
+    lang->setCurrentIndex(0);
+    sec->addRow("Interface Language", "English (US) is currently supported.", lang);
 
     auto* fmt = new QComboBox(sec);
     fmt->addItems({"24-hour clock (System default)", "12-hour clock (AM/PM)"});
@@ -938,8 +921,8 @@ QWidget* SettingsPage::buildContentSourcesPage() {
     lay->setSpacing(12);
 
     auto* sec = new SettingsSection(
-        "Unified Content Sources & Providers",
-        "Manage real online content providers, search priority, API credentials, and cache. Unconfigured or unimplemented providers are shown honestly.",
+        "Content Sources & Providers",
+        "Modrinth is the primary online catalog. GitHub, GitLab, direct HTTPS URLs, and local files are available for explicit import.",
         w);
 
     auto* bar = new QWidget(sec);
@@ -981,36 +964,6 @@ QWidget* SettingsPage::buildContentSourcesPage() {
     updateCacheInfo();
     sec->addFullWidget(testStatusLbl);
 
-    // CurseForge personal API key configuration (owner-only 0600 file; never logged or cached in SQLite)
-    auto* cfRow = new QWidget(sec);
-    auto* cfl = new QHBoxLayout(cfRow);
-    cfl->setContentsMargins(0, 0, 0, 0);
-    cfl->setSpacing(6);
-    auto* apiEd = new QLineEdit(cfRow);
-    apiEd->setEchoMode(QLineEdit::Password);
-    apiEd->setMinimumWidth(260);
-    auto* saveKeyBtn = new QPushButton("Save Key", cfRow);
-    saveKeyBtn->setObjectName("PrimaryBtn");
-    auto* clearKeyBtn = new QPushButton("Clear Key", cfRow);
-    cfl->addWidget(apiEd, 1);
-    cfl->addWidget(saveKeyBtn);
-    cfl->addWidget(clearKeyBtn);
-
-    auto refreshCfKeyPlaceholder = [this, apiEd, clearKeyBtn]() {
-        if (m_state->providerRegistry().hasCurseForgeApiKey()) {
-            apiEd->setPlaceholderText(QString("Configured (%1) — paste new key to replace")
-                                          .arg(m_state->providerRegistry().maskedCurseForgeApiKey()));
-            clearKeyBtn->setEnabled(true);
-        } else {
-            apiEd->setPlaceholderText("Enter personal CurseForge API key (never borrowed from Prism)");
-            clearKeyBtn->setEnabled(false);
-        }
-    };
-    refreshCfKeyPlaceholder();
-    sec->addRow("CurseForge API Key (Optional)",
-                "Stored in owner-only 0600 local secrets file (never logged, cached in SQLite, or archived).",
-                cfRow);
-
     auto* chanCombo = new QComboBox(sec);
     const ReleaseChannelMask chRel = ReleaseChannelFlag::Release;
     const ReleaseChannelMask chRelBeta = ReleaseChannelFlag::Release | ReleaseChannelFlag::Beta;
@@ -1033,31 +986,6 @@ QWidget* SettingsPage::buildContentSourcesPage() {
 
     lay->addWidget(sec);
     lay->addStretch();
-
-    connect(saveKeyBtn, &QPushButton::clicked, this, [this, apiEd, refreshCfKeyPlaceholder]() {
-        const QString key = apiEd->text().trimmed();
-        if (key.isEmpty()) {
-            QMessageBox::information(this, "CurseForge API Key", "Paste a personal CurseForge API key first, or click 'Clear Key' to remove it.");
-            return;
-        }
-        QString err;
-        if (!m_state->providerRegistry().setCurseForgeApiKey(key, &err)) {
-            QMessageBox::warning(this, "Unable to Save Key", err);
-            return;
-        }
-        apiEd->clear();
-        refreshCfKeyPlaceholder();
-        rebuildProvidersTable();
-        emit m_state->toastRequested("CurseForge Configured", "Saved personal CurseForge API key to owner-only local storage.");
-    });
-
-    connect(clearKeyBtn, &QPushButton::clicked, this, [this, apiEd, refreshCfKeyPlaceholder]() {
-        QString err;
-        m_state->providerRegistry().setCurseForgeApiKey(QString(), &err);
-        apiEd->clear();
-        refreshCfKeyPlaceholder();
-        rebuildProvidersTable();
-    });
 
     connect(toggleBtn, &QPushButton::clicked, this, [this]() {
         const int r = m_providersTable->currentRow();
@@ -1190,7 +1118,7 @@ QWidget* SettingsPage::buildLocalServersPage() {
     auto* w = new QWidget(this);
     auto* lay = new QVBoxLayout(w);
     lay->setContentsMargins(0, 0, 8, 0);
-    auto* sec = new SettingsSection("Local Server Hosting & Resource Protection (§33)", "Protects your computer from overload when hosting multiple servers.", w);
+    auto* sec = new SettingsSection("Local Server Hosting & Resource Protection", "Protects your computer from overload when hosting multiple servers.", w);
 
     auto* polCombo = new QComboBox(sec);
     polCombo->addItems({"Automatic (Evaluate available RAM & CPU)", "Maximum 1 Running Server", "Maximum 2 Running Servers", "Unlimited (Advanced)"});
@@ -2027,20 +1955,20 @@ QWidget* SettingsPage::buildAdvancedPage() {
     auto* w = new QWidget(this);
     auto* lay = new QVBoxLayout(w);
     lay->setContentsMargins(0, 0, 8, 0);
-    auto* sec = new SettingsSection("Advanced & Diagnostics (§38)", "Deterministic diagnostics and logging controls (no AI diagnostics).", w);
+    auto* sec = new SettingsSection("Advanced & Diagnostics", "Logging controls and system diagnostics.", w);
 
     auto* lvl = new QComboBox(sec); lvl->addItems({"Debug", "Info", "Warning", "Error"});
     lvl->setCurrentText(m_state->settings().logLevel);
+    connect(lvl, &QComboBox::currentTextChanged, this, [this](const QString& t) {
+        m_state->settings().logLevel = t;
+        m_state->notifySettingsChanged();
+    });
     sec->addRow("Launcher Log Level", "Controls verbosity saved to launcher logs.", lvl);
 
     auto* diagBtn = new QPushButton("Open Logs && Diagnostics Window...", sec);
     diagBtn->setObjectName("PinkBtn");
     connect(diagBtn, &QPushButton::clicked, this, &SettingsPage::openDiagnosticsRequested);
-    sec->addRow("Logs & Diagnostics", "Inspect Launcher, Minecraft, Server, and Downloader logs.", diagBtn);
-
-    auto* mockChk = new QCheckBox("Show 'GUI Prototype / Mock' indicators", sec);
-    mockChk->setChecked(m_state->settings().showMockBadges);
-    sec->addRow("Prototype Transparency", "Clearly distinguishes simulated Milestone 1 actions from real backend execution.", mockChk);
+    sec->addRow("Logs & Diagnostics", "Inspect Launcher, Minecraft, Server, and Download logs.", diagBtn);
 
     lay->addWidget(sec);
     lay->addStretch();
@@ -2067,7 +1995,7 @@ QWidget* SettingsPage::buildAboutPage() {
     info->setSpacing(6);
     auto* name = new QLabel("hikoLauncher", hero);
     name->setObjectName("HeroTitle");
-    auto* ver = new QLabel("Version 0.5.1 — Public Release, Security Hardening, Multi-Loader Skins & Unified Content", hero);
+    auto* ver = new QLabel("Version 0.5.2 — Release Cleanup, Stability & Real Download Queue", hero);
     ver->setObjectName("SecondaryText");
     auto* desc = new QLabel(
         "Lightweight, native, Linux-first Minecraft launcher built with C++20 and Qt 6 Widgets.\n"

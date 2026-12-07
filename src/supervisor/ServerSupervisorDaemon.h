@@ -5,7 +5,7 @@
 #include "../core/JavaRuntimeService.h"
 #include "../core/LoaderMetadataService.h"
 #include "../core/MinecraftVersionService.h"
-#include "../core/MockData.h"
+#include "../core/SystemProbe.h"
 #include "../core/ServerInstallerService.h"
 #include "../core/ServerMetricsService.h"
 #include "../core/ServerProcessManager.h"

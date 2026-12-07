@@ -12,6 +12,7 @@
 #include <QHash>
 #include <QObject>
 #include <QSet>
+#include <QTimer>
 #include <QVector>
 
 namespace hiko {
@@ -23,6 +24,9 @@ struct UnifiedSearchResult {
     int totalHits = 0;
     bool ok = false;
     bool cancelled = false;
+    bool timedOut = false;
+    bool unsupported = false;
+    SearchTerminalState terminalState = SearchTerminalState::Failed;
     bool fromCache = false;
     bool cacheExpired = false;
     bool anyRateLimited = false;
@@ -65,6 +69,12 @@ public:
     quint64 search(const ProviderSearchQuery& query);
     void cancelSearch();
     quint64 activeSearchRequestId() const { return m_activeRequestId; }
+    void setSearchDeadlineMs(int ms) { m_searchDeadlineMs = qBound(100, ms, 60000); }
+    int searchDeadlineMs() const { return m_searchDeadlineMs; }
+    void registerCustomProvider(IContentProvider* prov) {
+        m_registry.registerProvider(prov);
+        wireProviderSignals(prov);
+    }
 
     void fetchProjectDetails(ProviderId pid, const QString& projectId, bool bypassCache = false);
     void fetchVersions(ProviderId pid,
@@ -115,6 +125,8 @@ private slots:
 private:
     void wireProviderSignals(IContentProvider* prov);
     void finalizePendingSearch();
+    void onSearchDeadlineExpired();
+    void emitTerminalResultQueued(const UnifiedSearchResult& res);
 
     Database* m_db = nullptr;
     ProfileRepository* m_profileRepo = nullptr;
@@ -130,10 +142,12 @@ private:
     quint64 m_nextRequestId = 1;
     quint64 m_activeRequestId = 0;
 
-    // Pending multi-provider search aggregation
+    // Pending search aggregation with strict overall deadline guard
     ProviderSearchQuery m_pendingQuery;
     QSet<int> m_pendingProviders;
     QVector<ProviderSearchPage> m_receivedPages;
+    QTimer m_searchDeadlineTimer;
+    int m_searchDeadlineMs = 16000;
 };
 
 } // namespace hiko

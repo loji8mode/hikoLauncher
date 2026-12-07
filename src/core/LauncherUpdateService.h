@@ -4,6 +4,7 @@
 #include "DataPaths.h"
 #include "Models.h"
 #include "ServerProcessManager.h"
+#include "TaskManager.h"
 
 #include <QByteArray>
 #include <QObject>
@@ -156,6 +157,7 @@ public:
 
     // Clean up any interrupted staging files or rollback failed startup on launcher boot (§22)
     int recoverInterruptedUpdateOnStartup(QString* noteOut = nullptr);
+    void setTaskManager(TaskManager* tm) { m_taskManager = tm; }
 
 signals:
     void logMessage(LogSeverity severity, const QString& source, const QString& message);
@@ -165,6 +167,7 @@ private:
     BackupService* m_backups = nullptr;
     ServerProcessManager* m_serverProcMgr = nullptr;
     const GlobalSettings* m_settings = nullptr;
+    TaskManager* m_taskManager = nullptr;
     QByteArray m_overridePublicKeyPem;
 };
 

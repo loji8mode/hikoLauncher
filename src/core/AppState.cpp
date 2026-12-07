@@ -1,5 +1,4 @@
 #include "AppState.h"
-#include "MockData.h"
 
 #include <QDateTime>
 #include <QSettings>
@@ -10,10 +9,6 @@ namespace hiko {
 
 static QString nowTimeStr() {
     return QDateTime::currentDateTime().toString("HH:mm:ss");
-}
-
-static QString makeId(const QString& prefix) {
-    return prefix + "-" + QUuid::createUuid().toString(QUuid::Id128).left(8);
 }
 
 AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObject* parent)
@@ -28,16 +23,11 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
       m_javaInstaller(&m_paths, &m_javaService, this),
       m_launcherService(&m_paths, &m_profileRepo, &m_accountRepo, &m_versionService,
                         &m_loaderMetaService, &m_javaService, &m_settings, &m_systemInfo, this),
-      m_contentService(&m_database, &m_paths, &m_profileRepo, &m_launcherService, this) {
-    m_systemInfo = MockData::probeSystemReadOnly();
+      m_contentService(&m_database, &m_paths, &m_profileRepo, &m_launcherService, this),
+      m_taskManager(this) {
+    m_systemInfo = SystemProbe::probeReadOnly();
 
-    // Remaining prototype mock subsystems (catalog, presets, servers, backups)
-    // Note: m_tasks now reflects REAL active Minecraft downloads (starts honestly empty!)
-    m_contentProjects = MockData::createContentProjects();
-    m_providers = MockData::createProviders();
-    m_templates = MockData::createTemplates();
-    m_backups = MockData::createBackups();
-    m_logs = MockData::createInitialLogs();
+    connect(&m_taskManager, &TaskManager::tasksChanged, this, &AppState::tasksChanged);
 
     // Populate real resolved XDG storage paths & safe memory defaults from actual system RAM
     m_settings.dataDir = m_paths.rootDir();
@@ -90,69 +80,113 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
         m_launchStatusText = info.statusText;
         m_launchErrorText = (info.phase == LaunchWorkflowPhase::Error) ? info.detailText : QString();
 
-        // Reflect active Minecraft downloads in the existing compact DownloadsManagerDialog task queue
-        auto upsertTask = [&](TaskState tState, const QString& errText = QString()) {
-            TaskItem* existing = nullptr;
-            for (auto& t : m_tasks) {
-                if (t.id == "task-mc-install") { existing = &t; break; }
-            }
-            if (!existing) {
-                TaskItem item;
-                item.id = "task-mc-install";
-                item.category = "Install";
-                m_tasks.prepend(item);
-                existing = &m_tasks.first();
-            }
-            existing->title = QString("Minecraft %1 Files").arg(info.profileName);
-            existing->targetName = info.profileName;
-            existing->state = tState;
-            existing->progress = info.percent;
-            existing->downloadedText = QString("%1 MB").arg(info.downloadedBytes / (1024.0 * 1024.0), 0, 'f', 1);
-            existing->totalText = info.totalBytes > 0
-                                      ? QString("%1 MB").arg(info.totalBytes / (1024.0 * 1024.0), 0, 'f', 1)
-                                      : QString("%1 files").arg(info.totalFiles);
-            existing->speedText = (tState == TaskState::Active && info.bytesPerSecond > 1024.0)
-                                      ? QString("%1 MB/s").arg(info.bytesPerSecond / (1024.0 * 1024.0), 0, 'f', 1)
-                                      : (tState == TaskState::Completed ? "Done" : "—");
-            if (tState == TaskState::Active && info.etaSeconds >= 0) {
-                const int m = info.etaSeconds / 60;
-                const int s = info.etaSeconds % 60;
-                existing->etaText = QString("%1:%2").arg(m, 2, 10, QChar('0')).arg(s, 2, 10, QChar('0'));
-            } else {
-                existing->etaText = (tState == TaskState::Completed) ? "00:00" : "—";
-            }
-            existing->errorDetails = errText;
-            emit tasksChanged();
-        };
+        const bool isActivePhase =
+            info.phase == LaunchWorkflowPhase::Checking ||
+            info.phase == LaunchWorkflowPhase::Downloading ||
+            info.phase == LaunchWorkflowPhase::DownloadingLoader ||
+            info.phase == LaunchWorkflowPhase::PreparingInstaller ||
+            info.phase == LaunchWorkflowPhase::ProcessingLoader ||
+            info.phase == LaunchWorkflowPhase::Verifying ||
+            info.phase == LaunchWorkflowPhase::Preparing;
 
-        if (info.phase == LaunchWorkflowPhase::Checking || info.phase == LaunchWorkflowPhase::Downloading ||
-            info.phase == LaunchWorkflowPhase::DownloadingLoader || info.phase == LaunchWorkflowPhase::PreparingInstaller ||
-            info.phase == LaunchWorkflowPhase::ProcessingLoader || info.phase == LaunchWorkflowPhase::Verifying ||
-            info.phase == LaunchWorkflowPhase::Preparing) {
-            upsertTask(TaskState::Active);
+        const bool isLoaderPhase =
+            info.phase == LaunchWorkflowPhase::DownloadingLoader ||
+            info.phase == LaunchWorkflowPhase::PreparingInstaller ||
+            info.phase == LaunchWorkflowPhase::ProcessingLoader;
+
+        if (isActivePhase) {
+            if (m_activeMcTaskId.isEmpty() || !m_taskManager.findTask(m_activeMcTaskId) ||
+                m_taskManager.findTask(m_activeMcTaskId)->isFinished()) {
+                const QString profName = info.profileName.isEmpty() ? QStringLiteral("Minecraft") : info.profileName;
+                m_activeMcTaskId = m_taskManager.registerTask(
+                    QString("Install / Prepare %1").arg(profName),
+                    isLoaderPhase ? AppTaskType::LoaderInstall : AppTaskType::MinecraftInstall,
+                    profName,
+                    info.statusText,
+                    AppTaskState::Running,
+                    &m_launcherService,
+                    [this]() { m_launcherService.cancelActiveOperation(); });
+            }
+            const qint64 rx = info.totalBytes > 0 ? info.downloadedBytes : -1;
+            const qint64 tot = info.totalBytes > 0 ? info.totalBytes : -1;
+            const int pct = (info.percent > 0 || info.totalBytes > 0) ? info.percent : -1;
+            m_taskManager.updateTask(m_activeMcTaskId, AppTaskState::Running,
+                                     info.statusText, rx, tot, pct, info.bytesPerSecond);
         } else if (info.phase == LaunchWorkflowPhase::Launching || info.phase == LaunchWorkflowPhase::Running) {
-            for (const auto& t : m_tasks) {
-                if (t.id == "task-mc-install" && t.state == TaskState::Active) {
-                    upsertTask(TaskState::Completed);
-                    break;
-                }
+            if (!m_activeMcTaskId.isEmpty()) {
+                m_taskManager.finishTask(m_activeMcTaskId, AppTaskState::Completed, "Ready to launch");
+                m_activeMcTaskId.clear();
             }
         } else if (info.phase == LaunchWorkflowPhase::Error) {
-            for (const auto& t : m_tasks) {
-                if (t.id == "task-mc-install" && t.state == TaskState::Active) {
-                    upsertTask(TaskState::Failed, info.detailText);
-                    break;
-                }
+            if (!m_activeMcTaskId.isEmpty()) {
+                m_taskManager.finishTask(m_activeMcTaskId, AppTaskState::Failed, info.statusText, info.detailText);
+                m_activeMcTaskId.clear();
             }
         } else if (info.phase == LaunchWorkflowPhase::Idle) {
-            for (const auto& t : m_tasks) {
-                if (t.id == "task-mc-install" && t.state == TaskState::Active) {
-                    upsertTask(info.percent >= 100 ? TaskState::Completed : TaskState::Cancelled);
-                    break;
-                }
+            if (!m_activeMcTaskId.isEmpty()) {
+                m_taskManager.finishTask(m_activeMcTaskId,
+                                         info.percent >= 100 ? AppTaskState::Completed : AppTaskState::Cancelled,
+                                         info.percent >= 100 ? "Completed" : "Cancelled");
+                m_activeMcTaskId.clear();
             }
         }
         emit launchStateChanged();
+    });
+
+    // Wire real Java runtime installation progress into TaskManager
+    connect(&m_javaInstaller, &JavaInstallerService::stageChanged, this, [this](const QString& stageText) {
+        if (!m_javaInstaller.isBusy()) return;
+        if (m_activeJavaTaskId.isEmpty() || !m_taskManager.findTask(m_activeJavaTaskId) ||
+            m_taskManager.findTask(m_activeJavaTaskId)->isFinished()) {
+            m_javaDlTimer.restart();
+            m_activeJavaTaskId = m_taskManager.registerTask(
+                "Install Managed Java Runtime",
+                AppTaskType::JavaInstall,
+                "Adoptium Temurin",
+                stageText,
+                AppTaskState::Running,
+                &m_javaInstaller,
+                [this]() { m_javaInstaller.cancel(); });
+        } else {
+            m_taskManager.updateTask(m_activeJavaTaskId, AppTaskState::Running, stageText, -1, -1, -1, 0.0);
+        }
+    });
+    connect(&m_javaInstaller, &JavaInstallerService::downloadProgress, this, [this](qint64 rx, qint64 tot) {
+        if (m_activeJavaTaskId.isEmpty()) {
+            m_javaDlTimer.restart();
+            m_activeJavaTaskId = m_taskManager.registerTask(
+                "Install Managed Java Runtime",
+                AppTaskType::JavaInstall,
+                "Adoptium Temurin",
+                "Downloading runtime archive...",
+                AppTaskState::Running,
+                &m_javaInstaller,
+                [this]() { m_javaInstaller.cancel(); });
+        }
+        const double secs = m_javaDlTimer.isValid() ? (m_javaDlTimer.elapsed() / 1000.0) : 0.0;
+        const double bps = (secs > 0.25 && rx > 0) ? (rx / secs) : 0.0;
+        const int pct = (tot > 0) ? qBound(0, static_cast<int>((rx * 100) / tot), 99) : -1;
+        m_taskManager.updateTask(m_activeJavaTaskId, AppTaskState::Running,
+                                 "Downloading runtime archive...", rx, tot, pct, bps);
+    });
+    connect(&m_javaInstaller, &JavaInstallerService::installSucceeded, this, [this](const QString&, const QString& ver) {
+        if (!m_activeJavaTaskId.isEmpty()) {
+            m_taskManager.finishTask(m_activeJavaTaskId, AppTaskState::Completed,
+                                     QString("Installed Java %1").arg(ver));
+            m_activeJavaTaskId.clear();
+        }
+    });
+    connect(&m_javaInstaller, &JavaInstallerService::installFailed, this, [this](const QString& err) {
+        if (!m_activeJavaTaskId.isEmpty()) {
+            m_taskManager.finishTask(m_activeJavaTaskId, AppTaskState::Failed, "Java installation failed", err);
+            m_activeJavaTaskId.clear();
+        }
+    });
+    connect(&m_javaInstaller, &JavaInstallerService::installCancelled, this, [this]() {
+        if (!m_activeJavaTaskId.isEmpty()) {
+            m_taskManager.finishTask(m_activeJavaTaskId, AppTaskState::Cancelled, "Cancelled");
+            m_activeJavaTaskId.clear();
+        }
     });
     connect(&m_profileRepo, &ProfileRepository::profilesChanged, this, &AppState::targetsChanged);
     connect(&m_accountRepo, &AccountRepository::accountsChanged, this, &AppState::accountsChanged);
@@ -257,6 +291,42 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
     m_serverInstaller = std::make_unique<ServerInstallerService>(
         &m_paths, m_serverRepo.get(), &m_versionService, &m_loaderMetaService, &m_javaService, &m_settings, this);
     connect(m_serverInstaller.get(), &ServerInstallerService::logMessage, this, &AppState::addLog);
+    connect(m_serverInstaller.get(), &ServerInstallerService::installProgress, this,
+            [this](const ServerInstallProgress& prog) {
+                const auto* srv = m_serverRepo ? m_serverRepo->findById(prog.serverId) : nullptr;
+                const QString srvName = srv ? srv->name : prog.serverId;
+                if (m_activeServerInstallTaskId.isEmpty() ||
+                    !m_taskManager.findTask(m_activeServerInstallTaskId) ||
+                    m_taskManager.findTask(m_activeServerInstallTaskId)->isFinished()) {
+                    m_activeServerInstallTaskId = m_taskManager.registerTask(
+                        QString("Install Server: %1").arg(srvName),
+                        AppTaskType::ServerInstall,
+                        srvName,
+                        prog.phaseText,
+                        AppTaskState::Running,
+                        m_serverInstaller.get(),
+                        [this]() { if (m_serverInstaller) m_serverInstaller->cancelInstall(); });
+                }
+                const QString phase = prog.detailText.isEmpty()
+                                          ? prog.phaseText
+                                          : QString("%1 — %2").arg(prog.phaseText, prog.detailText);
+                m_taskManager.updateTask(m_activeServerInstallTaskId, AppTaskState::Running,
+                                         phase, -1, -1, prog.percent > 0 ? prog.percent : -1, 0.0);
+            });
+    connect(m_serverInstaller.get(), &ServerInstallerService::installFinished, this,
+            [this](const ServerInstallResult& res) {
+                if (m_activeServerInstallTaskId.isEmpty()) return;
+                if (res.ok) {
+                    m_taskManager.finishTask(m_activeServerInstallTaskId, AppTaskState::Completed,
+                                             res.summary.isEmpty() ? "Server installed" : res.summary);
+                } else if (res.cancelled) {
+                    m_taskManager.finishTask(m_activeServerInstallTaskId, AppTaskState::Cancelled, "Cancelled");
+                } else {
+                    m_taskManager.finishTask(m_activeServerInstallTaskId, AppTaskState::Failed,
+                                             "Server installation failed", res.errorMessage);
+                }
+                m_activeServerInstallTaskId.clear();
+            });
     m_serverProcessManager = std::make_unique<ServerProcessManager>(
         &m_paths, m_serverRepo.get(), m_serverInstaller.get(), &m_versionService, &m_javaService,
         &m_settings, &m_systemInfo, this);
@@ -285,6 +355,7 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
     // Initialize native Backup & Recovery service + recover any interrupted backup/restore journals (Milestone 5.0B / 5.1B)
     m_backupService = std::make_unique<BackupService>(
         &m_database, &m_paths, &m_profileRepo, m_serverRepo.get(), m_serverProcessManager.get(), &m_settings, this);
+    m_backupService->setTaskManager(&m_taskManager);
     m_backupService->setProfileRunningChecker([this](const QString& profileId) {
         return m_launcherService.isProfileLockedByRunningClient(profileId);
     });
@@ -298,6 +369,7 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
     // Initialize secure Ed25519 launcher updater + recover/confirm post-update startup health (Milestone 5.0C)
     m_launcherUpdateService = std::make_unique<LauncherUpdateService>(
         &m_paths, m_backupService.get(), m_serverProcessManager.get(), &m_settings, this);
+    m_launcherUpdateService->setTaskManager(&m_taskManager);
     connect(m_launcherUpdateService.get(), &LauncherUpdateService::logMessage, this, &AppState::addLog);
     m_launcherUpdateService->recoverInterruptedUpdateOnStartup();
     m_launcherUpdateService->confirmPostUpdateStartupHealthy();
@@ -401,57 +473,88 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
             for (const QString& m : recMsgs) addLog(LogSeverity::Warning, "Servers", m);
         }
     }
+    connect(m_modpackService.get(), &ModpackService::archiveDownloadProgress, this,
+            [this](const QString& label, const DownloadBatchProgress& prog) {
+                if (m_activeModpackTaskId.isEmpty() ||
+                    !m_taskManager.findTask(m_activeModpackTaskId) ||
+                    m_taskManager.findTask(m_activeModpackTaskId)->isFinished()) {
+                    m_activeModpackTaskId = m_taskManager.registerTask(
+                        label.isEmpty() ? QStringLiteral("Download Modpack Archive") : label,
+                        AppTaskType::ModpackInstall,
+                        "Modpack",
+                        "Downloading archive...",
+                        AppTaskState::Running,
+                        m_modpackService.get(),
+                        [this]() { if (m_modpackService) m_modpackService->cancelArchiveDownload(); });
+                }
+                const int pct = prog.totalBytes > 0
+                                    ? qBound(0, static_cast<int>((prog.downloadedBytes * 100) / prog.totalBytes), 99)
+                                    : -1;
+                m_taskManager.updateTask(m_activeModpackTaskId, AppTaskState::Running,
+                                         "Downloading modpack archive...",
+                                         prog.totalBytes > 0 ? prog.downloadedBytes : -1,
+                                         prog.totalBytes > 0 ? prog.totalBytes : -1,
+                                         pct, prog.bytesPerSecond);
+            });
+    connect(m_modpackService.get(), &ModpackService::archiveDownloadedAndInspected, this,
+            [this](const ModpackManifest&, const QString& errMsg) {
+                if (m_activeModpackTaskId.isEmpty()) return;
+                if (!errMsg.isEmpty()) {
+                    m_taskManager.finishTask(m_activeModpackTaskId, AppTaskState::Failed,
+                                             "Modpack download failed", errMsg);
+                } else {
+                    m_taskManager.finishTask(m_activeModpackTaskId, AppTaskState::Completed,
+                                             "Archive downloaded & inspected");
+                }
+                m_activeModpackTaskId.clear();
+            });
+    connect(m_modpackService.get(), &ModpackService::modpackInstallStarted, this,
+            [this](const QString& profileName) {
+                m_activeModpackTaskId = m_taskManager.registerTask(
+                    QString("Install Modpack: %1").arg(profileName),
+                    AppTaskType::ModpackInstall,
+                    profileName,
+                    "Preparing modpack files...",
+                    AppTaskState::Running,
+                    m_modpackService.get(),
+                    [this]() { if (m_modpackService) m_modpackService->cancelActiveInstall(); });
+            });
     connect(m_modpackService.get(), &ModpackService::modpackInstallProgress, this,
             [this](const QString& statusText, int percent, const DownloadBatchProgress& prog) {
-                TaskItem* existing = nullptr;
-                for (auto& t : m_tasks) {
-                    if (t.id == "task-modpack-install") { existing = &t; break; }
+                if (m_activeModpackTaskId.isEmpty() ||
+                    !m_taskManager.findTask(m_activeModpackTaskId) ||
+                    m_taskManager.findTask(m_activeModpackTaskId)->isFinished()) {
+                    m_activeModpackTaskId = m_taskManager.registerTask(
+                        statusText.isEmpty() ? QStringLiteral("Install Modpack") : statusText,
+                        AppTaskType::ModpackInstall,
+                        "Modpack",
+                        statusText,
+                        AppTaskState::Running,
+                        m_modpackService.get(),
+                        [this]() { if (m_modpackService) m_modpackService->cancelActiveInstall(); });
                 }
-                if (!existing) {
-                    TaskItem item;
-                    item.id = "task-modpack-install";
-                    item.category = "Modpack";
-                    m_tasks.prepend(item);
-                    existing = &m_tasks.first();
-                }
-                existing->title = statusText;
-                existing->targetName = "Modpack";
-                existing->state = TaskState::Active;
-                existing->progress = percent;
-                existing->downloadedText = QString("%1 MB").arg(prog.downloadedBytes / (1024.0 * 1024.0), 0, 'f', 2);
-                existing->totalText = prog.totalBytes > 0
-                                          ? QString("%1 MB").arg(prog.totalBytes / (1024.0 * 1024.0), 0, 'f', 2)
-                                          : QString("%1 files").arg(prog.totalFiles);
-                existing->speedText = prog.bytesPerSecond > 1024.0
-                                          ? QString("%1 MB/s").arg(prog.bytesPerSecond / (1024.0 * 1024.0), 0, 'f', 2)
-                                          : "Installing...";
-                existing->etaText = "—";
-                existing->errorDetails.clear();
-                emit tasksChanged();
+                m_taskManager.updateTask(m_activeModpackTaskId, AppTaskState::Running,
+                                         statusText,
+                                         prog.totalBytes > 0 ? prog.downloadedBytes : -1,
+                                         prog.totalBytes > 0 ? prog.totalBytes : -1,
+                                         percent > 0 ? percent : -1,
+                                         prog.bytesPerSecond);
             });
     connect(m_modpackService.get(), &ModpackService::modpackInstallFinished, this,
             [this](const ModpackInstallResult& res) {
-                for (auto& t : m_tasks) {
-                    if (t.id == "task-modpack-install") {
-                        if (res.ok) {
-                            t.state = TaskState::Completed;
-                            t.progress = 100;
-                            t.speedText = "Done";
-                            t.etaText = "00:00";
-                            t.errorDetails.clear();
-                        } else if (res.cancelled) {
-                            t.state = TaskState::Cancelled;
-                            t.speedText = "—";
-                            t.etaText = "Cancelled";
-                        } else {
-                            t.state = TaskState::Failed;
-                            t.speedText = res.rolledBack ? "Rolled Back" : "Failed";
-                            t.etaText = "—";
-                            t.errorDetails = res.errorMessage;
-                        }
-                        emit tasksChanged();
-                        break;
+                if (!m_activeModpackTaskId.isEmpty()) {
+                    if (res.ok) {
+                        const int totalFiles = res.downloadedFilesCount + res.extractedOverridesCount;
+                        m_taskManager.finishTask(m_activeModpackTaskId, AppTaskState::Completed,
+                                                 QString("Installed (%1 files)").arg(totalFiles));
+                    } else if (res.cancelled) {
+                        m_taskManager.finishTask(m_activeModpackTaskId, AppTaskState::Cancelled, "Cancelled");
+                    } else {
+                        m_taskManager.finishTask(m_activeModpackTaskId, AppTaskState::Failed,
+                                                 res.rolledBack ? "Failed (rolled back)" : "Failed",
+                                                 res.errorMessage);
                     }
+                    m_activeModpackTaskId.clear();
                 }
                 if (res.ok && !res.createdProfileId.isEmpty()) {
                     emit targetsChanged();
@@ -461,113 +564,102 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
     connect(&m_browserManager->registry(), &ContentProviderRegistry::providersChanged, this, &AppState::providersChanged);
     connect(&m_browserManager->installService(), &ContentInstallService::installProgress, this,
             [this](const QString& fileName, const DownloadBatchProgress& prog) {
-                TaskItem* existing = nullptr;
-                for (auto& t : m_tasks) {
-                    if (t.id == "task-content-install") { existing = &t; break; }
+                if (m_activeContentInstallTaskId.isEmpty() ||
+                    !m_taskManager.findTask(m_activeContentInstallTaskId) ||
+                    m_taskManager.findTask(m_activeContentInstallTaskId)->isFinished()) {
+                    const QString targetName = browseTargetProfile() ? browseTargetProfile()->name : QStringLiteral("Profile");
+                    m_activeContentInstallTaskId = m_taskManager.registerTask(
+                        QString("Install %1").arg(fileName),
+                        AppTaskType::ContentInstall,
+                        targetName,
+                        "Downloading...",
+                        AppTaskState::Running,
+                        &m_browserManager->installService(),
+                        [this]() { if (m_browserManager) m_browserManager->installService().cancelInstall(); });
                 }
-                if (!existing) {
-                    TaskItem item;
-                    item.id = "task-content-install";
-                    item.category = "Content";
-                    m_tasks.prepend(item);
-                    existing = &m_tasks.first();
-                }
-                existing->title = QString("Install %1").arg(fileName);
-                existing->targetName = browseTargetProfile() ? browseTargetProfile()->name : QString("Profile");
-                existing->state = TaskState::Active;
-                existing->progress = prog.totalBytes > 0
-                                         ? qBound(0, static_cast<int>((prog.downloadedBytes * 100) / prog.totalBytes), 99)
-                                         : 0;
-                existing->downloadedText = QString("%1 MB").arg(prog.downloadedBytes / (1024.0 * 1024.0), 0, 'f', 2);
-                existing->totalText = prog.totalBytes > 0
-                                          ? QString("%1 MB").arg(prog.totalBytes / (1024.0 * 1024.0), 0, 'f', 2)
-                                          : "—";
-                existing->speedText = prog.bytesPerSecond > 1024.0
-                                          ? QString("%1 MB/s").arg(prog.bytesPerSecond / (1024.0 * 1024.0), 0, 'f', 2)
-                                          : "Downloading...";
-                existing->etaText = "—";
-                existing->errorDetails.clear();
-                emit tasksChanged();
+                const int pct = prog.totalBytes > 0
+                                    ? qBound(0, static_cast<int>((prog.downloadedBytes * 100) / prog.totalBytes), 99)
+                                    : -1;
+                m_taskManager.updateTask(m_activeContentInstallTaskId, AppTaskState::Running,
+                                         QString("Downloading %1").arg(fileName),
+                                         prog.totalBytes > 0 ? prog.downloadedBytes : -1,
+                                         prog.totalBytes > 0 ? prog.totalBytes : -1,
+                                         pct, prog.bytesPerSecond);
             });
     connect(&m_browserManager->installService(), &ContentInstallService::installFinished, this,
             [this](const ContentInstallResult& res) {
-                for (auto& t : m_tasks) {
-                    if (t.id == "task-content-install") {
-                        if (res.ok) {
-                            t.state = TaskState::Completed;
-                            t.progress = 100;
-                            t.speedText = "Done";
-                            t.etaText = "00:00";
-                            t.errorDetails.clear();
-                        } else if (res.cancelled) {
-                            t.state = TaskState::Cancelled;
-                            t.speedText = "—";
-                            t.etaText = "Cancelled";
-                        } else {
-                            t.state = TaskState::Failed;
-                            t.speedText = "Failed";
-                            t.etaText = "—";
-                            t.errorDetails = res.errorMessage;
-                        }
-                        emit tasksChanged();
-                        break;
-                    }
+                if (m_activeContentInstallTaskId.isEmpty()) return;
+                if (res.ok) {
+                    m_taskManager.finishTask(m_activeContentInstallTaskId, AppTaskState::Completed, "Installed");
+                } else if (res.cancelled) {
+                    m_taskManager.finishTask(m_activeContentInstallTaskId, AppTaskState::Cancelled, "Cancelled");
+                } else {
+                    m_taskManager.finishTask(m_activeContentInstallTaskId, AppTaskState::Failed,
+                                             "Installation failed", res.errorMessage);
                 }
+                m_activeContentInstallTaskId.clear();
+            });
+    connect(&m_browserManager->transactionService(), &ContentTransactionService::transactionStarted, this,
+            [this](const QString&, const QString& profileId, const QString& label) {
+                const auto* prof = m_profileRepo.findById(profileId);
+                const QString targetName = prof ? prof->name : (browseTargetProfile() ? browseTargetProfile()->name : QStringLiteral("Profile"));
+                const AppTaskType kind = label.contains("dep", Qt::CaseInsensitive)
+                                             ? AppTaskType::DependencyInstall
+                                             : AppTaskType::ContentInstall;
+                m_activeContentTxnTaskId = m_taskManager.registerTask(
+                    label.isEmpty() ? QStringLiteral("Install Content") : label,
+                    kind,
+                    targetName,
+                    "Staging & downloading files...",
+                    AppTaskState::Running,
+                    &m_browserManager->transactionService(),
+                    [this]() { if (m_browserManager) m_browserManager->transactionService().cancelActiveTransaction(); });
             });
     connect(&m_browserManager->transactionService(), &ContentTransactionService::transactionProgress, this,
             [this](const QString& label, const DownloadBatchProgress& prog) {
-                TaskItem* existing = nullptr;
-                for (auto& t : m_tasks) {
-                    if (t.id == "task-content-txn") { existing = &t; break; }
+                if (m_activeContentTxnTaskId.isEmpty() ||
+                    !m_taskManager.findTask(m_activeContentTxnTaskId) ||
+                    m_taskManager.findTask(m_activeContentTxnTaskId)->isFinished()) {
+                    const QString targetName = browseTargetProfile() ? browseTargetProfile()->name : QStringLiteral("Profile");
+                    m_activeContentTxnTaskId = m_taskManager.registerTask(
+                        label.isEmpty() ? QStringLiteral("Install Content") : label,
+                        AppTaskType::ContentInstall,
+                        targetName,
+                        "Downloading...",
+                        AppTaskState::Running,
+                        &m_browserManager->transactionService(),
+                        [this]() { if (m_browserManager) m_browserManager->transactionService().cancelActiveTransaction(); });
                 }
-                if (!existing) {
-                    TaskItem item;
-                    item.id = "task-content-txn";
-                    item.category = "Content";
-                    m_tasks.prepend(item);
-                    existing = &m_tasks.first();
+                int pct = -1;
+                if (prog.totalBytes > 0) {
+                    pct = qBound(0, static_cast<int>((prog.downloadedBytes * 100) / prog.totalBytes), 99);
+                } else if (prog.totalFiles > 0) {
+                    pct = qBound(0, (prog.completedFiles * 100) / prog.totalFiles, 99);
                 }
-                existing->title = label;
-                existing->targetName = browseTargetProfile() ? browseTargetProfile()->name : QString("Profile");
-                existing->state = TaskState::Active;
-                existing->progress = prog.totalBytes > 0
-                                         ? qBound(0, static_cast<int>((prog.downloadedBytes * 100) / prog.totalBytes), 99)
-                                         : (prog.totalFiles > 0 ? qBound(0, (prog.completedFiles * 100) / prog.totalFiles, 99) : 0);
-                existing->downloadedText = QString("%1 MB").arg(prog.downloadedBytes / (1024.0 * 1024.0), 0, 'f', 2);
-                existing->totalText = prog.totalBytes > 0
-                                          ? QString("%1 MB").arg(prog.totalBytes / (1024.0 * 1024.0), 0, 'f', 2)
-                                          : QString("%1 files").arg(prog.totalFiles);
-                existing->speedText = prog.bytesPerSecond > 1024.0
-                                          ? QString("%1 MB/s").arg(prog.bytesPerSecond / (1024.0 * 1024.0), 0, 'f', 2)
-                                          : "Downloading...";
-                existing->etaText = "—";
-                existing->errorDetails.clear();
-                emit tasksChanged();
+                const QString phase = prog.totalFiles > 1
+                                          ? QString("Downloading file %1 of %2...").arg(qMin(prog.completedFiles + 1, prog.totalFiles)).arg(prog.totalFiles)
+                                          : QStringLiteral("Downloading & verifying...");
+                m_taskManager.updateTask(m_activeContentTxnTaskId, AppTaskState::Running,
+                                         phase,
+                                         prog.totalBytes > 0 ? prog.downloadedBytes : -1,
+                                         prog.totalBytes > 0 ? prog.totalBytes : -1,
+                                         pct, prog.bytesPerSecond);
             });
     connect(&m_browserManager->transactionService(), &ContentTransactionService::transactionFinished, this,
             [this](const ContentTransactionResult& res) {
-                for (auto& t : m_tasks) {
-                    if (t.id == "task-content-txn") {
-                        if (res.ok) {
-                            t.state = TaskState::Completed;
-                            t.progress = 100;
-                            t.speedText = "Done";
-                            t.etaText = "00:00";
-                            t.errorDetails.clear();
-                        } else if (res.cancelled) {
-                            t.state = TaskState::Cancelled;
-                            t.speedText = "—";
-                            t.etaText = "Cancelled";
-                        } else {
-                            t.state = TaskState::Failed;
-                            t.speedText = res.rolledBack ? "Rolled Back" : "Failed";
-                            t.etaText = "—";
-                            t.errorDetails = res.errorMessage;
-                        }
-                        emit tasksChanged();
-                        break;
-                    }
+                if (m_activeContentTxnTaskId.isEmpty()) return;
+                if (res.ok) {
+                    const int total = res.installedCount + res.updatedCount + res.enabledCount;
+                    m_taskManager.finishTask(m_activeContentTxnTaskId, AppTaskState::Completed,
+                                             total > 1 ? QString("Installed %1 items").arg(total) : QStringLiteral("Installed"));
+                } else if (res.cancelled) {
+                    m_taskManager.finishTask(m_activeContentTxnTaskId, AppTaskState::Cancelled, "Cancelled");
+                } else {
+                    m_taskManager.finishTask(m_activeContentTxnTaskId, AppTaskState::Failed,
+                                             res.rolledBack ? "Failed (rolled back)" : "Failed",
+                                             res.errorMessage);
                 }
+                m_activeContentTxnTaskId.clear();
             });
 
     // 3. Load cached Minecraft version metadata immediately, then refresh asynchronously if online
@@ -664,7 +756,7 @@ void AppState::loadSettings() {
     m_settings.updates.autoInstallUpdates = s.value("updates/autoInstallUpdates", false).toBool();
     m_settings.updates.skippedVersion = s.value("updates/skippedVersion", QString()).toString();
     m_settings.updates.customManifestUrl = s.value("updates/customManifestUrl", QString()).toString();
-    m_settings.showMockBadges = s.value("advanced/showMockBadges", true).toBool();
+    m_settings.logLevel = s.value("advanced/logLevel", m_settings.logLevel).toString();
     m_offlineMode = s.value("network/offlineMode", false).toBool();
 }
 
@@ -734,7 +826,7 @@ void AppState::saveSettings() {
     } else if (!m_settings.backups.autoBackupEnabled && m_scheduledBackupTimer.isActive()) {
         m_scheduledBackupTimer.stop();
     }
-    s.setValue("advanced/showMockBadges", m_settings.showMockBadges);
+    s.setValue("advanced/logLevel", m_settings.logLevel);
     s.setValue("network/offlineMode", m_offlineMode);
     s.sync();
 }
@@ -1083,129 +1175,15 @@ bool AppState::startVerifyOrRepair(const QString& profileId, QString* errorOut) 
     return m_launcherService.startVerifyOrRepair(profileId, errorOut);
 }
 
-void AppState::cancelMockLaunch() {
+void AppState::cancelActiveLaunch() {
     m_launcherService.cancelActiveOperation();
 }
 
-void AppState::stopMockRunningGame() {
+void AppState::stopRunningGame() {
     m_launcherService.stopRunningGame(false);
 }
 
-// ================= Browse Helpers (Remaining Mock Catalog) =================
-
-bool AppState::isProjectCompatibleWithProfile(const LaunchTarget* profile, const ContentProject& project) const {
-    if (!profile) return true;
-    if (project.type == ContentType::Modpack) return true;
-    const bool verOk = project.supportedMcVersions.isEmpty() || project.supportedMcVersions.contains(profile->mcVersion);
-    if (project.type == ContentType::ResourcePack || project.type == ContentType::ShaderPack ||
-        project.type == ContentType::DataPack || project.type == ContentType::WorldMap ||
-        project.type == ContentType::TexturePack) {
-        return verOk;
-    }
-    const bool loaderOk = project.supportedLoaders.isEmpty() || project.supportedLoaders.contains(loaderName(profile->loader));
-    return verOk && loaderOk;
-}
-
-bool AppState::isProjectInstalledInProfile(const QString& profileId, const ContentProject& project, QString* installedVerOut) const {
-    const auto* profile = m_profileRepo.findById(profileId);
-    if (!profile) return false;
-
-    if (project.type == ContentType::Mod) {
-        for (const auto& m : profile->mods) {
-            if (m.name.contains(project.name, Qt::CaseInsensitive)) {
-                if (installedVerOut) *installedVerOut = m.version;
-                return true;
-            }
-        }
-    } else if (project.type == ContentType::ShaderPack) {
-        for (const auto& p : profile->shaderPacks) {
-            if (p.name.contains(project.name.left(12), Qt::CaseInsensitive)) {
-                if (installedVerOut) *installedVerOut = p.version;
-                return true;
-            }
-        }
-    } else if (project.type == ContentType::ResourcePack) {
-        for (const auto& p : profile->resourcePacks) {
-            if (p.name.contains(project.name, Qt::CaseInsensitive)) {
-                if (installedVerOut) *installedVerOut = p.version;
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
-void AppState::notifyProvidersChanged() { emit providersChanged(); }
-void AppState::resetProvidersToDefault() {
-    m_providers = MockData::createProviders();
-    emit providersChanged();
-}
-
-void AppState::addTemplate(const TemplateItem& tpl) {
-    TemplateItem copy = tpl;
-    if (copy.id.isEmpty()) copy.id = makeId("tpl");
-    copy.updatedAt = QDateTime::currentDateTime().toString("yyyy-MM-dd");
-    m_templates.prepend(copy);
-    emit templatesChanged();
-}
-
-void AppState::updateTemplate(const TemplateItem& tpl) {
-    for (auto& x : m_templates) {
-        if (x.id == tpl.id) {
-            x = tpl;
-            x.updatedAt = QDateTime::currentDateTime().toString("yyyy-MM-dd");
-            emit templatesChanged();
-            return;
-        }
-    }
-}
-
-void AppState::removeTemplate(const QString& id) {
-    for (int i = 0; i < m_templates.size(); ++i) {
-        if (m_templates[i].id == id) { m_templates.removeAt(i); emit templatesChanged(); return; }
-    }
-}
-
-void AppState::duplicateTemplate(const QString& id) {
-    for (const auto& x : m_templates) {
-        if (x.id == id) {
-            TemplateItem copy = x;
-            copy.id = makeId("tpl");
-            copy.name = x.name + " (Copy)";
-            m_templates.prepend(copy);
-            emit templatesChanged();
-            return;
-        }
-    }
-}
-
-QString AppState::createPresetFromProfile(const QString& profileId, const QString& presetName, const QStringList& selectedModIds) {
-    const auto* p = findTarget(profileId);
-    if (!p) return {};
-    TemplateItem tpl;
-    tpl.id = makeId("tpl");
-    tpl.name = presetName.trimmed().isEmpty() ? (p->name + " Preset") : presetName.trimmed();
-    tpl.description = QString("Captured from profile '%1' (%2 %3).").arg(p->name, p->mcVersion, loaderName(p->loader));
-    tpl.iconKey = p->iconKey;
-    tpl.targetMcVersion = p->mcVersion;
-    tpl.loader = p->loader;
-    for (const auto& m : p->mods) {
-        if (selectedModIds.isEmpty() || selectedModIds.contains(m.id)) tpl.includedMods << m.name;
-    }
-    for (const auto& rp : p->resourcePacks) tpl.resourcePacks << rp.name;
-    for (const auto& sp : p->shaderPacks) tpl.shaderPacks << sp.name;
-    for (const auto& dp : p->dataPacks) tpl.dataPacks << dp.name;
-    tpl.compatibilitySummary = QString("Targets %1 %2").arg(loaderName(p->loader), p->mcVersion);
-    addTemplate(tpl);
-    return tpl.id;
-}
-
-// ================= Local Servers (Remaining Mock) =================
-
-LocalServer* AppState::findServer(const QString& id) {
-    for (auto& s : m_servers) if (s.id == id) return &s;
-    return nullptr;
-}
+// ================= Real Dedicated Server Runtime Summary =================
 
 int AppState::runningServerCount() const {
     if (m_serverProcessManager) {
@@ -1215,9 +1193,13 @@ int AppState::runningServerCount() const {
 }
 
 int AppState::totalAllocatedRunningServerRamMb() const {
+    if (!m_serverProcessManager || !m_serverRepo) return 0;
     int total = 0;
-    for (const auto& s : m_servers) {
-        if (s.status == ServerStatus::Running || s.status == ServerStatus::Starting) total += s.ramAllocatedMb;
+    for (const auto& s : m_serverRepo->servers()) {
+        const auto st = m_serverProcessManager->serverState(s.id);
+        if (st == DedicatedServerState::Running || st == DedicatedServerState::Starting) {
+            total += s.maxRamMb;
+        }
     }
     return total;
 }
@@ -1226,22 +1208,14 @@ int AppState::totalRunningServerRamUsedMb() const {
     if (m_serverMetricsService && m_serverMetricsService->totalRunningServerCount() > 0) {
         return static_cast<int>(std::llround(m_serverMetricsService->totalRunningServerRssMb()));
     }
-    int total = 0;
-    for (const auto& s : m_servers) {
-        if (s.status == ServerStatus::Running || s.status == ServerStatus::Starting) total += s.ramUsedMb;
-    }
-    return total;
+    return 0;
 }
 
 double AppState::totalRunningServerCpuPercent() const {
     if (m_serverMetricsService && m_serverMetricsService->totalRunningServerCount() > 0) {
         return m_serverMetricsService->totalRunningServerHostCpuPercent();
     }
-    double total = 0.0;
-    for (const auto& s : m_servers) {
-        if (s.status == ServerStatus::Running || s.status == ServerStatus::Starting) total += s.cpuPercent;
-    }
-    return qBound(0.0, total, 100.0);
+    return 0.0;
 }
 
 void AppState::recordServerResourceSample(bool) {
@@ -1283,161 +1257,7 @@ bool AppState::canStartAnotherServer(const SystemProbeInfo& sys,
     return true;
 }
 
-QString AppState::addServer(const LocalServer& srv) {
-    LocalServer copy = srv;
-    if (copy.id.isEmpty()) copy.id = makeId("srv");
-    if (copy.consoleLines.isEmpty()) {
-        copy.consoleLines << QString("[%1] [Server thread/INFO]: Mock server '%2' created.").arg(nowTimeStr(), copy.name);
-    }
-    m_servers.prepend(copy);
-    emit serversChanged();
-    return copy.id;
-}
-
-void AppState::updateServer(const LocalServer& srv) {
-    for (auto& s : m_servers) {
-        if (s.id == srv.id) { s = srv; emit serversChanged(); return; }
-    }
-}
-
-void AppState::duplicateServer(const QString& id) {
-    auto* orig = findServer(id);
-    if (!orig) return;
-    LocalServer copy = *orig;
-    copy.id = makeId("srv");
-    copy.name = orig->name + " (Copy)";
-    copy.status = ServerStatus::Stopped;
-    copy.onlinePlayers = 0;
-    copy.cpuPercent = 0.0;
-    copy.ramUsedMb = 0;
-    copy.port = orig->port + 1;
-    m_servers.prepend(copy);
-    emit serversChanged();
-}
-
-void AppState::removeServer(const QString& id) {
-    for (int i = 0; i < m_servers.size(); ++i) {
-        if (m_servers[i].id == id) { m_servers.removeAt(i); emit serversChanged(); return; }
-    }
-}
-
-bool AppState::startServerMock(const QString& id, QString* refusalReason) {
-    auto* s = findServer(id);
-    if (!s || s->status == ServerStatus::Running) return true;
-    QString reason;
-    if (!canStartAnotherServer(m_systemInfo, runningServerCount(), m_settings.serverResourcePolicy, &reason)) {
-        if (refusalReason) *refusalReason = reason;
-        return false;
-    }
-    s->status = ServerStatus::Running;
-    s->cpuPercent = 14.2;
-    s->ramUsedMb = qMin(s->ramAllocatedMb, 1850);
-    s->consoleLines << QString("[%1] [Server thread/INFO]: [MOCK] Server '%2' started.").arg(nowTimeStr(), s->name);
-    recordServerResourceSample(false);
-    emit serversChanged();
-    return true;
-}
-
-void AppState::stopServerMock(const QString& id) {
-    auto* s = findServer(id);
-    if (!s) return;
-    s->status = ServerStatus::Stopped;
-    s->onlinePlayers = 0;
-    s->cpuPercent = 0.0;
-    s->ramUsedMb = 0;
-    s->consoleLines << QString("[%1] [Server thread/INFO]: [MOCK] Server '%2' stopped.").arg(nowTimeStr(), s->name);
-    recordServerResourceSample(false);
-    emit serversChanged();
-}
-
-void AppState::restartServerMock(const QString& id) {
-    stopServerMock(id);
-    startServerMock(id);
-}
-
-void AppState::stopAllServersMock() {
-    for (auto& s : m_servers) {
-        if (s.status == ServerStatus::Running || s.status == ServerStatus::Starting) {
-            s.status = ServerStatus::Stopped;
-            s.onlinePlayers = 0;
-            s.cpuPercent = 0.0;
-            s.ramUsedMb = 0;
-        }
-    }
-    recordServerResourceSample(false);
-    emit serversChanged();
-}
-
-void AppState::appendServerConsoleCommand(const QString& id, const QString& cmd) {
-    auto* s = findServer(id);
-    if (!s || cmd.trimmed().isEmpty()) return;
-    s->consoleLines << QString("[%1] [Console/CMD]: > %2").arg(nowTimeStr(), cmd.trimmed());
-    s->consoleLines << QString("[%1] [Server thread/INFO]: [MOCK] Simulated response for '%2'.").arg(nowTimeStr(), cmd.trimmed());
-    emit serversChanged();
-}
-
-// ================= Tasks, Backups, Logs =================
-
-void AppState::addTask(const TaskItem& task) { m_tasks.prepend(task); emit tasksChanged(); }
-
-void AppState::pauseOrResumeTask(const QString& id) {
-    for (auto& t : m_tasks) {
-        if (t.id == id) {
-            if (t.state == TaskState::Active) { t.state = TaskState::Paused; t.speedText = "Paused"; t.etaText = "Paused"; }
-            else if (t.state == TaskState::Paused || t.state == TaskState::Pending) { t.state = TaskState::Active; t.speedText = "9.6 MB/s"; t.etaText = "00:04"; }
-            emit tasksChanged();
-            return;
-        }
-    }
-}
-
-void AppState::cancelTask(const QString& id) {
-    if (id == "task-mc-install") {
-        m_launcherService.cancelActiveOperation();
-    } else if (id == "task-content-install" && m_browserManager) {
-        m_browserManager->installService().cancelInstall();
-    } else if (id == "task-content-txn" && m_browserManager) {
-        m_browserManager->transactionService().cancelActiveTransaction();
-    }
-    for (auto& t : m_tasks) {
-        if (t.id == id) { t.state = TaskState::Cancelled; t.speedText = "—"; t.etaText = "Cancelled"; emit tasksChanged(); return; }
-    }
-}
-
-void AppState::retryTask(const QString& id) {
-    for (auto& t : m_tasks) {
-        if (t.id == id) { t.state = TaskState::Active; t.progress = 25; t.speedText = "6.2 MB/s"; t.etaText = "00:05"; t.errorDetails.clear(); emit tasksChanged(); return; }
-    }
-}
-
-void AppState::clearCompletedTasks() {
-    QVector<TaskItem> remaining;
-    for (const auto& t : m_tasks) {
-        if (t.state != TaskState::Completed && t.state != TaskState::Cancelled) remaining.push_back(t);
-    }
-    m_tasks = remaining;
-    emit tasksChanged();
-}
-
-int AppState::activeTaskCount() const {
-    int c = 0;
-    for (const auto& t : m_tasks) if (t.state == TaskState::Active || t.state == TaskState::Pending) ++c;
-    return c;
-}
-
-void AppState::addBackup(const BackupItem& b) {
-    BackupItem copy = b;
-    if (copy.id.isEmpty()) copy.id = makeId("bk");
-    if (copy.createdAt.isEmpty()) copy.createdAt = QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm");
-    m_backups.prepend(copy);
-    emit backupsChanged();
-}
-
-void AppState::removeBackup(const QString& id) {
-    for (int i = 0; i < m_backups.size(); ++i) {
-        if (m_backups[i].id == id) { m_backups.removeAt(i); emit backupsChanged(); return; }
-    }
-}
+// ================= Logs =================
 
 void AppState::addLog(LogSeverity sev, const QString& source, const QString& message) {
     m_logs.push_back({nowTimeStr(), sev, source, message});

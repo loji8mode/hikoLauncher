@@ -381,7 +381,7 @@ void runVerifyM32(QApplication& app, hiko::AppState& state, hiko::MainWindow& wi
                     auto cs = QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::gameExited,
                                                &stopLoop, &QEventLoop::quit);
                     QTimer::singleShot(12000, &stopLoop, &QEventLoop::quit);
-                    state.stopMockRunningGame();
+                    state.stopRunningGame();
                     stopLoop.exec();
                     QObject::disconnect(cs);
                 }

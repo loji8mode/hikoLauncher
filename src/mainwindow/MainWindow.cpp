@@ -190,7 +190,7 @@ MainWindow::MainWindow(AppState* state, ThemeManager* themeManager, QWidget* par
 
     m_cancelLaunchBtn = new QPushButton("Cancel", launchBar);
     m_cancelLaunchBtn->hide();
-    connect(m_cancelLaunchBtn, &QPushButton::clicked, m_state, &AppState::cancelMockLaunch);
+    connect(m_cancelLaunchBtn, &QPushButton::clicked, m_state, &AppState::cancelActiveLaunch);
 
     lbLay->addWidget(m_launchBar);
     lbLay->addWidget(m_cancelLaunchBtn);
@@ -433,13 +433,17 @@ void MainWindow::navigateToSettingsCategory(int categoryIndex) {
 }
 
 void MainWindow::openDownloadsManager() {
-    DownloadsManagerDialog dlg(m_state, this);
-    dlg.exec();
+    if (!m_downloadsDialog) {
+        m_downloadsDialog = new DownloadsManagerDialog(m_state, this);
+        m_downloadsDialog->setAttribute(Qt::WA_DeleteOnClose, true);
+    }
+    m_downloadsDialog->show();
+    m_downloadsDialog->raise();
+    m_downloadsDialog->activateWindow();
 }
 
 void MainWindow::openBackupManager() {
-    BackupManagerDialog dlg(m_state, this);
-    dlg.exec();
+    navigateToSettingsCategory(SettingsPage::CatBackups);
 }
 
 void MainWindow::openDiagnostics() {
@@ -447,9 +451,8 @@ void MainWindow::openDiagnostics() {
     dlg.exec();
 }
 
-void MainWindow::openUpdatePreview(bool startupMode) {
-    UpdateDialog dlg(startupMode, this);
-    dlg.exec();
+void MainWindow::openUpdatePreview(bool /*startupMode*/) {
+    navigateToSettingsCategory(SettingsPage::CatUpdates);
 }
 
 void MainWindow::forceCloseWithoutPrompt() {
@@ -485,15 +488,11 @@ void MainWindow::hideToTray(bool autoHiddenByGame, const QString& profileName) {
     hide();
     m_tray->setMainWindowVisible(false);
     m_state->setUiSuspendedForTray(true);
+    // Silently hide to the system tray without desktop notification popups or gameplay interruption (v0.5.2 §5).
     if (autoHiddenByGame) {
         m_state->addLog(LogSeverity::Info, "Tray",
-                        QString("Hid hikoLauncher to system tray after Minecraft (%1) started.")
+                        QString("Silently hid hikoLauncher to system tray after Minecraft (%1) started.")
                             .arg(profileName.isEmpty() ? QStringLiteral("Game") : profileName));
-        if (!m_suppressModalPopups) {
-            m_tray->showAutoHideNotice(profileName);
-        }
-    } else if (!m_suppressModalPopups) {
-        m_tray->showBackgroundNotice();
     }
 }
 

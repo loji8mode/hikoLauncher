@@ -162,48 +162,23 @@ void ContentProviderRegistry::initializeRoadmapDefaults() {
     addDef(ProviderId::Modrinth, 1, ProviderRuntimeState::Enabled, true,
            "Mods, Shaders, Resource Packs, Data Packs, Modpacks",
            "Ready (Official Modrinth API v2)",
-           "Primary open Minecraft content API with SHA-512/SHA-1 verification and file identification.");
-    addDef(ProviderId::CurseForge, 2, ProviderRuntimeState::RequiresConfiguration, true,
-           "Mods, Shaders, Resource Packs, Data Packs, Worlds, Modpacks",
-           "Requires personal CurseForge API key",
-           "Legitimate CurseForge Core API v1 integration. Configure your own API key in Settings -> Content Sources.",
-           ProviderCapability::RequiresApiKey);
-    addDef(ProviderId::GitHub, 3, ProviderRuntimeState::Enabled, true,
+           "Primary open Minecraft content catalog with SHA-512/SHA-1 verification and file identification. No API key required.");
+    addDef(ProviderId::GitHub, 2, ProviderRuntimeState::Enabled, true,
            "Repository Releases (.jar / .zip)",
-           "Ready (Repository Release Lookup)",
-           "Inspects releases from an explicit GitHub repository URL. Local metadata is verified after download.");
-    addDef(ProviderId::GitLab, 4, ProviderRuntimeState::Enabled, true,
+           "Ready (Explicit Repo URL)",
+           "Inspects releases from an explicit GitHub repository URL via Browse -> Repo / URL (never queried during ordinary searches).");
+    addDef(ProviderId::GitLab, 3, ProviderRuntimeState::Enabled, true,
            "Repository Releases (.jar / .zip)",
-           "Ready (Repository Release Lookup)",
-           "Inspects releases from an explicit GitLab repository URL. Local metadata is verified after download.");
-    addDef(ProviderId::DirectUrl, 5, ProviderRuntimeState::Enabled, true,
+           "Ready (Explicit Repo URL)",
+           "Inspects releases from an explicit GitLab repository URL via Browse -> Repo / URL (never queried during ordinary searches).");
+    addDef(ProviderId::DirectUrl, 4, ProviderRuntimeState::Enabled, true,
            "Direct HTTPS Archive / JAR Import",
            "Ready (Direct HTTPS Import)",
            "Downloads an explicit HTTPS file URL and inspects it locally before installation.");
-    addDef(ProviderId::LocalFiles, 6, ProviderRuntimeState::Enabled, true,
-           "Local Mods, Packs, Worlds, Data Packs",
+    addDef(ProviderId::LocalFiles, 5, ProviderRuntimeState::Enabled, true,
+           "Local Mods, Packs, Worlds, Data Packs, CurseForge Archives",
            "Active (InstalledContentService)",
-           "Local filesystem management in each profile's isolated game directory.");
-
-    // Honest roadmap providers (no unauthorized scraping; clearly marked Not Implemented)
-    addDef(ProviderId::FTB, 7, ProviderRuntimeState::NotImplemented, false,
-           "Modpacks (Planned)", "Not Implemented (Planned)",
-           "Planned for future modpack milestone.");
-    addDef(ProviderId::ATLauncher, 8, ProviderRuntimeState::NotImplemented, false,
-           "Modpacks (Planned)", "Not Implemented (Planned)",
-           "Planned for future modpack milestone.");
-    addDef(ProviderId::Technic, 9, ProviderRuntimeState::NotImplemented, false,
-           "Modpacks (Planned)", "Not Implemented (Planned)",
-           "Planned for future modpack milestone.");
-    addDef(ProviderId::Packwiz, 10, ProviderRuntimeState::NotImplemented, false,
-           "packwiz Manifests (Planned)", "Not Implemented (Planned)",
-           "Planned for future modpack milestone.");
-    addDef(ProviderId::Hangar, 11, ProviderRuntimeState::NotImplemented, false,
-           "Server Plugins (Planned)", "Not Implemented (Planned)",
-           "Planned alongside real Local Dedicated Server hosting.");
-    addDef(ProviderId::PlanetMinecraft, 12, ProviderRuntimeState::NotImplemented, false,
-           "No official public download API", "Not Implemented (No Official API)",
-           "hikoLauncher does not perform unauthorized website scraping.");
+           "Local filesystem management and manual file/modpack import in each profile's isolated game directory.");
 }
 
 void ContentProviderRegistry::loadPersistedConfigs() {

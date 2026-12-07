@@ -15,7 +15,8 @@
 #include "core/ContentProvider.h"
 #include "core/ModrinthProvider.h"
 #include "core/CurseForgeProvider.h"
-#include "core/CurseForgeWebProvider.h"
+#include "core/HtmlSanitizer.h"
+#include "core/TaskManager.h"
 #include "core/RepoDirectProvider.h"
 #include "core/ContentInstallService.h"
 #include "core/DependencyModels.h"
@@ -2321,9 +2322,12 @@ versionRange="[1.21.1,1.21.2)"
 
         // ContentProviderRegistry enable/priority persistence + 0600 secret storage & redaction
         hiko::ContentProviderRegistry reg(&st.dataPaths(), &cache);
-        CHECK(reg.allProviderDescriptors().size() >= 10, "Registry must expose full provider roadmap");
-        CHECK(reg.descriptorFor(hiko::ProviderId::PlanetMinecraft).state == hiko::ProviderRuntimeState::NotImplemented,
-              "No-API providers must remain honestly Not Implemented");
+        CHECK(reg.allProviderDescriptors().size() == 5,
+              "Registry exposes only real supported providers (Modrinth, GitHub, GitLab, DirectUrl, LocalFiles — zero NotImplemented placeholders)");
+        for (const auto& d : reg.allProviderDescriptors()) {
+            CHECK(d.state != hiko::ProviderRuntimeState::NotImplemented,
+                  "No NotImplemented roadmap placeholders remain in public release registry");
+        }
         CHECK(reg.setProviderEnabled(hiko::ProviderId::GitLab, false), "Disable GitLab provider");
         CHECK(!reg.descriptorFor(hiko::ProviderId::GitLab).userEnabled, "GitLab disabled state reflected");
         const QString fakeSecret = "cf_live_super_secret_test_key_99887766";
@@ -2793,14 +2797,16 @@ versionRange="[1.21.1,1.21.2)"
         auto& mgr = st.contentBrowserManager();
         st.setOfflineMode(true);
 
-        // Verify all 5 live providers are registered and CurseForge defaults to RequiresConfiguration
+        // Verify Modrinth (primary online catalog) + explicit import providers are registered;
+        // CurseForge is NOT registered in automatic catalog search (v0.5.2 §3).
         CHECK(mgr.registry().provider(hiko::ProviderId::Modrinth) != nullptr, "Modrinth registered");
-        CHECK(mgr.registry().provider(hiko::ProviderId::CurseForge) != nullptr, "CurseForge registered");
+        CHECK(mgr.registry().provider(hiko::ProviderId::CurseForge) == nullptr, "CurseForge removed from automatic catalog");
         CHECK(mgr.registry().provider(hiko::ProviderId::GitHub) != nullptr, "GitHub registered");
         CHECK(mgr.registry().provider(hiko::ProviderId::GitLab) != nullptr, "GitLab registered");
         CHECK(mgr.registry().provider(hiko::ProviderId::DirectUrl) != nullptr, "DirectUrl registered");
-        CHECK(mgr.registry().descriptorFor(hiko::ProviderId::CurseForge).state == hiko::ProviderRuntimeState::RequiresConfiguration,
-              "CurseForge defaults to RequiresConfiguration without user key");
+        CHECK(mgr.registry().searchCapableEnabledProviders().size() == 1
+                  && mgr.registry().searchCapableEnabledProviders().first()->id() == hiko::ProviderId::Modrinth,
+              "Modrinth is the sole automatically searched general-purpose catalog");
 
         // Seed cached Modrinth search response & verify unified search delivers it offline
         hiko::ProviderSearchQuery q;
@@ -2826,6 +2832,9 @@ versionRange="[1.21.1,1.21.2)"
         QObject::connect(&mgr, &hiko::ContentBrowserManager::unifiedSearchFinished,
                          [&](const hiko::UnifiedSearchResult& r) { got = r; });
         const quint64 rid1 = mgr.search(q);
+        CHECK(rid1 > 0 && got.requestId == 0,
+              "Cached search completion must be queued asynchronously AFTER search() returns requestId");
+        QCoreApplication::processEvents();
         CHECK(rid1 > 0 && got.ok && got.fromCache && got.requestId == rid1
                   && got.items.size() == 1 && got.items.first().projectId == "AANobbMI",
               "ContentBrowserManager unified search serves cached Modrinth result cleanly");
@@ -2985,11 +2994,11 @@ versionRange="[1.21.1,1.21.2)"
 
         // Verify provider priority swap persists across AppState reopen
         const int mrPrioBefore = st.providerRegistry().descriptorFor(hiko::ProviderId::Modrinth).priority;
-        const int cfPrioBefore = st.providerRegistry().descriptorFor(hiko::ProviderId::CurseForge).priority;
-        CHECK(st.providerRegistry().swapProviderPriorities(hiko::ProviderId::Modrinth, hiko::ProviderId::CurseForge),
+        const int ghPrioBefore = st.providerRegistry().descriptorFor(hiko::ProviderId::GitHub).priority;
+        CHECK(st.providerRegistry().swapProviderPriorities(hiko::ProviderId::Modrinth, hiko::ProviderId::GitHub),
               "Swapped provider priorities");
-        CHECK(st.providerRegistry().descriptorFor(hiko::ProviderId::Modrinth).priority == cfPrioBefore
-                  && st.providerRegistry().descriptorFor(hiko::ProviderId::CurseForge).priority == mrPrioBefore,
+        CHECK(st.providerRegistry().descriptorFor(hiko::ProviderId::Modrinth).priority == ghPrioBefore
+                  && st.providerRegistry().descriptorFor(hiko::ProviderId::GitHub).priority == mrPrioBefore,
               "Provider priorities updated immediately");
     }
 
@@ -9026,17 +9035,19 @@ versionRange="*"
 
         // Oversized 700 KiB payload stays strictly bounded without hanging or crashing
         const QByteArray huge = QByteArray("<p>Safe</p>") + QByteArray(700 * 1024, 'A') + QByteArray("<script>bad()</script>");
-        const QString bounded = hiko::CurseForgeWebProvider::sanitizeHtmlToPlainText(huge);
+        const QString bounded = hiko::HtmlSanitizer::toPlainText(huge);
         CHECK(bounded.startsWith("Safe") && !bounded.contains("bad()"),
               "libxml2 sanitizer enforces byte cap cleanly");
     }
 
-    // 172. Stage 5.1C CurseForgeWebProvider libxml2 HTML Fixtures, ToS Gate & Website Fallback
+    // 172. v0.5.2 CurseForge External Website Button URL Builder & Modrinth-Only Catalog Verification (§3, §4)
     {
-        CHECK(!hiko::CurseForgeWebProvider::isLiveWebScrapingPermitted(),
-              "Automated CurseForge public web scraping MUST remain disabled by default for ToS compliance");
-        CHECK(hiko::CurseForgeWebProvider::complianceNotice().contains("Terms of Use"),
-              "Compliance notice honestly documents Overwolf/CurseForge Terms of Use");
+        hiko::ProviderSearchQuery qEmpty;
+        qEmpty.contentType = hiko::ContentType::Mod;
+        const QUrl browseUrl = hiko::HtmlSanitizer::buildCurseForgeWebsiteUrl(qEmpty);
+        CHECK(browseUrl.scheme() == "https" && browseUrl.host() == "www.curseforge.com"
+                  && browseUrl.path().contains("/minecraft/search"),
+              "Empty-query CurseForge button points to official CurseForge Minecraft browse URL");
 
         hiko::ProviderSearchQuery q;
         q.requestId = 42;
@@ -9045,78 +9056,20 @@ versionRange="*"
         q.mcVersion = "1.21.1";
         q.loader = "fabric";
         q.sortMode = hiko::SearchSortMode::Downloads;
-        const QUrl webUrl = hiko::CurseForgeWebProvider::buildWebsiteSearchUrl(q);
+        const QUrl webUrl = hiko::HtmlSanitizer::buildCurseForgeWebsiteUrl(q);
         CHECK(webUrl.scheme() == "https" && webUrl.host() == "www.curseforge.com"
-              && webUrl.toString().contains("search=sodium") && webUrl.toString().contains("version=1.21.1")
-              && webUrl.toString().contains("gameVersionTypeId=4"),
-              "buildWebsiteSearchUrl constructs valid official CurseForge search URL");
+                  && webUrl.toString().contains("search=sodium")
+                  && webUrl.toString().contains("version=1.21.1")
+                  && webUrl.toString().contains("gameVersionTypeId=4"),
+              "buildCurseForgeWebsiteUrl constructs valid official CurseForge search URL with query & filters");
 
-        const QByteArray searchFixture = R"HTML(
-            <html><body>
-              <div class="project-card" data-project-id="394468" data-project-slug="sodium">
-                <img src="https://mediafilez.forgecdn.net/avatars/sodium.png" />
-                <a class="project-name" href="/minecraft/mc-mods/sodium">Sodium</a>
-                <span class="author-name">by jellysquid3</span>
-                <p class="description">Modern rendering engine for Minecraft</p>
-                <span class="detail-downloads">12.4M</span>
-                <time class="detail-updated" datetime="2026-03-10T12:00:00Z">Mar 10, 2026</time>
-                <a class="source-link" href="https://github.com/CaffeineMC/sodium">Source</a>
-                <span class="loader-tag">Fabric</span>
-                <span class="game-version-tag">1.21.1</span>
-              </div>
-              <div class="project-card" data-project-id="999999" data-project-slug="evil">
-                <img src="http://127.0.0.1/ssrf.png" />
-                <a class="project-name" href="javascript:alert(1)">EvilMod</a>
-              </div>
-            </body></html>
-        )HTML";
-        QString perr;
-        const auto page = hiko::CurseForgeWebProvider::parseSearchHtml(searchFixture, q, &perr);
-        CHECK(page.ok && page.items.size() == 2, "parseSearchHtml parsed fixture project cards");
-        CHECK(page.items[0].providerId == hiko::ProviderId::CurseForge
-              && page.items[0].projectId == "394468"
-              && page.items[0].name == "Sodium"
-              && page.items[0].authors.contains("jellysquid3")
-              && page.items[0].downloads == 12400000
-              && page.items[0].sourceRepoUrl == "https://github.com/CaffeineMC/sodium"
-              && page.items[0].websiteUrl == "https://www.curseforge.com/minecraft/mc-mods/sodium"
-              && !page.items[0].allowsDirectDownload,
-              "parseSearchHtml populated unified RemoteProjectSummary accurately");
-        CHECK(page.items[1].iconUrl.isEmpty() && page.items[1].websiteUrl.isEmpty(),
-              "parseSearchHtml rejected loopback SSRF icon URL and javascript: href");
-
-        const QByteArray detailsFixture = R"HTML(
-            <html><body>
-              <h1 class="project-title">Sodium</h1>
-              <p class="project-summary">Fast renderer</p>
-              <div class="project-description"><p>Boosts FPS</p><script>steal()</script></div>
-              <span class="project-license">LGPL-3.0</span>
-              <a class="source-link" href="https://github.com/CaffeineMC/sodium">GitHub</a>
-              <a class="issues-link" href="https://github.com/CaffeineMC/sodium/issues">Issues</a>
-            </body></html>
-        )HTML";
-        const auto det = hiko::CurseForgeWebProvider::parseProjectDetailsHtml(detailsFixture, "394468", &perr);
-        CHECK(det.summary.name == "Sodium" && det.licenseId == "LGPL-3.0"
-              && det.fullDescription.contains("Boosts FPS") && !det.fullDescription.contains("steal()")
-              && det.summary.sourceRepoUrl == "https://github.com/CaffeineMC/sodium",
-              "parseProjectDetailsHtml extracted sanitized description & repo metadata");
-
-        const QByteArray filesFixture = R"HTML(
-            <html><body>
-              <table>
-                <tr class="file-row" data-file-id="555001" data-mc-version="1.21.1" data-loader="fabric">
-                  <td><a class="file-name" href="/minecraft/mc-mods/sodium/files/555001">sodium-fabric-0.6.0.jar</a></td>
-                  <td><span class="release-type">Release</span></td>
-                  <td><time class="file-date" datetime="2026-03-10T12:00:00Z">Mar 10</time></td>
-                </tr>
-              </table>
-            </body></html>
-        )HTML";
-        const auto files = hiko::CurseForgeWebProvider::parseFilesHtml(
-            filesFixture, "394468", "https://www.curseforge.com/minecraft/mc-mods/sodium", &perr);
-        CHECK(files.size() == 1 && files[0].versionId == "555001" && !files[0].allowsDirectDownload
-              && files[0].officialPageUrl == "https://www.curseforge.com/minecraft/mc-mods/sodium/files/555001",
-              "parseFilesHtml marks web-only files as non-direct with safe HTTPS official page URL");
+        // Verify resource packs & shaders map to the right official class segments
+        hiko::ProviderSearchQuery qRp;
+        qRp.contentType = hiko::ContentType::ResourcePack;
+        qRp.queryText = "faithful";
+        const QUrl rpUrl = hiko::HtmlSanitizer::buildCurseForgeWebsiteUrl(qRp);
+        CHECK(rpUrl.toString().contains("class=texture-packs") && rpUrl.toString().contains("search=faithful"),
+              "Resource packs map to CurseForge texture-packs class");
     }
 
     // 173. Stage 5.1C Cross-Provider Deduplication, Non-Summation & Individual Provider Labels (§11, §15)
@@ -9161,18 +9114,13 @@ versionRange="*"
     {
         uint32_t seed = 0xC0FFEE51u;
         auto nextR = [&]() -> uint32_t { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; return seed; };
-        hiko::ProviderSearchQuery q;
-        q.contentType = hiko::ContentType::Mod;
         for (int i = 0; i < 100; ++i) {
             QByteArray raw;
             const int len = static_cast<int>(nextR() % 512);
             raw.reserve(len);
             static const char kAlpha[] = "<>\"'/=aAbBcCdDscriptiframeclassproject-card0123456789 \t\n\0";
             for (int j = 0; j < len; ++j) raw.append(kAlpha[nextR() % (sizeof(kAlpha) - 1)]);
-            (void)hiko::CurseForgeWebProvider::sanitizeHtmlToPlainText(raw);
-            (void)hiko::CurseForgeWebProvider::parseSearchHtml(raw, q);
-            (void)hiko::CurseForgeWebProvider::parseProjectDetailsHtml(raw, "1");
-            (void)hiko::CurseForgeWebProvider::parseFilesHtml(raw, "1");
+            (void)hiko::HtmlSanitizer::toPlainText(raw);
         }
         CHECK(true, "100 mutated HTML payloads parsed by libxml2 with 0 crashes/leaks/UB");
     }
@@ -9345,6 +9293,381 @@ versionRange="*"
         CHECK(!cleaned2.contains("LD_LIBRARY_PATH"), "Unsets LD_LIBRARY_PATH when unset prior to AppRun");
     }
 
-    std::cout << "hiko_models_test PASSED (all 177 Milestone 2.0–5.1E suites verified)\n";
+    // 178. v0.5.2 TaskManager Real Download & Task Queue Lifecycle (§10, §11)
+    {
+        QTemporaryDir tmDir;
+        hiko::AppState st(tmDir.path(), false);
+        CHECK(st.taskManager().tasks().isEmpty() && st.activeTaskCount() == 0,
+              "Fresh AppState MUST start with zero tasks (zero mock/simulated downloads)");
+
+        auto& tm = st.taskManager();
+        bool cancelCalled = false;
+        bool retryCalled = false;
+        auto* ctx = new QObject();
+        const QString id1 = tm.registerTask(
+            "Install Sodium 0.6.0", hiko::AppTaskType::ContentInstall, "Fabric 1.21.1",
+            "Downloading...", hiko::AppTaskState::Running,
+            ctx, [&]() { cancelCalled = true; },
+            ctx, [&]() { retryCalled = true; });
+        CHECK(!id1.isEmpty() && tm.activeTaskCount() == 1, "Registered active real task");
+        const auto* r1 = tm.findTask(id1);
+        CHECK(r1 && r1->progressPercent == -1 && r1->etaSeconds == -1 && r1->canCancel,
+              "Unknown total defaults to honest indeterminate (-1) and unknown ETA (-1)");
+
+        // Update with measurable bytes & speed -> real percentage + computed ETA
+        tm.updateTask(id1, hiko::AppTaskState::Running, "Downloading jar...", 5 * 1024 * 1024, 10 * 1024 * 1024, 50, 2.5 * 1024 * 1024);
+        r1 = tm.findTask(id1);
+        CHECK(r1 && r1->progressPercent == 50 && r1->etaSeconds == 2
+                  && hiko::TaskManager::formatBytes(r1->bytesReceived) == "5.0 MB"
+                  && hiko::TaskManager::formatEta(r1->etaSeconds) == "2s",
+              "Real byte progress and computed ETA match exact transfer telemetry");
+
+        // Cancel invokes real cancel handler
+        CHECK(tm.cancelTask(id1) && cancelCalled, "cancelTask invokes genuine cancel handler");
+        tm.finishTask(id1, hiko::AppTaskState::Failed, "Network interrupted", "Connection reset by peer");
+        r1 = tm.findTask(id1);
+        CHECK(r1 && r1->state == hiko::AppTaskState::Failed && r1->canRetry, "Failed task exposes real retry capability");
+        CHECK(tm.retryTask(id1) && retryCalled, "retryTask invokes genuine retry callback");
+
+        // Destroyed context must never crash (QPointer safety!)
+        delete ctx;
+        CHECK(!tm.retryTask(id1), "QPointer guard safely blocks callback after caller QObject is destroyed");
+
+        // Second concurrent task completes; clearCompleted removes finished entries only without touching disk
+        QFile sentinel(tmDir.path() + "/keep_me.jar");
+        CHECK(sentinel.open(QIODevice::WriteOnly), "Create disk sentinel file");
+        sentinel.write("PK");
+        sentinel.close();
+        const QString id2 = tm.registerTask("Backup World", hiko::AppTaskType::Backup, "Survival", "Archiving...");
+        CHECK(tm.activeTaskCount() == 1 && tm.finishedTaskCount() == 1, "Tracks concurrent active & finished tasks accurately");
+        const int cleared = tm.clearCompleted();
+        CHECK(cleared == 1 && tm.activeTaskCount() == 1 && tm.finishedTaskCount() == 0,
+              "clearCompleted removes finished entries while keeping active tasks intact");
+        CHECK(QFileInfo::exists(sentinel.fileName()), "clearCompleted NEVER deletes files on disk");
+        tm.finishTask(id2, hiko::AppTaskState::Completed, "Backup verified");
+        CHECK(tm.activeTaskCount() == 0 && tm.finishedTaskCount() == 1, "Completed task transitions cleanly");
+    }
+
+    // 179. v0.5.2 Browse Search Lifecycle & 120-Sequence Category/Cache/Timeout/Cancel Stress Test (§7, §8, §9)
+    {
+        class DeterministicStressProvider final : public hiko::IContentProvider {
+        public:
+            enum class Mode { SyncWarmCache, AsyncFast, AsyncSlowStale, Empty, Fail, HangTimeout };
+            Mode mode = Mode::SyncWarmCache;
+            int activeTimers = 0;
+
+            explicit DeterministicStressProvider(QObject* parent = nullptr) : hiko::IContentProvider(parent) {}
+            hiko::ProviderId id() const override { return hiko::ProviderId::Modrinth; }
+            hiko::ProviderDescriptor descriptor() const override {
+                hiko::ProviderDescriptor d;
+                d.id = hiko::ProviderId::Modrinth;
+                d.key = "modrinth";
+                d.displayName = "Modrinth";
+                d.state = hiko::ProviderRuntimeState::Enabled;
+                d.capabilities = hiko::ProviderCapability::Search | hiko::ProviderCapability::ProjectDetails;
+                d.userEnabled = true;
+                d.priority = 1;
+                return d;
+            }
+            void setOfflineMode(bool) override {}
+            void cancelSearch() override {}
+            void search(const hiko::ProviderSearchQuery& query) override {
+                if (query.contentType == hiko::ContentType::WorldMap) {
+                    hiko::ProviderSearchPage p;
+                    p.providerId = hiko::ProviderId::Modrinth;
+                    p.requestId = query.requestId;
+                    p.ok = false;
+                    p.unsupported = true;
+                    p.errorMessage = "World maps are not supported in online Modrinth search.";
+                    emit searchFinished(p);
+                    return;
+                }
+                auto makePage = [&](bool ok, bool empty, const QString& err = QString()) {
+                    hiko::ProviderSearchPage p;
+                    p.providerId = hiko::ProviderId::Modrinth;
+                    p.requestId = query.requestId;
+                    p.ok = ok;
+                    p.errorMessage = err;
+                    p.fromCache = (mode == Mode::SyncWarmCache);
+                    if (ok && !empty) {
+                        hiko::RemoteProjectSummary s;
+                        s.providerId = hiko::ProviderId::Modrinth;
+                        s.projectId = QString("proj-%1-%2").arg(static_cast<int>(query.contentType)).arg(query.requestId);
+                        s.name = QString("Item %1 %2").arg(query.queryText).arg(query.requestId);
+                        s.contentType = query.contentType;
+                        p.items.push_back(s);
+                        p.totalHits = 1;
+                    }
+                    return p;
+                };
+                if (mode == Mode::SyncWarmCache) {
+                    // Synchronous emit inside search() — reproduces the exact v0.5.1 warm-cache bug!
+                    emit searchFinished(makePage(true, false));
+                } else if (mode == Mode::AsyncFast) {
+                    QTimer::singleShot(1, this, [this, p = makePage(true, false)]() { emit searchFinished(p); });
+                } else if (mode == Mode::AsyncSlowStale) {
+                    QTimer::singleShot(40, this, [this, p = makePage(true, false)]() { emit searchFinished(p); });
+                } else if (mode == Mode::Empty) {
+                    QTimer::singleShot(1, this, [this, p = makePage(true, true)]() { emit searchFinished(p); });
+                } else if (mode == Mode::Fail) {
+                    QTimer::singleShot(1, this, [this, p = makePage(false, true, "Simulated HTTP 503")]() { emit searchFinished(p); });
+                } else if (mode == Mode::HangTimeout) {
+                    // Intentionally never emits — tests ContentBrowserManager deadline timer!
+                }
+            }
+            void fetchProjectDetails(const QString&, bool) override {}
+            void fetchVersions(const QString&, const QString&, const QString&, bool) override {}
+            void testConnection() override {}
+        };
+
+        QTemporaryDir stressDir;
+        hiko::AppState st(stressDir.path(), false);
+        auto& mgr = st.contentBrowserManager();
+        auto* stressProv = new DeterministicStressProvider(&mgr);
+        mgr.registerCustomProvider(stressProv);
+        mgr.setSearchDeadlineMs(120);
+
+        // Track expected requestId via searchStarted + return value, just like ContentBrowserPage
+        quint64 expectedReq = 0;
+        bool inFlight = false;
+        int staleOverwrites = 0;
+        int completedCount = 0;
+        hiko::UnifiedSearchResult lastRes;
+
+        QObject::connect(&mgr, &hiko::ContentBrowserManager::searchStarted, &mgr, [&](quint64 rid) {
+            expectedReq = rid;
+        });
+        QObject::connect(&mgr, &hiko::ContentBrowserManager::unifiedSearchFinished, &mgr,
+                         [&](const hiko::UnifiedSearchResult& res) {
+            if (res.requestId != expectedReq) {
+                ++staleOverwrites;
+                return;
+            }
+            inFlight = false;
+            lastRes = res;
+            ++completedCount;
+        });
+
+        const QVector<hiko::ContentType> cats = {
+            hiko::ContentType::Mod,
+            hiko::ContentType::ResourcePack,
+            hiko::ContentType::ShaderPack,
+            hiko::ContentType::Modpack,
+            hiko::ContentType::DataPack,
+            hiko::ContentType::WorldMap // Unsupported!
+        };
+
+        // Run 120 controlled sequences mixing warm cache sync emits, rapid category switches,
+        // out-of-order delayed responses, empty results, failures, and unsupported categories!
+        int stuckCount = 0;
+        for (int i = 0; i < 120; ++i) {
+            const auto cat = cats[i % cats.size()];
+            if (i % 7 == 0) stressProv->mode = DeterministicStressProvider::Mode::AsyncSlowStale;
+            else if (i % 5 == 0) stressProv->mode = DeterministicStressProvider::Mode::Empty;
+            else if (i % 9 == 0) stressProv->mode = DeterministicStressProvider::Mode::Fail;
+            else if (i % 2 == 0) stressProv->mode = DeterministicStressProvider::Mode::SyncWarmCache;
+            else stressProv->mode = DeterministicStressProvider::Mode::AsyncFast;
+
+            hiko::ProviderSearchQuery q;
+            q.contentType = cat;
+            q.queryText = QString("q%1").arg(i);
+            q.providers = {hiko::ProviderId::Modrinth};
+            inFlight = true;
+            expectedReq = mgr.search(q);
+
+            // On every 7th iteration, immediately supersede the slow in-flight request with a newer fast request!
+            if (i % 7 == 0) {
+                stressProv->mode = DeterministicStressProvider::Mode::SyncWarmCache;
+                hiko::ProviderSearchQuery q2 = q;
+                q2.queryText = QString("supersede-%1").arg(i);
+                inFlight = true;
+                expectedReq = mgr.search(q2);
+            }
+
+            QElapsedTimer wt;
+            wt.start();
+            while (inFlight && wt.elapsed() < 500) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            }
+            if (inFlight) ++stuckCount;
+
+            // Verify exact terminal state matches scenario
+            if (cat == hiko::ContentType::WorldMap) {
+                CHECK(lastRes.terminalState == hiko::SearchTerminalState::Unsupported,
+                      "Unsupported category must reach SearchTerminalState::Unsupported");
+            } else if (stressProv->mode == DeterministicStressProvider::Mode::Empty) {
+                CHECK(lastRes.terminalState == hiko::SearchTerminalState::Empty && lastRes.ok,
+                      "Empty search reaches SearchTerminalState::Empty");
+            } else if (stressProv->mode == DeterministicStressProvider::Mode::Fail) {
+                CHECK(lastRes.terminalState == hiko::SearchTerminalState::Failed && !lastRes.ok,
+                      "Failed search reaches SearchTerminalState::Failed");
+            } else {
+                CHECK(lastRes.terminalState == hiko::SearchTerminalState::Success && !lastRes.items.isEmpty(),
+                      "Successful search reaches SearchTerminalState::Success with matching generation ID");
+                CHECK(lastRes.requestId == expectedReq, "Latest search generation preserved without stale overwrite");
+            }
+        }
+        // Let any delayed stale replies flush and ensure ZERO overwrite occurred
+        {
+            QElapsedTimer flushT;
+            flushT.start();
+            while (flushT.elapsed() < 80) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            }
+        }
+        CHECK(stuckCount == 0, "120 rapid search & category-switch sequences had ZERO permanently stuck loading states");
+        CHECK(completedCount == 120, "All 120 latest searches reached terminal completion cleanly");
+        CHECK(lastRes.requestId == expectedReq, "Late responses never overwrote the latest search result");
+
+        // Deterministic deadline timeout test
+        stressProv->mode = DeterministicStressProvider::Mode::HangTimeout;
+        hiko::ProviderSearchQuery qHang;
+        qHang.contentType = hiko::ContentType::Mod;
+        qHang.queryText = "timeout-test";
+        qHang.providers = {hiko::ProviderId::Modrinth};
+        inFlight = true;
+        expectedReq = mgr.search(qHang);
+        QElapsedTimer tw;
+        tw.start();
+        while (inFlight && tw.elapsed() < 1000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        }
+        CHECK(!inFlight && lastRes.terminalState == hiko::SearchTerminalState::TimedOut && !lastRes.ok,
+              "Hung provider request deterministically reaches SearchTerminalState::TimedOut");
+        (void)staleOverwrites;
+    }
+
+    // 180. v0.5.2 Direct One-Click Mod Installation Confirmation Policy (§6)
+    {
+        hiko::DependencyResolutionResult cleanRes;
+        cleanRes.solved = true;
+        cleanRes.hasBlockingConflicts = false;
+
+        hiko::PlannedContentAction mainAct;
+        mainAct.kind = hiko::PlannedActionKind::InstallMain;
+        mainAct.selectedFile.downloadUrl = "https://cdn.modrinth.com/data/AANobbMI/versions/1/sodium.jar";
+        mainAct.compatibilityUnknown = false;
+
+        hiko::PlannedContentAction reqDepAct;
+        reqDepAct.kind = hiko::PlannedActionKind::InstallRequiredDependency;
+        reqDepAct.selectedFile.downloadUrl = "https://cdn.modrinth.com/data/P7dR8mSH/versions/1/fabric-api.jar";
+        reqDepAct.compatibilityUnknown = false;
+
+        cleanRes.actions = {reqDepAct, mainAct};
+
+        QString reason;
+        CHECK(!hiko::requiresInstallConfirmation(cleanRes, false, &reason),
+              "Ordinary compatible install + automatic required dependency MUST NOT require confirmation dialog");
+
+        // Replacing existing content -> requires confirmation
+        CHECK(hiko::requiresInstallConfirmation(cleanRes, true, &reason),
+              "Reinstalling/replacing existing content MUST require confirmation");
+
+        // Optional dependency must never be auto-installed without confirmation
+        hiko::DependencyResolutionResult optRes = cleanRes;
+        hiko::PlannedContentAction optAct = reqDepAct;
+        optAct.kind = hiko::PlannedActionKind::InstallOptionalDependency;
+        optRes.actions.push_back(optAct);
+        CHECK(hiko::requiresInstallConfirmation(optRes, false, &reason),
+              "Optional dependencies MUST require explicit confirmation");
+
+        // Conflict -> requires confirmation
+        hiko::DependencyResolutionResult confRes = cleanRes;
+        confRes.hasBlockingConflicts = true;
+        hiko::DependencyConflict c;
+        c.kind = hiko::DependencyConflictKind::ExplicitIncompatibility;
+        c.explanation = "Incompatible with OptiFine";
+        confRes.conflicts.push_back(c);
+        CHECK(hiko::requiresInstallConfirmation(confRes, false, &reason),
+              "Dependency conflict MUST require confirmation");
+
+        // Unknown compatibility -> requires confirmation
+        hiko::DependencyResolutionResult unverifiedRes = cleanRes;
+        unverifiedRes.actions[1].compatibilityUnknown = true;
+        CHECK(hiko::requiresInstallConfirmation(unverifiedRes, false, &reason),
+              "Unverified/unknown compatibility artifact MUST require confirmation");
+
+        // External-only (missing direct download URL) -> requires confirmation
+        hiko::DependencyResolutionResult extRes = cleanRes;
+        extRes.actions[1].selectedFile.downloadUrl.clear();
+        CHECK(hiko::requiresInstallConfirmation(extRes, false, &reason),
+              "External-only artifact without direct download URL MUST require confirmation");
+    }
+
+    // 181. v0.5.2 Silent Hide-to-Tray Policy Verification (§5)
+    {
+        hiko::TrayVisibilityPolicy pol;
+        hiko::TrayPreferences prefs;
+        prefs.enableSystemTray = true;
+        prefs.hideToTrayOnGameLaunch = true;
+        prefs.restoreOnGameExit = true;
+
+        CHECK(pol.onGameProcessStarted("prof-1", prefs, true) == hiko::TrayVisibilityAction::HideToTray,
+              "Launching Minecraft hides launcher to tray silently when tray is active");
+        CHECK(pol.hideOrigin() == hiko::WindowHideOrigin::HiddenAutoOnGameLaunch, "Policy tracks auto-hidden-by-game state");
+        CHECK(pol.onGameProcessStarted("prof-2", prefs, true) == hiko::TrayVisibilityAction::NoAction,
+              "Second concurrent game stays hidden cleanly");
+        CHECK(pol.onGameExited("prof-1", false, prefs) == hiko::TrayVisibilityAction::NoAction,
+              "Exiting first of two games keeps launcher hidden while second game runs");
+        CHECK(pol.onGameExited("prof-2", false, prefs) == hiko::TrayVisibilityAction::RestoreWindow,
+              "Exiting last running game restores launcher automatically");
+        // Launch failure must always restore and show error!
+        CHECK(pol.onGameProcessStarted("prof-fail", prefs, true) == hiko::TrayVisibilityAction::HideToTray,
+              "Hide on launch start");
+        CHECK(pol.onGameLaunchFailed("prof-fail") == hiko::TrayVisibilityAction::RestoreWindowAndShowError,
+              "Actual launch failure ALWAYS restores window and reports error");
+    }
+
+    // 182. v0.5.2 Live Modrinth Multi-Category Browse Regression Check (§9)
+    if (qEnvironmentVariableIsEmpty("HIKO_OFFLINE_ONLY")) {
+        QTemporaryDir liveDir;
+        hiko::AppState st(liveDir.path(), false);
+        auto& mgr = st.contentBrowserManager();
+        mgr.setSearchDeadlineMs(15000);
+
+        const QVector<QPair<hiko::ContentType, QString>> liveChecks = {
+            {hiko::ContentType::Mod, "sodium"},
+            {hiko::ContentType::ResourcePack, "faithful"},
+            {hiko::ContentType::ShaderPack, "bsl"},
+            {hiko::ContentType::Modpack, "fabulously"},
+            {hiko::ContentType::DataPack, "terralith"}
+        };
+
+        for (const auto& chk : liveChecks) {
+            bool done = false;
+            hiko::UnifiedSearchResult res;
+            quint64 reqId = 0;
+            auto connStart = QObject::connect(&mgr, &hiko::ContentBrowserManager::searchStarted, &mgr,
+                                              [&](quint64 id) { reqId = id; });
+            auto connFin = QObject::connect(&mgr, &hiko::ContentBrowserManager::unifiedSearchFinished, &mgr,
+                                            [&](const hiko::UnifiedSearchResult& r) {
+                if (r.requestId == reqId) {
+                    res = r;
+                    done = true;
+                }
+            });
+            hiko::ProviderSearchQuery q;
+            q.contentType = chk.first;
+            q.queryText = chk.second;
+            q.limit = 5;
+            q.bypassCache = true;
+            q.providers = {hiko::ProviderId::Modrinth};
+            reqId = mgr.search(q);
+
+            QElapsedTimer t;
+            t.start();
+            while (!done && t.elapsed() < 16000) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            }
+            QObject::disconnect(connStart);
+            QObject::disconnect(connFin);
+
+            CHECK(done, "Live Modrinth search reached terminal state without hanging");
+            CHECK(res.terminalState == hiko::SearchTerminalState::Success && !res.items.isEmpty(),
+                  "Live Modrinth category search returned genuine results");
+        }
+    }
+
+    std::cout << "hiko_models_test PASSED (all 182 Milestone 2.0–5.2 suites verified)\n";
     return 0;
 }

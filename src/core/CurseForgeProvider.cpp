@@ -1,5 +1,5 @@
 #include "CurseForgeProvider.h"
-#include "CurseForgeWebProvider.h"
+#include "HtmlSanitizer.h"
 
 #include <QDateTime>
 #include <QElapsedTimer>
@@ -176,7 +176,7 @@ QNetworkRequest CurseForgeProvider::makeRequest(const QUrl& url) const {
     QNetworkRequest req(url);
     req.setTransferTimeout(15000);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.1 (Linux; Qt6)");
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.2 (Linux; Qt6)");
     req.setRawHeader("Accept", "application/json");
     if (!m_apiKey.isEmpty()) {
         req.setRawHeader("x-api-key", m_apiKey.toUtf8());
@@ -224,8 +224,8 @@ QUrl CurseForgeProvider::buildFilesUrl(const QString& modId,
 }
 
 QString CurseForgeProvider::sanitizeHtmlDescription(const QString& rawHtml) {
-    // Stage 5.1C / HIKO-SEC-015: Real libxml2 HTML DOM parser (zero regex HTML stripping, zero active content)
-    return CurseForgeWebProvider::sanitizeHtmlToPlainText(rawHtml.toUtf8());
+    // HIKO-SEC-015: Real libxml2 HTML DOM parser (zero regex HTML stripping, zero active content)
+    return HtmlSanitizer::toPlainText(rawHtml.toUtf8());
 }
 
 // CurseForge standard MurmurHash2 (seed = 1) ignoring whitespace bytes 0x09, 0x0A, 0x0D, 0x20.

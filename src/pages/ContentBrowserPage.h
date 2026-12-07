@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../core/AppState.h"
+#include "../core/DependencyResolver.h"
 
 #include <QButtonGroup>
 #include <QCheckBox>
@@ -39,7 +40,6 @@ protected:
 private slots:
     void rebuildProfileSelector();
     void rebuildPresetSelector();
-    void rebuildSourceCombo();
     void scheduleDebouncedSearch();
     void onUnifiedSearchFinished(const UnifiedSearchResult& result);
     void onMediaReady(const QString& url, const QString& localFilePath);
@@ -52,7 +52,9 @@ private:
     LocalContentType installedLocalType() const;
     void setBrowseCategory(ContentType type);
     void setInstalledCategory(ContentType type);
-    void installProject(const RemoteProjectSummary& proj);
+    void installProject(const RemoteProjectSummary& proj, bool isReinstall = false);
+    void onDirectInstallResolutionFinished(const DependencyResolutionResult& result);
+    void onDirectInstallTransactionFinished(const ContentTransactionResult& result);
     void openProjectDetails(const RemoteProjectSummary& proj);
     void openRepoOrUrlDialog();
     void openInstallMissingDependenciesDialog(const QString& singleModRelativePath = QString());
@@ -92,10 +94,10 @@ private:
     QPushButton* m_moreCatBtn = nullptr;
     QPushButton* m_repoUrlBtn = nullptr;
     QLineEdit* m_search = nullptr;
-    QComboBox* m_sourceCombo = nullptr;
     QComboBox* m_sortCombo = nullptr;
     QPushButton* m_compatToggleBtn = nullptr;
     QPushButton* m_filtersBtn = nullptr;
+    QPushButton* m_curseForgeBtn = nullptr;
     QPushButton* m_refreshSearchBtn = nullptr;
     QString m_filterMcVer = "Profile Default";
     QString m_filterLoader = "Profile Default";
@@ -103,8 +105,14 @@ private:
     QLabel* m_statusLabel = nullptr;
     QFrame* m_bannerFrame = nullptr;
     QLabel* m_bannerLabel = nullptr;
-    QPushButton* m_openCfWebBtn = nullptr;
     QVBoxLayout* m_cardsLay = nullptr;
+
+    // Direct one-click installation coordinator (v0.5.2 §6 — no redundant confirmation dialog)
+    DependencyResolutionCoordinator* m_directInstallResolver = nullptr;
+    RemoteProjectSummary m_directInstallProject;
+    QString m_directInstallProfileId;
+    QString m_directInstallTaskId;
+    QString m_activeDirectInstallKey;
 
     // Right Installed Content Panel (independent category, real InstalledContentService)
     ContentType m_installedCategory = ContentType::Mod;

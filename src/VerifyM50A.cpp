@@ -8,6 +8,7 @@
 #include "core/ServerConfigService.h"
 #include "core/ServerSkinSyncService.h"
 #include "core/ServerSupervisorClient.h"
+#include "dialogs/SecondaryManagerDialogs.h"
 #include "mainwindow/MainWindow.h"
 #include "pages/ContentBrowserPage.h"
 #include "pages/LocalServersPage.h"
@@ -157,7 +158,7 @@ bool downloadCustomSkinLoaderToProfile(const QString& modsDir,
     QNetworkAccessManager nam;
     auto fetchWithTimeout = [&](const QUrl& u, int ms, QByteArray* out) -> bool {
         QNetworkRequest req(u);
-        req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.1 (https://github.com/loji8mode/hikoLauncher)");
+        req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.2 (https://github.com/loji8mode/hikoLauncher)");
         req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
         QNetworkReply* r = nam.get(req);
         QEventLoop l;
@@ -934,16 +935,16 @@ void runCaptureV051Screenshots(QApplication& app,
     state.saveSettings();
     themeManager.applyTheme(&app, state.settings());
     win.navigateTo(hiko::MainWindow::PageHome);
-    snap("v051_01_home_play_light.png");
+    snap("v052_01_home_play_light.png");
 
     // 2. Home / Play — Dark theme
     state.settings().themeMode = hiko::ThemeMode::Dark;
     state.saveSettings();
     themeManager.applyTheme(&app, state.settings());
     win.navigateTo(hiko::MainWindow::PageHome);
-    snap("v051_02_home_play_dark.png");
+    snap("v052_02_home_play_dark.png");
 
-    // 3. Browse Content — Live Modrinth results with individual [Icon] Name provider pills
+    // 3. Browse Content — Live Modrinth results + CurseForge ↗ external website button
     win.navigateTo(hiko::MainWindow::PageBrowse);
     waitMs(400);
     if (auto* bp = win.browsePage()) {
@@ -954,39 +955,85 @@ void runCaptureV051Screenshots(QApplication& app,
         }
         waitMs(1200);
     }
-    snap("v051_03_browse_providers_dark.png");
+    snap("v052_03_browse_modrinth_dark.png");
 
     state.settings().themeMode = hiko::ThemeMode::Light;
     state.saveSettings();
     themeManager.applyTheme(&app, state.settings());
-    snap("v051_04_browse_providers_light.png");
+    snap("v052_04_browse_modrinth_light.png");
 
-    // 4. Local Servers — Configuration with Multiplayer Skins HMAC-SHA256 sync
+    // Verify category switch Mods -> Resource Packs -> Mods completes cleanly (zero indefinite loading!)
+    if (auto* bp = win.browsePage()) {
+        bp->selectBrowseCategory(hiko::ContentType::ResourcePack);
+        for (int i = 0; i < 60 && bp->isSearchInFlight(); ++i) {
+            app.processEvents();
+            waitMs(150);
+        }
+        if (bp->isSearchInFlight()) {
+            std::cerr << "[V052-SCREENSHOT] ERROR: ResourcePack search stuck in-flight!\n";
+            app.exit(1);
+            return;
+        }
+        bp->selectBrowseCategory(hiko::ContentType::Mod);
+        for (int i = 0; i < 60 && bp->isSearchInFlight(); ++i) {
+            app.processEvents();
+            waitMs(150);
+        }
+        if (bp->isSearchInFlight()) {
+            std::cerr << "[V052-SCREENSHOT] ERROR: Warm-cache Mod switch stuck in-flight!\n";
+            app.exit(1);
+            return;
+        }
+    }
+
+    // 4. Real Downloads & Tasks Window (clean empty state — zero mock tasks/buttons!)
     state.settings().themeMode = hiko::ThemeMode::Dark;
     state.saveSettings();
     themeManager.applyTheme(&app, state.settings());
+    {
+        hiko::DownloadsManagerDialog dlDlg(&state, &win);
+        dlDlg.show();
+        for (int i = 0; i < 5; ++i) { app.processEvents(); waitMs(60); }
+        dlDlg.grab().save(outDir + "/v052_05_downloads_empty_clean.png");
+
+        // Trigger a real verified backup so Downloads & Tasks displays a genuine completed task!
+        hiko::BackupCreateRequest bReq;
+        bReq.scope = hiko::BackupScope::ClientProfile;
+        bReq.targetId = p1;
+        bReq.triggerReason = "manual";
+        state.backupService().createBackupSync(bReq);
+        for (int i = 0; i < 5; ++i) { app.processEvents(); waitMs(60); }
+        dlDlg.grab().save(outDir + "/v052_06_downloads_real_task.png");
+        dlDlg.close();
+    }
+
+    // 5. Local Servers — Configuration with Multiplayer Skins HMAC-SHA256 sync
     win.navigateTo(hiko::MainWindow::PageLocalServers);
     if (auto* sp = win.localServersPage()) {
         sp->rebuildView();
         sp->selectServer(srvId);
         sp->selectDetailTab(1);
     }
-    snap("v051_05_local_servers_skinsync.png");
+    snap("v052_07_local_servers_skinsync.png");
 
-    // 5. Settings — Accounts (3D Skin Preview + Experimental Vanilla Skins opt-in)
+    // 6. Settings — Content Sources (simplified: Modrinth + explicit import sources, zero CurseForge API key)
+    win.navigateToSettingsCategory(hiko::SettingsPage::CatContentSources);
+    snap("v052_08_settings_content_sources.png");
+
+    // 7. Settings — Accounts (3D Skin Preview)
     win.navigateToSettingsCategory(hiko::SettingsPage::CatAccounts);
-    snap("v051_06_settings_accounts_skins.png");
+    snap("v052_09_settings_accounts_skins.png");
 
-    // 6. Settings — Backups & Recovery
+    // 8. Settings — Backups & Recovery
     win.navigateToSettingsCategory(hiko::SettingsPage::CatBackups);
-    snap("v051_07_settings_backups.png");
+    snap("v052_10_settings_backups.png");
 
-    // 7. Settings — About v0.5.1 (Light theme)
+    // 9. Settings — About v0.5.2 (Light theme)
     state.settings().themeMode = hiko::ThemeMode::Light;
     state.saveSettings();
     themeManager.applyTheme(&app, state.settings());
     win.navigateToSettingsCategory(hiko::SettingsPage::CatAbout);
-    snap("v051_08_settings_about_light.png");
+    snap("v052_11_settings_about_light.png");
 
     win.forceCloseWithoutPrompt();
     app.exit(0);

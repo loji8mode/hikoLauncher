@@ -1,6 +1,6 @@
 #include "ContentBrowserPage.h"
-#include "../core/CurseForgeWebProvider.h"
 #include "../core/DirectoryOpener.h"
+#include "../core/HtmlSanitizer.h"
 #include "../core/MissingDependencyService.h"
 #include "../dialogs/ContentDetailDialog.h"
 #include "../dialogs/ContentUpdateDialog.h"
@@ -32,6 +32,7 @@
 #include <QScrollArea>
 #include <QShowEvent>
 #include <QSplitter>
+#include <QSqlQuery>
 #include <QStyle>
 #include <QStyleOptionComboBox>
 #include <QStylePainter>
@@ -255,11 +256,8 @@ ContentBrowserPage::ContentBrowserPage(AppState* state, QWidget* parent)
     auto* searchRow = new QHBoxLayout();
     searchRow->setSpacing(6);
     m_search = new QLineEdit(browsePane);
-    m_search->setPlaceholderText("Search Modrinth & online providers...");
+    m_search->setPlaceholderText("Search Modrinth...");
     m_search->setClearButtonEnabled(true);
-
-    m_sourceCombo = new QComboBox(browsePane);
-    m_sourceCombo->setMaximumWidth(122);
 
     m_sortCombo = new QComboBox(browsePane);
     m_sortCombo->setMaximumWidth(126);
@@ -278,20 +276,33 @@ ContentBrowserPage::ContentBrowserPage(AppState* state, QWidget* parent)
     m_filtersBtn = new QPushButton("Filters ▾", browsePane);
     m_filtersBtn->setToolTip("Minecraft version, loader, and category filters");
 
+    m_curseForgeBtn = new QPushButton(QIcon(IconFactory::providerIcon(ProviderId::CurseForge, 14)),
+                                      "CurseForge ↗", browsePane);
+    m_curseForgeBtn->setObjectName("FilterChip");
+    m_curseForgeBtn->setCursor(Qt::PointingHandCursor);
+    m_curseForgeBtn->setToolTip("Open the official CurseForge Minecraft website in your browser (uses your current search query if entered). Download files manually and import them via + Add.");
+    connect(m_curseForgeBtn, &QPushButton::clicked, this, [this]() {
+        const QUrl webUrl = HtmlSanitizer::buildCurseForgeWebsiteUrl(buildCurrentQuery(0, false));
+        if (!QDesktopServices::openUrl(webUrl)) {
+            QMessageBox::warning(this, "Open CurseForge Website",
+                                 "Could not launch your web browser for:\n" + webUrl.toString());
+        }
+    });
+
     m_refreshSearchBtn = new QPushButton("↻", browsePane);
     m_refreshSearchBtn->setObjectName("MiniBtn");
     m_refreshSearchBtn->setFixedSize(28, 28);
     m_refreshSearchBtn->setToolTip("Refresh online results (bypass cache)");
 
     searchRow->addWidget(m_search, 1);
-    searchRow->addWidget(m_sourceCombo);
     searchRow->addWidget(m_sortCombo);
     searchRow->addWidget(m_compatToggleBtn);
     searchRow->addWidget(m_filtersBtn);
+    searchRow->addWidget(m_curseForgeBtn);
     searchRow->addWidget(m_refreshSearchBtn);
     browseLay->addLayout(searchRow);
 
-    // Dynamic status banner (offline / cache / rate limit / filter override / CurseForge web fallback)
+    // Dynamic status banner (offline / cache / rate limit / filter override)
     m_bannerFrame = new QFrame(browsePane);
     m_bannerFrame->setObjectName("BannerInfo");
     auto* dnLay = new QHBoxLayout(m_bannerFrame);
@@ -300,20 +311,6 @@ ContentBrowserPage::ContentBrowserPage(AppState* state, QWidget* parent)
     m_bannerLabel = new QLabel(m_bannerFrame);
     m_bannerLabel->setWordWrap(true);
     dnLay->addWidget(m_bannerLabel, 1);
-    m_openCfWebBtn = new QPushButton(QIcon(IconFactory::providerIcon(ProviderId::CurseForge, 14)),
-                                     "Search CurseForge Web", m_bannerFrame);
-    m_openCfWebBtn->setObjectName("MiniBtn");
-    m_openCfWebBtn->setCursor(Qt::PointingHandCursor);
-    m_openCfWebBtn->setToolTip("Open this filtered search on CurseForge.com in your browser, then import downloaded files via + Add");
-    m_openCfWebBtn->setVisible(false);
-    connect(m_openCfWebBtn, &QPushButton::clicked, this, [this]() {
-        const QUrl webUrl = CurseForgeWebProvider::buildWebsiteSearchUrl(buildCurrentQuery(0, false));
-        if (!QDesktopServices::openUrl(webUrl)) {
-            QMessageBox::warning(this, "Open CurseForge Website",
-                                 "Could not launch your web browser for:\n" + webUrl.toString());
-        }
-    });
-    dnLay->addWidget(m_openCfWebBtn, 0, Qt::AlignVCenter);
     m_bannerFrame->setVisible(false);
     browseLay->addWidget(m_bannerFrame);
 
@@ -649,7 +646,6 @@ ContentBrowserPage::ContentBrowserPage(AppState* state, QWidget* parent)
         m_debounceTimer.stop();
         triggerSearchNow(false, false);
     });
-    connect(m_sourceCombo, &QComboBox::currentIndexChanged, this, [this]() { triggerSearchNow(false, false); });
     connect(m_sortCombo, &QComboBox::currentIndexChanged, this, [this]() { triggerSearchNow(false, false); });
     connect(m_compatToggleBtn, &QPushButton::toggled, this, [this]() { triggerSearchNow(false, false); });
     connect(m_filtersBtn, &QPushButton::clicked, this, &ContentBrowserPage::updateAdvancedFilterMenu);
@@ -852,7 +848,6 @@ ContentBrowserPage::ContentBrowserPage(AppState* state, QWidget* parent)
         }
     });
     connect(m_state, &AppState::providersChanged, this, [this]() {
-        rebuildSourceCombo();
         if (isVisible() || m_initialSearchTriggered) triggerSearchNow(false, false);
     });
     connect(m_state, &AppState::templatesChanged, this, &ContentBrowserPage::rebuildPresetSelector);
@@ -862,12 +857,20 @@ ContentBrowserPage::ContentBrowserPage(AppState* state, QWidget* parent)
     });
 
     auto& mgr = m_state->contentBrowserManager();
+    connect(&mgr, &ContentBrowserManager::searchStarted, this, [this](quint64 reqId) {
+        m_expectedRequestId = reqId;
+    });
     connect(&mgr, &ContentBrowserManager::unifiedSearchFinished, this, &ContentBrowserPage::onUnifiedSearchFinished);
     connect(&mgr.mediaCache(), &RemoteMediaCache::mediaReady, this, &ContentBrowserPage::onMediaReady);
+    connect(&mgr.transactionService(), &ContentTransactionService::transactionFinished,
+            this, &ContentBrowserPage::onDirectInstallTransactionFinished);
+
+    m_directInstallResolver = new DependencyResolutionCoordinator(&mgr, this);
+    connect(m_directInstallResolver, &DependencyResolutionCoordinator::resolutionFinished,
+            this, &ContentBrowserPage::onDirectInstallResolutionFinished);
 
     rebuildProfileSelector();
     rebuildPresetSelector();
-    rebuildSourceCombo();
     rebuildInstalledWorldSelector();
     rebuildInstalledPanel();
     updateBannerNotice();
@@ -929,7 +932,7 @@ LocalContentType ContentBrowserPage::installedLocalType() const {
 
 void ContentBrowserPage::setBrowseCategory(ContentType type) {
     m_browseCategory = type;
-    m_search->setPlaceholderText(QString("Search %1 on Modrinth & enabled providers...").arg(contentTypeName(type)));
+    m_search->setPlaceholderText(QString("Search %1 on Modrinth...").arg(contentTypeName(type)));
     triggerSearchNow(false, false);
 }
 
@@ -956,29 +959,6 @@ void ContentBrowserPage::setSearchTextAndRun(const QString& text, bool bypassCac
     triggerSearchNow(bypassCache, false);
 }
 
-void ContentBrowserPage::rebuildSourceCombo() {
-    const int prevVal = m_sourceCombo->currentData().toInt();
-    m_sourceCombo->blockSignals(true);
-    m_sourceCombo->clear();
-    m_sourceCombo->addItem("All Enabled", -1);
-
-    const auto descs = m_state->providerRegistry().allProviderDescriptors();
-    int restoreIdx = 0;
-    for (const auto& d : descs) {
-        if (!d.capabilities.testFlag(ProviderCapability::Search)) continue;
-        QString label = d.displayName;
-        if (d.state == ProviderRuntimeState::RequiresConfiguration) {
-            label += " (Needs Key)";
-        } else if (!d.userEnabled) {
-            label += " (Disabled)";
-        }
-        m_sourceCombo->addItem(QIcon(IconFactory::providerIcon(d.id, 14)), label, static_cast<int>(d.id));
-        if (static_cast<int>(d.id) == prevVal) restoreIdx = m_sourceCombo->count() - 1;
-    }
-    m_sourceCombo->setCurrentIndex(restoreIdx);
-    m_sourceCombo->blockSignals(false);
-}
-
 void ContentBrowserPage::scheduleDebouncedSearch() {
     m_debounceTimer.start();
 }
@@ -991,11 +971,7 @@ ProviderSearchQuery ContentBrowserPage::buildCurrentQuery(int offset, bool bypas
     q.offset = offset;
     q.limit = 20;
     q.bypassCache = bypassCache;
-
-    const int srcVal = m_sourceCombo->currentData().toInt();
-    if (srcVal >= 0) {
-        q.providers.push_back(static_cast<ProviderId>(srcVal));
-    }
+    q.providers = {ProviderId::Modrinth};
 
     if (m_filterTag != "All Categories") {
         q.category = m_filterTag;
@@ -1106,16 +1082,6 @@ void ContentBrowserPage::updateBannerNotice() {
         parts << QString("<b>Filter Override Active:</b> Search filters (%1 / %2) differ from destination profile <b>%3</b> (%4 • %5).")
                      .arg(m_filterMcVer.toHtmlEscaped(), m_filterLoader.toHtmlEscaped(),
                           prof->name.toHtmlEscaped(), prof->mcVersion.toHtmlEscaped(), loaderName(prof->loader));
-    }
-
-    const bool cfNoKey = !m_state->providerRegistry().hasCurseForgeApiKey();
-    const bool cfSelected = (m_sourceCombo && m_sourceCombo->currentData().toInt() == static_cast<int>(ProviderId::CurseForge));
-    if (cfSelected && cfNoKey) {
-        parts << "<b>CurseForge:</b> Live API search requires a personal API key in Settings -> Content Sources (ToS compliance). "
-                 "You can also search directly on CurseForge.com and import downloaded files with <b>+ Add</b>.";
-    }
-    if (m_openCfWebBtn) {
-        m_openCfWebBtn->setVisible(cfNoKey && (cfSelected || !parts.isEmpty()));
     }
 
     if (parts.isEmpty()) {
@@ -1265,7 +1231,7 @@ void ContentBrowserPage::renderAvailableCards() {
     if (m_searchInFlight && m_loadedItems.isEmpty()) {
         auto* loadingBox = new StatePlaceholderWidget(
             StatePlaceholderWidget::Kind::Loading,
-            "Searching Online Providers...",
+            "Searching Modrinth...",
             "Fetching live results and compatibility metadata asynchronously.",
             "", this);
         loadingBox->setMinimumHeight(150);
@@ -1274,19 +1240,40 @@ void ContentBrowserPage::renderAvailableCards() {
         return;
     }
 
+    if (m_lastSearchResult.terminalState == SearchTerminalState::Unsupported && m_loadedItems.isEmpty() && m_initialSearchTriggered) {
+        auto* unsupBox = new StatePlaceholderWidget(
+            StatePlaceholderWidget::Kind::Empty,
+            QString("%1 — Local Import Only").arg(contentTypeName(m_browseCategory)),
+            m_lastSearchResult.errorMessage.isEmpty()
+                ? QString("Modrinth does not list %1 in online catalog search. Use + Add in the Installed panel or Repo / URL... to import local files.")
+                      .arg(contentTypeName(m_browseCategory))
+                : m_lastSearchResult.errorMessage,
+            "", this);
+        unsupBox->setMinimumHeight(150);
+        m_cardsLay->addWidget(unsupBox);
+        m_cardsLay->addStretch();
+        m_statusLabel->setText("Unsupported category");
+        return;
+    }
+
     if (!m_lastSearchResult.ok && m_loadedItems.isEmpty() && m_initialSearchTriggered) {
+        const QString errTitle = m_lastSearchResult.terminalState == SearchTerminalState::TimedOut
+                                     ? QStringLiteral("Search Timed Out")
+                                     : (m_state->isOfflineMode()
+                                            ? QStringLiteral("No Cached Results Offline")
+                                            : QStringLiteral("Search Failed"));
         auto* errBox = new StatePlaceholderWidget(
             StatePlaceholderWidget::Kind::Error,
-            m_state->isOfflineMode() ? "No Cached Results Offline" : "Search Failed",
+            errTitle,
             m_lastSearchResult.errorMessage.isEmpty()
-                ? "Could not reach enabled content providers."
+                ? "Could not reach Modrinth. Check your network connection and try again."
                 : m_lastSearchResult.errorMessage,
             "Retry", this);
         errBox->setMinimumHeight(160);
         connect(errBox, &StatePlaceholderWidget::actionTriggered, this, [this]() { triggerSearchNow(true, false); });
         m_cardsLay->addWidget(errBox);
         m_cardsLay->addStretch();
-        m_statusLabel->setText("0 results");
+        m_statusLabel->setText(m_lastSearchResult.terminalState == SearchTerminalState::TimedOut ? "Timed out" : "0 results");
         return;
     }
 
@@ -1420,23 +1407,29 @@ void ContentBrowserPage::renderAvailableCards() {
 
         auto* actCol = new QVBoxLayout();
         actCol->setSpacing(5);
-        const QString btnText = isModpackTab ? "Install" : (installed ? "Reinstall" : "Install");
+        const QString projKey = makeProviderProjectKey(p.providerId, p.projectId);
+        const bool isInstallingThis = (!m_activeDirectInstallKey.isEmpty() && m_activeDirectInstallKey == projKey);
+        const QString btnText = isInstallingThis
+                                    ? QStringLiteral("Installing...")
+                                    : (isModpackTab ? QStringLiteral("Install")
+                                                    : (installed ? QStringLiteral("Reinstall") : QStringLiteral("Install")));
         auto* instBtn = new QPushButton(btnText, card);
-        instBtn->setObjectName(isModpackTab ? "PrimaryBtn" : (installed ? "" : "PrimaryBtn"));
-        instBtn->setFixedWidth(78);
+        instBtn->setObjectName(isInstallingThis ? "" : (isModpackTab ? "PrimaryBtn" : (installed ? "" : "PrimaryBtn")));
+        instBtn->setEnabled(!isInstallingThis);
+        instBtn->setFixedWidth(84);
         auto* detBtn = new QPushButton("Details", card);
         detBtn->setObjectName("GhostBtn");
-        detBtn->setFixedWidth(78);
+        detBtn->setFixedWidth(84);
 
         RemoteProjectSummary projCopy = p;
         connect(nameBtn, &QPushButton::clicked, this, [this, projCopy]() { openProjectDetails(projCopy); });
         connect(detBtn, &QPushButton::clicked, this, [this, projCopy]() { openProjectDetails(projCopy); });
-        connect(instBtn, &QPushButton::clicked, this, [this, projCopy, isModpackTab]() {
+        connect(instBtn, &QPushButton::clicked, this, [this, projCopy, isModpackTab, installed]() {
             if (isModpackTab) {
                 ModpackInstallDialog mpDlg(projCopy, m_state, QString(), this);
                 mpDlg.exec();
             } else {
-                installProject(projCopy);
+                installProject(projCopy, installed);
             }
         });
 
@@ -1474,15 +1467,201 @@ void ContentBrowserPage::renderAvailableCards() {
                                .arg(cacheTag));
 }
 
-void ContentBrowserPage::installProject(const RemoteProjectSummary& proj) {
+void ContentBrowserPage::installProject(const RemoteProjectSummary& proj, bool isReinstall) {
     const auto* prof = targetProfile();
     if (!prof) {
         QMessageBox::information(this, "No Target Profile",
                                  "Create or select a destination Minecraft profile at the top of Browse before installing content.");
         return;
     }
-    DependencyDialog dlg(proj, m_state, prof->id, QString(), this);
-    dlg.exec();
+
+    // Preserve running-profile safety lock (§6)
+    if (m_state->launcherService().isProfileLockedByRunningClient(prof->id)) {
+        QMessageBox::warning(this, "Profile Currently Running",
+                             QString("'%1' is currently running in Minecraft.\n\nClose the running game before installing or replacing content.")
+                                 .arg(prof->name));
+        return;
+    }
+
+    // Replacing existing content, installing unverified direct URLs / Git repos, or DataPacks with ambiguous world targets
+    // require explicit user confirmation via DependencyDialog (§6).
+    QString autoWorldFolder;
+    if (proj.contentType == ContentType::DataPack) {
+        const auto snap = m_state->installedContentService().snapshot(prof->id);
+        if (snap.worlds.size() == 1) {
+            autoWorldFolder = snap.worlds.first().folderName;
+        } else {
+            DependencyDialog dlg(proj, m_state, prof->id, QString(), this);
+            dlg.exec();
+            return;
+        }
+    }
+
+    const bool canDirectInstall = !isReinstall
+                                  && proj.providerId == ProviderId::Modrinth
+                                  && proj.allowsDirectDownload
+                                  && proj.contentType != ContentType::Modpack;
+
+    if (!canDirectInstall) {
+        DependencyDialog dlg(proj, m_state, prof->id, QString(), this);
+        dlg.exec();
+        return;
+    }
+
+    if (m_directInstallResolver->isRunning() || m_state->contentTransactionService().isBusy()) {
+        QMessageBox::information(this, "Installation In Progress",
+                                 "Another content installation is already running. Check Downloads & Tasks for live progress.");
+        return;
+    }
+
+    // Direct one-click installation (§6): resolve compatible version + required dependencies (never optional deps)
+    // and immediately execute the verified staged transaction with ZERO redundant confirmation dialog!
+    m_directInstallProject = proj;
+    m_directInstallProfileId = prof->id;
+    m_activeDirectInstallKey = makeProviderProjectKey(proj.providerId, proj.projectId);
+
+    m_directInstallTaskId = m_state->taskManager().registerTask(
+        QString("Install %1").arg(proj.name),
+        AppTaskType::ContentInstall,
+        prof->name,
+        "Resolving compatible version & required dependencies...",
+        AppTaskState::Running,
+        m_directInstallResolver,
+        [this]() {
+            if (m_directInstallResolver) m_directInstallResolver->cancel();
+        });
+
+    m_statusLabel->setText(QString("Installing %1...").arg(proj.name));
+    renderAvailableCards();
+
+    DependencyResolutionRequest req;
+    req.profile = *prof;
+    req.installedSnapshot = m_state->installedContentService().snapshot(prof->id);
+    if (!req.installedSnapshot.loaded) {
+        req.installedSnapshot = m_state->installedContentService().refreshProfileSync(prof->id, false);
+    }
+    if (m_state->database().isOpen()) {
+        QSqlQuery q(m_state->database().connection());
+        q.prepare(R"(
+            SELECT content_type, relative_path, provider_id, project_id,
+                   pinned_version_id, pinned_version_number, exclude_from_bulk_updates, allowed_channels, updated_at
+            FROM content_pins
+            WHERE profile_id = ?
+        )");
+        q.addBindValue(prof->id);
+        if (q.exec()) {
+            while (q.next()) {
+                ContentPinRecord p;
+                p.profileId = prof->id;
+                p.contentType = static_cast<LocalContentType>(q.value(0).toInt());
+                p.relativePath = q.value(1).toString();
+                p.providerId = q.value(2).toString();
+                p.projectId = q.value(3).toString();
+                p.pinnedVersionId = q.value(4).toString();
+                p.pinnedVersionNumber = q.value(5).toString();
+                p.excludeFromBulkUpdates = (q.value(6).toInt() != 0);
+                p.allowedChannels = ReleaseChannelMask::fromInt(q.value(7).toInt());
+                p.updatedAt = q.value(8).toString();
+                req.pins.push_back(std::move(p));
+            }
+        }
+    }
+    req.defaultAllowedChannels = ReleaseChannelFlag::Release;
+    // Never auto-select optional dependencies (§6)
+
+    RequestedInstallTarget tgt;
+    tgt.providerId = proj.providerId;
+    tgt.projectId = proj.projectId;
+    tgt.contentType = proj.contentType;
+    tgt.worldFolder = autoWorldFolder;
+    req.targets.push_back(tgt);
+
+    m_directInstallResolver->startResolution(req);
+}
+
+void ContentBrowserPage::onDirectInstallResolutionFinished(const DependencyResolutionResult& result) {
+    if (m_activeDirectInstallKey.isEmpty()) return;
+
+    const RemoteProjectSummary proj = m_directInstallProject;
+    const QString profId = m_directInstallProfileId;
+    const QString resolveTaskId = m_directInstallTaskId;
+    m_directInstallTaskId.clear();
+
+    if (result.cancelled) {
+        if (!resolveTaskId.isEmpty()) {
+            m_state->taskManager().finishTask(resolveTaskId, AppTaskState::Cancelled, "Cancelled");
+        }
+        m_activeDirectInstallKey.clear();
+        renderAvailableCards();
+        return;
+    }
+
+    QString confirmReason;
+    if (requiresInstallConfirmation(result, false, &confirmReason)) {
+        if (!resolveTaskId.isEmpty()) {
+            m_state->taskManager().finishTask(resolveTaskId, AppTaskState::Cancelled,
+                                              "Requires confirmation: " + confirmReason);
+        }
+        m_activeDirectInstallKey.clear();
+        renderAvailableCards();
+        DependencyDialog dlg(proj, m_state, profId, QString(), this);
+        dlg.exec();
+        return;
+    }
+
+    if (!resolveTaskId.isEmpty()) {
+        m_state->taskManager().finishTask(resolveTaskId, AppTaskState::Completed,
+                                          QString("Resolved %1 file%2")
+                                              .arg(result.actions.size())
+                                              .arg(result.actions.size() == 1 ? "" : "s"));
+    }
+
+    ContentTransactionPlan plan;
+    plan.profileId = profId;
+    plan.summaryLabel = result.actions.size() > 1
+                            ? QString("Install %1 (+%2 required dep%3)")
+                                  .arg(proj.name)
+                                  .arg(result.actions.size() - 1)
+                                  .arg(result.actions.size() - 1 == 1 ? "" : "s")
+                            : QString("Install %1").arg(proj.name);
+    plan.actions = result.actions;
+    plan.allowReplaceExistingCollision = false;
+
+    QString startErr;
+    if (!m_state->contentTransactionService().startTransaction(plan, m_state->isOfflineMode(), &startErr)) {
+        m_activeDirectInstallKey.clear();
+        renderAvailableCards();
+        QMessageBox::warning(this, "Installation Failed",
+                             startErr.isEmpty() ? "Could not start installation transaction." : startErr);
+    }
+}
+
+void ContentBrowserPage::onDirectInstallTransactionFinished(const ContentTransactionResult& result) {
+    if (m_activeDirectInstallKey.isEmpty()) return;
+    if (!m_directInstallProfileId.isEmpty() && result.profileId != m_directInstallProfileId) return;
+
+    const QString projName = m_directInstallProject.name;
+    const QString profId = m_directInstallProfileId;
+    m_activeDirectInstallKey.clear();
+    m_directInstallProfileId.clear();
+
+    if (!profId.isEmpty()) {
+        m_state->installedContentService().refreshProfileSync(profId, false);
+    }
+    rebuildInstalledPanel();
+    renderAvailableCards();
+
+    if (result.ok) {
+        const int depCount = qMax(0, result.installedCount - 1);
+        m_statusLabel->setText(depCount > 0
+                                   ? QString("Installed %1 (+%2 required dep%3)").arg(projName).arg(depCount).arg(depCount == 1 ? "" : "s")
+                                   : QString("Installed %1").arg(projName));
+    } else if (!result.cancelled) {
+        QMessageBox::warning(this, "Installation Failed",
+                             result.errorMessage.isEmpty()
+                                 ? QString("Could not install '%1'.").arg(projName)
+                                 : result.errorMessage);
+    }
 }
 
 void ContentBrowserPage::openProjectDetails(const RemoteProjectSummary& proj) {

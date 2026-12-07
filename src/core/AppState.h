@@ -1,7 +1,6 @@
 #pragma once
 
 #include "AccountRepository.h"
-#include "BackendBoundary.h"
 #include "ContentBrowserManager.h"
 #include "ContentUpdateService.h"
 #include "DataPaths.h"
@@ -25,10 +24,13 @@
 #include "ServerProcessManager.h"
 #include "ServerRepository.h"
 #include "ServerSupervisorClient.h"
+#include "SystemProbe.h"
+#include "TaskManager.h"
 #include "ZeroTierService.h"
 #include "BackupService.h"
 #include "LauncherUpdateService.h"
 
+#include <QElapsedTimer>
 #include <QObject>
 #include <QSettings>
 #include <QTimer>
@@ -44,7 +46,7 @@ enum class LaunchPhase {
     Error
 };
 
-class AppState : public QObject, public ILaunchBackend, public ILocalServerBackend {
+class AppState : public QObject {
     Q_OBJECT
 public:
     explicit AppState(const QString& customDataRoot = QString(),
@@ -200,36 +202,17 @@ public:
     QString duplicateInstance(const QString& id, const QString& newName = QString(), QString* errorOut = nullptr);
     bool removeTarget(const QString& id, bool deleteLocalFiles = false, QString* errorOut = nullptr);
 
-    // Real Vanilla Minecraft Installation & Launching (Milestone 2.2)
+    // Real Minecraft Installation & Launching
     LaunchPhase launchPhase() const { return m_launchPhase; }
     int launchProgress() const { return m_launchProgress; }
     QString launchStatusText() const { return m_launchStatusText; }
     QString launchErrorText() const { return m_launchErrorText; }
     bool startInstallAndPlay(const QString& profileId, QString* errorOut = nullptr);
     bool startVerifyOrRepair(const QString& profileId, QString* errorOut = nullptr);
-    void cancelMockLaunch();
-    void stopMockRunningGame();
+    void cancelActiveLaunch();
+    void stopRunningGame();
 
-    // Content Browser & Providers (Remaining Mock catalog, reads real profiles)
-    QVector<ContentProject>& contentProjects() { return m_contentProjects; }
-    QVector<ProviderConfig>& providers() { return m_providers; }
-    void notifyProvidersChanged();
-    void resetProvidersToDefault();
-    bool isProjectCompatibleWithProfile(const LaunchTarget* profile, const ContentProject& project) const;
-    bool isProjectInstalledInProfile(const QString& profileId, const ContentProject& project, QString* installedVerOut = nullptr) const;
-
-    // Presets (Remaining Mock)
-    QVector<TemplateItem>& templates() { return m_templates; }
-    void addTemplate(const TemplateItem& tpl);
-    void updateTemplate(const TemplateItem& tpl);
-    void removeTemplate(const QString& id);
-    void duplicateTemplate(const QString& id);
-    QString createPresetFromProfile(const QString& profileId, const QString& presetName, const QStringList& selectedModIds = {});
-
-    // Local Servers (Remaining Mock, reads real profiles as source options)
-    QVector<LocalServer>& servers() { return m_servers; }
-    const QVector<LocalServer>& servers() const { return m_servers; }
-    LocalServer* findServer(const QString& id);
+    // Real Dedicated Server Runtime Summary
     int runningServerCount() const;
     int totalAllocatedRunningServerRamMb() const;
     int totalRunningServerRamUsedMb() const;
@@ -238,30 +221,15 @@ public:
     bool canStartAnotherServer(const SystemProbeInfo& sys,
                                int runningCount,
                                ResourcePolicy policy,
-                               QString* reasonOut) const override;
-    QString addServer(const LocalServer& srv);
-    void updateServer(const LocalServer& srv);
-    void duplicateServer(const QString& id);
-    void removeServer(const QString& id);
-    bool startServerMock(const QString& id, QString* refusalReason = nullptr);
-    void stopServerMock(const QString& id);
-    void restartServerMock(const QString& id);
-    void stopAllServersMock();
-    void appendServerConsoleCommand(const QString& id, const QString& cmd);
+                               QString* reasonOut) const;
 
-    // Downloads & Tasks (Remaining Mock)
-    QVector<TaskItem>& tasks() { return m_tasks; }
-    void addTask(const TaskItem& task);
-    void pauseOrResumeTask(const QString& id);
-    void cancelTask(const QString& id);
-    void retryTask(const QString& id);
-    void clearCompletedTasks();
-    int activeTaskCount() const;
-
-    // Backups (Remaining Mock)
-    QVector<BackupItem>& backups() { return m_backups; }
-    void addBackup(const BackupItem& b);
-    void removeBackup(const QString& id);
+    // Real Application-Wide Download & Task Queue (v0.5.2 — zero mock tasks!)
+    TaskManager& taskManager() { return m_taskManager; }
+    const TaskManager& taskManager() const { return m_taskManager; }
+    void cancelTask(const QString& id) { m_taskManager.cancelTask(id); }
+    void retryTask(const QString& id) { m_taskManager.retryTask(id); }
+    void clearCompletedTasks() { m_taskManager.clearCompleted(); }
+    int activeTaskCount() const { return m_taskManager.activeTaskCount(); }
 
     // Logs
     const QVector<LogEntry>& logs() const { return m_logs; }
@@ -333,14 +301,16 @@ private:
     QString m_launchStatusText = "Ready";
     QString m_launchErrorText;
 
-    QVector<ContentProject> m_contentProjects;
-    QVector<ProviderConfig> m_providers;
-    QVector<TemplateItem> m_templates;
-    QVector<LocalServer> m_servers;
+    TaskManager m_taskManager;
+    QString m_activeMcTaskId;
+    QString m_activeJavaTaskId;
+    QElapsedTimer m_javaDlTimer;
+    QString m_activeContentInstallTaskId;
+    QString m_activeContentTxnTaskId;
+    QString m_activeModpackTaskId;
+    QString m_activeServerInstallTaskId;
+
     QVector<ServerResourceSample> m_serverHistory;
-    QTimer m_serverMetricsTimer;
-    QVector<TaskItem> m_tasks;
-    QVector<BackupItem> m_backups;
     QVector<LogEntry> m_logs;
 };
 

@@ -6,6 +6,7 @@
 
 #include <QLabel>
 #include <QMainWindow>
+#include <QPointer>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QStackedWidget>
@@ -17,6 +18,7 @@ class HomePlayPage;
 class ContentBrowserPage;
 class LocalServersPage;
 class SettingsPage;
+class DownloadsManagerDialog;
 
 // Milestone 1.1 Main Window (§4):
 // 1. Permanent Left Sidebar (ONLY 4 tabs: Home / Play, Browse, Local Servers, Settings)
@@ -100,6 +102,7 @@ private:
     QPushButton* m_cancelLaunchBtn = nullptr;
     QPushButton* m_downloadsBtn = nullptr;
     QPushButton* m_playBtn = nullptr;
+    QPointer<DownloadsManagerDialog> m_downloadsDialog;
     bool m_suppressModalPopups = false;
 };
 

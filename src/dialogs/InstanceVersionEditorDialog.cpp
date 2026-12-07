@@ -2024,24 +2024,45 @@ void InstanceVersionEditorDialog::refreshEffectiveConfigPreview() {
 QWidget* InstanceVersionEditorDialog::buildBackupsPage() {
     auto* page = new QWidget(this);
     auto* lay = new QVBoxLayout(page);
-    auto* btn = new QPushButton("+ Create Backup of This Configuration (Mock)", page);
+    auto* btn = new QPushButton("+ Create Backup of This Profile", page);
     btn->setObjectName("PrimaryBtn");
     lay->addWidget(btn, 0, Qt::AlignLeft);
 
     auto* list = new QListWidget(page);
-    for (const auto& b : m_state->backups()) {
-        if (b.targetName.contains(m_working.name, Qt::CaseInsensitive) || b.targetType == "Instance") {
-            list->addItem(QString("%1  •  %2  •  %3").arg(b.name, b.createdAt, b.sizeText));
+    auto refreshBackupsList = [this, list]() {
+        list->clear();
+        for (const auto& b : m_state->backupService().backups()) {
+            if (b.targetId == m_working.id || b.targetId.startsWith(m_working.id + "::")) {
+                list->addItem(QString("%1  •  %2  •  %3  •  %4")
+                                  .arg(backupScopeDisplayName(b.scope),
+                                       b.targetName,
+                                       b.createdAt.left(19),
+                                       TaskManager::formatBytes(b.sizeBytes)));
+            }
         }
-    }
+        if (list->count() == 0) {
+            auto* empty = new QListWidgetItem("No backups created for this profile yet.");
+            empty->setFlags(Qt::NoItemFlags);
+            list->addItem(empty);
+        }
+    };
+    refreshBackupsList();
     lay->addWidget(list, 1);
 
-    connect(btn, &QPushButton::clicked, this, [this, list]() {
-        CreateBackupDialog dlg(m_state, m_working.name, this);
-        if (dlg.exec() == QDialog::Accepted) {
-            const auto b = dlg.createdBackup();
-            m_state->addBackup(b);
-            list->addItem(QString("%1  •  %2  •  %3").arg(b.name, b.createdAt, b.sizeText));
+    connect(btn, &QPushButton::clicked, this, [this, refreshBackupsList]() {
+        BackupCreateRequest req;
+        req.scope = BackupScope::ClientProfile;
+        req.targetId = m_working.id;
+        req.triggerReason = "manual";
+        const auto res = m_state->backupService().createBackupSync(req);
+        if (res.ok) {
+            refreshBackupsList();
+            QMessageBox::information(
+                this, "Backup Created",
+                QString("Created verified backup for '%1'.\n\nArchive:\n%2\nSize: %3")
+                    .arg(m_working.name, res.record.archivePath, TaskManager::formatBytes(res.record.sizeBytes)));
+        } else {
+            QMessageBox::warning(this, "Backup Failed", res.errorMessage);
         }
     });
     return page;

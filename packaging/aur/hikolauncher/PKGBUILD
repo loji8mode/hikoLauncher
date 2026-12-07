@@ -1,6 +1,6 @@
 # Maintainer: hikoLauncher Maintainers <https://github.com/loji8mode/hikoLauncher>
 pkgname=hikolauncher
-pkgver=0.5.1
+pkgver=0.5.2
 pkgrel=1
 pkgdesc="Lightweight native C++20/Qt6 Linux Minecraft launcher and local dedicated server manager"
 arch=('x86_64')
@@ -16,7 +16,7 @@ optdepends=(
 provides=('hikolauncher')
 conflicts=('hikolauncher-bin')
 source=("${pkgname}-${pkgver}.tar.gz::https://github.com/loji8mode/hikoLauncher/archive/refs/tags/v${pkgver}.tar.gz")
-# Run `updpkgsums` immediately after publishing GitHub tag v0.5.1 (never submit SKIP to AUR).
+# Run `updpkgsums` immediately after publishing GitHub tag v0.5.2 (never submit SKIP to AUR).
 sha256sums=('0000000000000000000000000000000000000000000000000000000000000000')
 
 build() {

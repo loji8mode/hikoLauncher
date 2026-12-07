@@ -59,20 +59,18 @@ int main(int argc, char* argv[]) {
 
     QApplication app(argc, argv);
     app.setApplicationName("hikoLauncher");
-    app.setApplicationVersion("0.5.1");
+    app.setApplicationVersion("0.5.2");
     app.setOrganizationName("hikoLauncher");
     app.setDesktopFileName("org.hikolauncher.hikoLauncher");
 
     QCommandLineParser parser;
-    parser.setApplicationDescription("hikoLauncher — Native Linux-first Minecraft Launcher (v0.5.1)");
+    parser.setApplicationDescription("hikoLauncher — Native Linux-first Minecraft Launcher (v0.5.2)");
     parser.addHelpOption();
     parser.addVersionOption();
 
     QCommandLineOption dataDirOpt("data-dir",
                                   "Override isolated data directory root (database, profiles, cache, media).",
                                   "dir");
-    QCommandLineOption startupUpdateOpt("preview-startup-update",
-                                        "Preview the startup update dialog before opening the main window.");
     QCommandLineOption tourDirOpt("screenshot-tour",
                                   "Capture Milestone 2.2 real workflow screenshots into directory.",
                                   "dir");
@@ -137,7 +135,7 @@ int main(int argc, char* argv[]) {
                                      "Run Stage 5.0F live Minecraft world backup/restore verification & v0.5.0 GUI screenshot capture.",
                                      "dir");
     QCommandLineOption captureV051Opt("capture-v051",
-                                      "Capture clean high-resolution v0.5.1 GUI screenshots into <dir>.",
+                                      "Capture clean high-resolution v0.5.2 GUI screenshots into <dir>.",
                                       "dir");
     QCommandLineOption benchStartupOpt("benchmark-startup",
                                        "Measure cold/warm AppState & MainWindow startup latency and VmRSS then exit cleanly.");
@@ -163,7 +161,6 @@ int main(int argc, char* argv[]) {
     parser.addOption(verifySigchldOpt);
     parser.addOption(testManagedJava25Opt);
     parser.addOption(dataDirOpt);
-    parser.addOption(startupUpdateOpt);
     parser.addOption(tourDirOpt);
     parser.addOption(verifyVanillaOpt);
     parser.addOption(verifyFabricOpt);
@@ -186,11 +183,6 @@ int main(int argc, char* argv[]) {
     }
     hiko::ThemeManager themeManager;
     themeManager.applyTheme(&app, state.settings());
-
-    if (parser.isSet(startupUpdateOpt)) {
-        hiko::UpdateDialog upd(true);
-        upd.exec();
-    }
 
     // Pre-GUI signed automatic update check & seamless re-execution (§18, §20)
     // Runs before opening MainWindow ONLY when enabled and a signing public key is provisioned (0 ms when unconfigured).
@@ -2746,7 +2738,7 @@ int main(int argc, char* argv[]) {
                     auto cs = QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::gameExited,
                                                &stopLoop, &QEventLoop::quit);
                     QTimer::singleShot(12000, &stopLoop, &QEventLoop::quit);
-                    state.stopMockRunningGame();
+                    state.stopRunningGame();
                     stopLoop.exec();
                     QObject::disconnect(cs);
                 }
@@ -3511,7 +3503,7 @@ int main(int argc, char* argv[]) {
                     auto cs = QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::gameExited,
                                                &stopLoop, &QEventLoop::quit);
                     QTimer::singleShot(12000, &stopLoop, &QEventLoop::quit);
-                    state.stopMockRunningGame();
+                    state.stopRunningGame();
                     stopLoop.exec();
                     QObject::disconnect(cs);
                 }

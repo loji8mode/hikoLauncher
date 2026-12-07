@@ -143,9 +143,9 @@ ProviderDescriptor ModrinthProvider::descriptor() const {
 
 QNetworkRequest ModrinthProvider::makeRequest(const QUrl& url) const {
     QNetworkRequest req(url);
-    req.setTransferTimeout(15000);
+    req.setTransferTimeout(12000);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.1 (Linux; Qt6)");
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.2 (Linux; Qt6)");
     req.setRawHeader("Accept", "application/json");
     return req;
 }
@@ -539,8 +539,10 @@ void ModrinthProvider::search(const ProviderSearchQuery& query) {
         unsupported.providerId = ProviderId::Modrinth;
         unsupported.requestId = query.requestId;
         unsupported.ok = true;
+        unsupported.unsupported = true;
         unsupported.totalHits = 0;
-        unsupported.errorMessage = QString("Modrinth does not list %1 in this category.").arg(contentTypeName(query.contentType));
+        unsupported.errorMessage = QString("Modrinth does not list %1. Use the CurseForge button or Repo / URL to import manually.")
+                                       .arg(contentTypeName(query.contentType));
         emit searchFinished(unsupported);
         return;
     }
@@ -597,6 +599,23 @@ void ModrinthProvider::search(const ProviderSearchQuery& query) {
             emitCachedOrErrorSearch(query, cached,
                                     QString("Modrinth rate limit reached (HTTP 429). Retry after ~%1s.").arg(qMax(5, retryAfter)),
                                     true, qMax(5, retryAfter));
+            return;
+        }
+
+        if (netErr == QNetworkReply::TimeoutError) {
+            if (cached.found) {
+                emitCachedOrErrorSearch(query, cached,
+                                        "Modrinth request timed out (showing cached results).",
+                                        false, 0);
+            } else {
+                ProviderSearchPage toPage;
+                toPage.providerId = ProviderId::Modrinth;
+                toPage.requestId = reqId;
+                toPage.ok = false;
+                toPage.timedOut = true;
+                toPage.errorMessage = "Modrinth request timed out after 12 seconds. Click Retry to try again.";
+                emit searchFinished(toPage);
+            }
             return;
         }
 

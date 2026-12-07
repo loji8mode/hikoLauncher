@@ -1,6 +1,6 @@
 # Maintainer: hikoLauncher Maintainers <https://github.com/loji8mode/hikoLauncher>
 pkgname=hikolauncher-bin
-pkgver=0.5.1
+pkgver=0.5.2
 pkgrel=1
 pkgdesc="Lightweight native C++20/Qt6 Linux Minecraft launcher and local dedicated server manager (prebuilt binary)"
 arch=('x86_64')

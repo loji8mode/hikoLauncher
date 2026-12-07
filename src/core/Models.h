@@ -906,7 +906,6 @@ struct GlobalSettings {
 
     // Advanced
     QString logLevel = "Info";
-    bool showMockBadges = true;
     bool developerOverlay = false;
 };
 
