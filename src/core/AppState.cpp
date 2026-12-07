@@ -277,6 +277,41 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
             this, [this](bool) { emit serversChanged(); });
     m_serverProcessManager->setSupervisorClient(m_serverSupervisorClient.get());
 
+    // Initialize native Backup & Recovery service + recover any interrupted backup temp files (Milestone 5.0B)
+    m_backupService = std::make_unique<BackupService>(
+        &m_database, &m_paths, &m_profileRepo, m_serverRepo.get(), m_serverProcessManager.get(), &m_settings, this);
+    connect(m_backupService.get(), &BackupService::logMessage, this, &AppState::addLog);
+    connect(m_backupService.get(), &BackupService::backupsChanged, this, &AppState::backupsChanged);
+    if (m_database.isOpen()) {
+        m_backupService->loadCatalog();
+    }
+    m_backupService->recoverInterruptedBackups();
+
+    // Opt-in scheduled backups timer (fires only when user explicitly enables autoBackupEnabled, §14)
+    m_scheduledBackupTimer.setInterval(15 * 60 * 1000); // Check every 15 min when enabled (0 overhead when disabled)
+    connect(&m_scheduledBackupTimer, &QTimer::timeout, this, [this]() {
+        if (!m_settings.backups.autoBackupEnabled || !m_backupService) return;
+        const qint64 freqSecs = qMax(3600, m_settings.backups.frequencyHours * 3600);
+        const QDateTime now = QDateTime::currentDateTimeUtc();
+        const QString lastIso = m_database.getMetadataValue("last_scheduled_backup_utc");
+        const QDateTime lastDt = QDateTime::fromString(lastIso, Qt::ISODate);
+        if (lastDt.isValid() && lastDt.secsTo(now) < freqSecs) return;
+        m_database.setMetadataValue("last_scheduled_backup_utc", now.toString(Qt::ISODate));
+        // Back up active dedicated servers (live coordinated) and/or selected profile
+        for (const auto& s : m_serverRepo->servers()) {
+            if (m_serverProcessManager->serverState(s.id) == DedicatedServerState::Running) {
+                BackupCreateRequest br;
+                br.scope = BackupScope::DedicatedServer;
+                br.targetId = s.id;
+                br.triggerReason = "scheduled";
+                m_backupService->createBackupSync(br);
+            }
+        }
+    });
+    if (m_settings.backups.autoBackupEnabled) {
+        m_scheduledBackupTimer.start();
+    }
+
     // Discover & reconnect seamlessly to any already-running hikoServerSupervisor for this dataRoot (§13)
     m_serverSupervisorClient->connectToExisting(600);
 
@@ -595,6 +630,21 @@ void AppState::loadSettings() {
     m_settings.backgroundHosting.stopUnusedSupervisorWhenIdle = s.value("servers/stopUnusedSupervisorWhenIdle", true).toBool();
     m_settings.maxConcurrentDownloads = s.value("downloads/maxConcurrent", 4).toInt();
     m_settings.backupRetentionCount = s.value("backups/retention", 10).toInt();
+    m_settings.backups.destinationDir = s.value("backups/destinationDir", QString()).toString();
+    m_settings.backups.autoBackupEnabled = s.value("backups/autoEnabled", false).toBool();
+    m_settings.backups.frequencyHours = qBound(1, s.value("backups/frequencyHours", 24).toInt(), 720);
+    m_settings.backups.retentionCount = qBound(1, s.value("backups/retentionCount", 5).toInt(), 100);
+    m_settings.backups.maxStorageMb = qBound(128, s.value("backups/maxStorageMb", 2048).toInt(), 524288);
+    m_settings.backups.backupBeforeContentUpdates = s.value("backups/beforeContentUpdates", true).toBool();
+    m_settings.backups.backupBeforeWorldReplace = s.value("backups/beforeWorldReplace", true).toBool();
+    m_settings.backups.backupBeforeDbMigration = s.value("backups/beforeDbMigration", true).toBool();
+    m_settings.backups.backupBeforeServerUpdates = s.value("backups/beforeServerUpdates", true).toBool();
+    m_settings.backups.compressionLevel = qBound(0, s.value("backups/compressionLevel", 6).toInt(), 9);
+    m_settings.updates.channel = s.value("updates/channel", "Stable").toString();
+    m_settings.updates.autoCheckBeforeGui = s.value("updates/autoCheckBeforeGui", true).toBool();
+    m_settings.updates.autoInstallUpdates = s.value("updates/autoInstallUpdates", false).toBool();
+    m_settings.updates.skippedVersion = s.value("updates/skippedVersion", QString()).toString();
+    m_settings.updates.customManifestUrl = s.value("updates/customManifestUrl", QString()).toString();
     m_settings.showMockBadges = s.value("advanced/showMockBadges", true).toBool();
     m_offlineMode = s.value("network/offlineMode", false).toBool();
 }
@@ -644,6 +694,26 @@ void AppState::saveSettings() {
     s.setValue("servers/stopUnusedSupervisorWhenIdle", m_settings.backgroundHosting.stopUnusedSupervisorWhenIdle);
     s.setValue("downloads/maxConcurrent", m_settings.maxConcurrentDownloads);
     s.setValue("backups/retention", m_settings.backupRetentionCount);
+    s.setValue("backups/destinationDir", m_settings.backups.destinationDir);
+    s.setValue("backups/autoEnabled", m_settings.backups.autoBackupEnabled);
+    s.setValue("backups/frequencyHours", m_settings.backups.frequencyHours);
+    s.setValue("backups/retentionCount", m_settings.backups.retentionCount);
+    s.setValue("backups/maxStorageMb", m_settings.backups.maxStorageMb);
+    s.setValue("backups/beforeContentUpdates", m_settings.backups.backupBeforeContentUpdates);
+    s.setValue("backups/beforeWorldReplace", m_settings.backups.backupBeforeWorldReplace);
+    s.setValue("backups/beforeDbMigration", m_settings.backups.backupBeforeDbMigration);
+    s.setValue("backups/beforeServerUpdates", m_settings.backups.backupBeforeServerUpdates);
+    s.setValue("backups/compressionLevel", m_settings.backups.compressionLevel);
+    s.setValue("updates/channel", m_settings.updates.channel);
+    s.setValue("updates/autoCheckBeforeGui", m_settings.updates.autoCheckBeforeGui);
+    s.setValue("updates/autoInstallUpdates", m_settings.updates.autoInstallUpdates);
+    s.setValue("updates/skippedVersion", m_settings.updates.skippedVersion);
+    s.setValue("updates/customManifestUrl", m_settings.updates.customManifestUrl);
+    if (m_settings.backups.autoBackupEnabled && !m_scheduledBackupTimer.isActive()) {
+        m_scheduledBackupTimer.start();
+    } else if (!m_settings.backups.autoBackupEnabled && m_scheduledBackupTimer.isActive()) {
+        m_scheduledBackupTimer.stop();
+    }
     s.setValue("advanced/showMockBadges", m_settings.showMockBadges);
     s.setValue("network/offlineMode", m_offlineMode);
     s.sync();

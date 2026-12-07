@@ -797,6 +797,29 @@ struct BackgroundHostingPreferences {
     bool stopUnusedSupervisorWhenIdle = true;    // Exit supervisor cleanly when 0 servers & 0 GUI clients remain
 };
 
+// Persistent native backup & recovery preferences (Milestone 5.0B, §14).
+struct BackupPreferences {
+    QString destinationDir;                      // Empty = default <dataRoot>/backups; supports external HDD
+    bool autoBackupEnabled = false;              // Strictly opt-in (§14)
+    int frequencyHours = 24;                     // 1, 6, 12, 24, 168
+    int retentionCount = 5;                      // Keep newest N backups per target
+    int maxStorageMb = 2048;                     // Cap total managed backup storage
+    bool backupBeforeContentUpdates = true;
+    bool backupBeforeWorldReplace = true;
+    bool backupBeforeDbMigration = true;
+    bool backupBeforeServerUpdates = true;
+    int compressionLevel = 6;                    // 0..9
+};
+
+// Persistent secure launcher update preferences (Milestone 5.0C, §21).
+struct UpdatePreferences {
+    QString channel = "Stable";                  // "Stable", "Beta", "Development"
+    bool autoCheckBeforeGui = true;              // Check before opening main GUI
+    bool autoInstallUpdates = false;             // Explicit opt-in automatic apply & relaunch
+    QString skippedVersion;                      // Version user explicitly chose to skip
+    QString customManifestUrl;                   // Optional test/isolated mirror override
+};
+
 struct SystemProbeInfo {
     int totalRamMb = 16384;
     int availableRamMb = 8192;
@@ -869,10 +892,12 @@ struct GlobalSettings {
     bool autoBackupBeforeUpdate = true;
     bool autoBackupWorlds = false;
     int backupRetentionCount = 10;
+    BackupPreferences backups;
 
     // Updates
     QString updateChannel = "Stable";
     bool autoCheckUpdates = true;
+    UpdatePreferences updates;
 
     // Storage
     QString dataDir = "~/.local/share/hikoLauncher-dev";

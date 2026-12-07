@@ -39,6 +39,7 @@
 #include "core/ServerMetricsService.h"
 #include "core/ServerModClassifier.h"
 #include "core/ServerSkinSyncService.h"
+#include "core/BackupService.h"
 #include "core/ServerProcessManager.h"
 #include "core/ServerRepository.h"
 #include "core/ServerSupervisorClient.h"
@@ -8205,6 +8206,212 @@ versionRange="*"
         svc.stopAll();
     }
 
-    std::cout << "hiko_models_test PASSED (all 155 Milestone 2.0–5.0A suites verified)\n";
+    // 156. Additive SQLite Schema v11 -> v12 Backup Catalog & Exclusion of Credentials/Shared Binaries (§13, §31)
+    {
+        QTemporaryDir d;
+        hiko::AppState st(d.path(), false);
+        CHECK(st.database().schemaVersion() >= 12, "SQLite schema migrated cleanly to v12 (backups table)");
+
+        hiko::GameProfile p;
+        p.name = "BackupProf"; p.mcVersion = "1.21.4"; p.loader = hiko::LoaderType::Fabric;
+        const QString pid = st.addProfile(p, false);
+        const auto* prof = st.findTarget(pid);
+        QDir().mkpath(prof->gameDir + "/mods");
+        QDir().mkpath(prof->gameDir + "/config");
+        QDir().mkpath(prof->gameDir + "/saves/MyWorld");
+        QDir().mkpath(prof->gameDir + "/secrets");
+        {
+            QFile f1(prof->gameDir + "/mods/demo.jar"); CHECK(f1.open(QIODevice::WriteOnly), "open f1"); f1.write("MOD-DATA");
+            QFile f2(prof->gameDir + "/config/demo.toml"); CHECK(f2.open(QIODevice::WriteOnly), "open f2"); f2.write("enabled = true\n");
+            QFile f3(prof->gameDir + "/saves/MyWorld/progress.txt"); CHECK(f3.open(QIODevice::WriteOnly), "open f3"); f3.write("DIAMOND-BASE-42");
+            QFile f4(prof->gameDir + "/secrets/curseforge_api_key"); CHECK(f4.open(QIODevice::WriteOnly), "open f4"); f4.write("SECRET-NEVER-BACKUP");
+        }
+
+        hiko::BackupCreateRequest req;
+        req.scope = hiko::BackupScope::ClientProfile;
+        req.targetId = pid;
+        req.triggerReason = "manual";
+        const auto res = st.backupService().createBackupSync(req);
+        CHECK(res.ok && QFileInfo::exists(res.record.archivePath), "Created verified ClientProfile .hikobackup.zip");
+        const auto ver = hiko::BackupService::verifyBackupArchive(res.record.archivePath);
+        CHECK(ver.valid && ver.verifiedFiles == ver.fileCount && ver.fileCount >= 4,
+              "Backup archive passed full manifest + per-file SHA-256 verification");
+        const QStringList entries = hiko::ContentArchiveReader::listZipEntries(res.record.archivePath);
+        bool leakedSecret = false;
+        for (const QString& e : entries) {
+            if (e.contains("secret", Qt::CaseInsensitive) || e.contains("api_key", Qt::CaseInsensitive)) leakedSecret = true;
+        }
+        CHECK(!leakedSecret, "Portable profile backup strictly excluded secrets/curseforge_api_key");
+    }
+
+    // 157. Backup Retention Count, Insufficient Disk Space & Interrupted Crash Journal Recovery (§14, §17)
+    {
+        QTemporaryDir d;
+        hiko::AppState st(d.path(), false);
+        st.settings().backups.retentionCount = 2;
+        hiko::GameProfile p;
+        p.name = "RetProf"; p.mcVersion = "1.21.4"; p.loader = hiko::LoaderType::Vanilla;
+        const QString pid = st.addProfile(p, false);
+        const auto* prof = st.findTarget(pid);
+        QDir().mkpath(prof->gameDir + "/config");
+        { QFile f(prof->gameDir + "/config/a.cfg"); CHECK(f.open(QIODevice::WriteOnly), "open a.cfg"); f.write("v=1"); }
+
+        // Insufficient disk space rejected cleanly without leaving partial files
+        hiko::BackupCreateRequest lowSpace;
+        lowSpace.scope = hiko::BackupScope::ClientProfile;
+        lowSpace.targetId = pid;
+        lowSpace.simulatedAvailableBytesOverride = 1024; // 1 KiB < 64 MiB margin
+        const auto lowRes = st.backupService().createBackupSync(lowSpace);
+        CHECK(!lowRes.ok && lowRes.insufficientSpace, "Insufficient disk space detected and aborted cleanly");
+
+        // Interrupted crash simulation + startup journal recovery
+        hiko::BackupCreateRequest crashReq;
+        crashReq.scope = hiko::BackupScope::ClientProfile;
+        crashReq.targetId = pid;
+        crashReq.simulateInterruptedCrash = true;
+        const auto crashRes = st.backupService().createBackupSync(crashReq);
+        CHECK(!crashRes.ok, "Simulated crash stopped before finalization");
+        const int recovered = st.backupService().recoverInterruptedBackups();
+        CHECK(recovered >= 1, "recoverInterruptedBackups() cleaned up orphaned .tmp archive & journal");
+
+        // Retention count = 2: create 3 backups -> oldest pruned so 2 remain
+        hiko::BackupCreateRequest r;
+        r.scope = hiko::BackupScope::ClientProfile;
+        r.targetId = pid;
+        CHECK(st.backupService().createBackupSync(r).ok, "Backup #1 created");
+        CHECK(st.backupService().createBackupSync(r).ok, "Backup #2 created");
+        const auto r3 = st.backupService().createBackupSync(r);
+        CHECK(r3.ok && r3.prunedOldBackups >= 1 && st.backupService().backups().size() == 2,
+              "Retention policy pruned oldest backup keeping newest 2");
+    }
+
+    // 158. Corrupt Backup Archive Detection & Safe Non-Destructive Restoration + Overwrite Rollback (§16, §17)
+    {
+        QTemporaryDir d;
+        hiko::AppState st(d.path(), false);
+        hiko::GameProfile p;
+        p.name = "OrigProf"; p.mcVersion = "1.21.4"; p.loader = hiko::LoaderType::Vanilla;
+        const QString pid = st.addProfile(p, false);
+        const QString origGameDir = st.findTarget(pid)->gameDir;
+        QDir().mkpath(origGameDir + "/saves/HeroWorld");
+        {
+            QFile f(origGameDir + "/saves/HeroWorld/marker.txt");
+            CHECK(f.open(QIODevice::WriteOnly), "open marker"); f.write("ORIGINAL_SAVED_PROGRESS");
+        }
+
+        hiko::BackupCreateRequest req;
+        req.scope = hiko::BackupScope::ClientProfile;
+        req.targetId = pid;
+        const auto bk = st.backupService().createBackupSync(req);
+        CHECK(bk.ok, "Created source profile backup");
+
+        // Non-destructive restoration into a brand-new independent profile!
+        hiko::BackupRestoreOptions newOpts;
+        newOpts.mode = hiko::BackupRestoreMode::NewIndependentTarget;
+        newOpts.newTargetName = "RestoredCopy";
+        const auto newRes = st.backupService().restoreBackupSync(bk.record.id, newOpts);
+        CHECK(newRes.ok && !newRes.restoredId.isEmpty() && newRes.restoredId != pid,
+              "Restored backup into brand-new independent profile without modifying original");
+        QFile restoredMarker(newRes.restoredPath + "/saves/HeroWorld/marker.txt");
+        CHECK(restoredMarker.open(QIODevice::ReadOnly) && restoredMarker.readAll() == "ORIGINAL_SAVED_PROGRESS",
+              "Restored independent profile preserves exact world progress data");
+
+        // Modify original profile, then simulate a mid-restore failure on OverwriteExisting -> MUST ROLL BACK!
+        {
+            QFile f(origGameDir + "/saves/HeroWorld/marker.txt");
+            CHECK(f.open(QIODevice::WriteOnly | QIODevice::Truncate), "open marker2"); f.write("CURRENT_LIVE_DATA");
+        }
+        hiko::BackupRestoreOptions failOw;
+        failOw.mode = hiko::BackupRestoreMode::OverwriteExisting;
+        failOw.targetProfileOrServerId = pid;
+        failOw.simulateMidRestoreFailure = true;
+        const auto failRes = st.backupService().restoreBackupSync(bk.record.id, failOw);
+        CHECK(!failRes.ok && failRes.rolledBack, "Failed overwrite restore triggered automatic rollback");
+        {
+            QFile f(origGameDir + "/saves/HeroWorld/marker.txt");
+            CHECK(f.open(QIODevice::ReadOnly) && f.readAll() == "CURRENT_LIVE_DATA",
+                  "Rollback preserved existing profile data intact after simulated failure");
+        }
+
+        // Corrupt the archive bytes -> verifyBackupArchive & restoreBackupSync MUST reject it!
+        {
+            QFile zf(bk.record.archivePath);
+            CHECK(zf.open(QIODevice::ReadWrite), "Opened backup zip for corruption test");
+            zf.seek(zf.size() / 2);
+            zf.write("CORRUPTED_BYTES_XYZ");
+        }
+        CHECK(!hiko::BackupService::verifyBackupArchive(bk.record.archivePath).valid,
+              "Corrupted backup archive detected and rejected by verifyBackupArchive()");
+    }
+
+    // 159. Dedicated Server Backup Excludes Skin Sync Token & Restores Safely Into Independent Server (§13, §16)
+    {
+        QTemporaryDir d;
+        hiko::AppState st(d.path(), false);
+        hiko::DedicatedServerRecord srv;
+        srv.name = "SrvForBackup"; srv.mcVersion = "1.21.4"; srv.loader = hiko::LoaderType::Vanilla;
+        srv.port = 25698; srv.skinSyncEnabled = true;
+        const QString sid = st.serverRepository().createServer(srv);
+        const auto* created = st.serverRepository().findById(sid);
+        QDir().mkpath(created->runtimeDir + "/world");
+        {
+            QFile wf(created->runtimeDir + "/world/progress.dat");
+            CHECK(wf.open(QIODevice::WriteOnly), "open wf"); wf.write("SERVER-WORLD-DATA-99");
+        }
+        hiko::BackupCreateRequest req;
+        req.scope = hiko::BackupScope::DedicatedServer;
+        req.targetId = sid;
+        const auto bk = st.backupService().createBackupSync(req);
+        CHECK(bk.ok, "Created DedicatedServer backup");
+        const auto metaRead = hiko::ContentArchiveReader::readZipEntry(bk.record.archivePath, "payload/server-meta.json");
+        CHECK(metaRead.ok && !QString::fromUtf8(metaRead.data).contains(created->skinSyncToken),
+              "DedicatedServer backup never exports private skinSyncToken");
+
+        hiko::BackupRestoreOptions ro;
+        ro.mode = hiko::BackupRestoreMode::NewIndependentTarget;
+        ro.newTargetName = "RestoredSrv";
+        const auto rr = st.backupService().restoreBackupSync(bk.record.id, ro);
+        CHECK(rr.ok && !rr.restoredId.isEmpty() && rr.restoredId != sid,
+              "Restored server backup into brand-new independent server");
+        QFile rwf(rr.restoredPath + "/world/progress.dat");
+        CHECK(rwf.open(QIODevice::ReadOnly) && rwf.readAll() == "SERVER-WORLD-DATA-99",
+              "Restored server world data verified intact");
+    }
+
+    // 160. Database Pre-Migration Backup & Unsafe World Downgrade Guard (§14, §16)
+    {
+        QTemporaryDir d;
+        hiko::AppState st(d.path(), false);
+        const auto dbBk = st.backupService().createDatabaseBackupSync("pre_migration");
+        CHECK(dbBk.ok && hiko::BackupService::verifyBackupArchive(dbBk.record.archivePath).valid,
+              "Pre-migration SQLite database snapshot created & verified");
+
+        // World backup from 26.3 refused when restoring into older 1.20.1 profile without allowUnsafeDowngrade
+        hiko::GameProfile pNew;
+        pNew.name = "New263"; pNew.mcVersion = "26.3"; pNew.loader = hiko::LoaderType::Vanilla;
+        const QString idNew = st.addProfile(pNew, false);
+        hiko::GameProfile pOld;
+        pOld.name = "Old1201"; pOld.mcVersion = "1.20.1"; pOld.loader = hiko::LoaderType::Vanilla;
+        const QString idOld = st.addProfile(pOld, false);
+        QDir().mkpath(st.findTarget(idNew)->gameDir + "/saves/ModernWorld");
+        { QFile f(st.findTarget(idNew)->gameDir + "/saves/ModernWorld/data.bin"); CHECK(f.open(QIODevice::WriteOnly), "open data.bin"); f.write("263"); }
+
+        hiko::BackupCreateRequest wReq;
+        wReq.scope = hiko::BackupScope::World;
+        wReq.targetId = idNew;
+        wReq.worldFolderName = "ModernWorld";
+        const auto wBk = st.backupService().createBackupSync(wReq);
+        CHECK(wBk.ok, "Created 26.3 world backup");
+
+        hiko::BackupRestoreOptions dgOpts;
+        dgOpts.mode = hiko::BackupRestoreMode::NewIndependentTarget;
+        dgOpts.targetProfileOrServerId = idOld;
+        dgOpts.allowUnsafeDowngrade = false;
+        const auto dgRes = st.backupService().restoreBackupSync(wBk.record.id, dgOpts);
+        CHECK(!dgRes.ok && dgRes.blockedUnsafeDowngrade,
+              "Blocked unsafe restoration of 26.3 world into older 1.20.1 profile without explicit override");
+    }
+
+    std::cout << "hiko_models_test PASSED (all 160 Milestone 2.0–5.0B suites verified)\n";
     return 0;
 }

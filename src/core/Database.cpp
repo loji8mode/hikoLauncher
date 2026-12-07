@@ -447,6 +447,34 @@ bool Database::runMigrations(QString* errorOut) {
         currentVer = 11;
     }
 
+    if (currentVer < 12) {
+        if (!db.transaction()) {
+            m_lastError = "Failed to start schema v12 migration transaction: " + db.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            return false;
+        }
+        if (!applyMigrationV12(db, errorOut)) {
+            db.rollback();
+            return false;
+        }
+        QSqlQuery mark(db);
+        mark.prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)");
+        mark.addBindValue(12);
+        mark.addBindValue(QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+        if (!mark.exec()) {
+            m_lastError = "Failed to record schema v12 migration: " + mark.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            db.rollback();
+            return false;
+        }
+        if (!db.commit()) {
+            m_lastError = "Failed to commit schema v12 migration: " + db.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            return false;
+        }
+        currentVer = 12;
+    }
+
     m_schemaVersion = currentVer;
     return true;
 }
@@ -982,6 +1010,42 @@ bool Database::applyMigrationV11(QSqlDatabase& db, QString* errorOut) {
         if (existingCols.contains(c.first)) continue;
         if (!q.exec(c.second)) {
             m_lastError = "Schema migration v11 failed: " + q.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            return false;
+        }
+    }
+    return true;
+}
+
+bool Database::applyMigrationV12(QSqlDatabase& db, QString* errorOut) {
+    // Additive migration v11 -> v12 (Milestone 5.0B):
+    // Native backup catalog persisting verified manual, scheduled, and pre-operation backups.
+    const QStringList ddl = {
+        R"(
+        CREATE TABLE IF NOT EXISTS backups (
+            id TEXT PRIMARY KEY,
+            scope TEXT NOT NULL,
+            target_id TEXT NOT NULL DEFAULT '',
+            target_name TEXT NOT NULL DEFAULT '',
+            mc_version TEXT NOT NULL DEFAULT '',
+            loader_type INTEGER NOT NULL DEFAULT 0,
+            archive_path TEXT NOT NULL,
+            sha256 TEXT NOT NULL,
+            size_bytes INTEGER NOT NULL DEFAULT 0,
+            file_count INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            trigger_reason TEXT NOT NULL DEFAULT 'manual',
+            consistent_live INTEGER NOT NULL DEFAULT 0,
+            notes TEXT NOT NULL DEFAULT ''
+        )
+        )",
+        "CREATE INDEX IF NOT EXISTS idx_backups_created ON backups(created_at DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_backups_target ON backups(scope, target_id, created_at DESC)"
+    };
+    QSqlQuery q(db);
+    for (const QString& sql : ddl) {
+        if (!q.exec(sql)) {
+            m_lastError = "Schema migration v12 failed: " + q.lastError().text();
             if (errorOut) *errorOut = m_lastError;
             return false;
         }

@@ -111,6 +111,8 @@ set(HIKO_CORE_SOURCES
     src/core/ServerMetricsService.cpp
     src/core/ServerSkinSyncService.h
     src/core/ServerSkinSyncService.cpp
+    src/core/BackupService.h
+    src/core/BackupService.cpp
     src/core/ServerSupervisorProtocol.h
     src/core/ServerSupervisorProtocol.cpp
     src/core/ServerSupervisorClient.h

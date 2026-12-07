@@ -1465,45 +1465,264 @@ QWidget* SettingsPage::buildBackupsPage() {
     auto* w = new QWidget(this);
     auto* lay = new QVBoxLayout(w);
     lay->setContentsMargins(0, 0, 8, 0);
-    auto* sec = new SettingsSection("Backup Policy & Retention (§36)", "Protect worlds, instances, local servers, and launcher configs.", w);
+    lay->setSpacing(12);
+
+    auto* sec = new SettingsSection(
+        "Backup & Recovery Configuration (Milestone 5.0)",
+        "Create verified, portable .hikobackup.zip archives (excludes shared Minecraft binaries, credentials & API keys). Supports external drives.",
+        w);
 
     auto* bkDirWrap = new QWidget(sec);
     auto* bkDirLay = new QHBoxLayout(bkDirWrap);
     bkDirLay->setContentsMargins(0, 0, 0, 0);
     bkDirLay->setSpacing(6);
-    auto* dir = new QLineEdit(m_state->dataPaths().backupsDir(), bkDirWrap); dir->setReadOnly(true); dir->setMinimumWidth(260);
-    auto* openBkDirBtn = new QPushButton("Open Folder", bkDirWrap);
-    connect(openBkDirBtn, &QPushButton::clicked, this, [this]() {
-        const auto res = DirectoryOpener::openDirectory(m_state->dataPaths().backupsDir(), true);
-        if (!res.ok) QMessageBox::warning(this, "Unable to Open Folder", res.errorMessage);
-    });
-    bkDirLay->addWidget(dir, 1);
+    auto* dirEdit = new QLineEdit(m_state->backupService().effectiveDestinationDir(), bkDirWrap);
+    dirEdit->setReadOnly(true);
+    dirEdit->setMinimumWidth(240);
+    auto* browseBkDirBtn = new QPushButton("Browse...", bkDirWrap);
+    auto* openBkDirBtn = new QPushButton("Open", bkDirWrap);
+    bkDirLay->addWidget(dirEdit, 1);
+    bkDirLay->addWidget(browseBkDirBtn);
     bkDirLay->addWidget(openBkDirBtn);
-    sec->addRow("Backup Directory", "Where manual and automatic backup archives are stored.", bkDirWrap);
+    sec->addRow("Backup Destination", "Default isolated backups folder or an external HDD/directory.", bkDirWrap);
 
-    auto* ret = new QSpinBox(sec); ret->setRange(1, 100); ret->setValue(m_state->settings().backupRetentionCount); ret->setSuffix(" backups");
-    connect(ret, &QSpinBox::valueChanged, this, [this](int v) {
-        m_state->settings().backupRetentionCount = v; m_state->notifySettingsChanged();
+    auto* storageLbl = new QLabel(sec);
+    storageLbl->setObjectName("SecondaryText");
+    storageLbl->setWordWrap(true);
+    sec->addRow("Backup Storage Usage", "Live archive storage usage and available free space on destination drive.", storageLbl);
+
+    auto* autoBkChk = new QCheckBox("Enable scheduled automatic backups (opt-in; runs while hikoLauncher is open)", sec);
+    autoBkChk->setChecked(m_state->settings().backups.autoBackupEnabled);
+    connect(autoBkChk, &QCheckBox::toggled, this, [this](bool v) {
+        m_state->settings().backups.autoBackupEnabled = v;
+        m_state->notifySettingsChanged();
     });
-    sec->addRow("Retention Limit", "Maximum automatic snapshots kept per target before pruning oldest.", ret);
+    sec->addRow("Scheduled Backups", "Note: scheduled GUI backups pause when GUI exits; manual live-server backups remain available anytime.", autoBkChk);
 
-    auto* autoUpd = new QCheckBox("Auto-backup before mod/version updates", sec);
-    autoUpd->setChecked(m_state->settings().autoBackupBeforeUpdate);
-    connect(autoUpd, &QCheckBox::toggled, this, [this](bool v) {
-        m_state->settings().autoBackupBeforeUpdate = v; m_state->notifySettingsChanged();
+    auto* freqCombo = new QComboBox(sec);
+    freqCombo->addItem("Every 6 hours", 6);
+    freqCombo->addItem("Every 12 hours", 12);
+    freqCombo->addItem("Daily (24 hours)", 24);
+    freqCombo->addItem("Weekly (7 days)", 168);
+    const int fIdx = freqCombo->findData(m_state->settings().backups.frequencyHours);
+    freqCombo->setCurrentIndex(fIdx >= 0 ? fIdx : 2);
+    connect(freqCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this, freqCombo](int) {
+        m_state->settings().backups.frequencyHours = freqCombo->currentData().toInt();
+        m_state->notifySettingsChanged();
     });
-    sec->addRow("Automatic Pre-Update Backups", "Creates a safety snapshot prior to risky upgrades.", autoUpd);
+    sec->addRow("Schedule Frequency", "Interval between automatic backups when enabled.", freqCombo);
 
-    auto* autoW = new QCheckBox("Auto-backup worlds after sessions", sec);
-    autoW->setChecked(m_state->settings().autoBackupWorlds);
-    sec->addRow("World Session Backups", "Optional automatic save backups (never modifies original saves).", autoW);
+    auto* retRow = new QWidget(sec);
+    auto* retLay = new QHBoxLayout(retRow);
+    retLay->setContentsMargins(0, 0, 0, 0);
+    retLay->setSpacing(10);
+    auto* retSpin = new QSpinBox(retRow);
+    retSpin->setRange(1, 100);
+    retSpin->setValue(m_state->settings().backups.retentionCount);
+    retSpin->setSuffix(" per target");
+    auto* maxMbSpin = new QSpinBox(retRow);
+    maxMbSpin->setRange(128, 524288);
+    maxMbSpin->setSingleStep(256);
+    maxMbSpin->setValue(m_state->settings().backups.maxStorageMb);
+    maxMbSpin->setSuffix(" MiB cap");
+    connect(retSpin, &QSpinBox::valueChanged, this, [this](int v) {
+        m_state->settings().backups.retentionCount = v;
+        m_state->settings().backupRetentionCount = v;
+        m_state->notifySettingsChanged();
+    });
+    connect(maxMbSpin, &QSpinBox::valueChanged, this, [this](int v) {
+        m_state->settings().backups.maxStorageMb = v;
+        m_state->notifySettingsChanged();
+    });
+    retLay->addWidget(retSpin);
+    retLay->addWidget(maxMbSpin);
+    retLay->addStretch();
+    sec->addRow("Retention && Storage Cap", "Prunes oldest archives only after new backup verifies intact.", retRow);
 
-    auto* openBkBtn = new QPushButton("Open Backup Manager...", sec);
-    openBkBtn->setObjectName("PrimaryBtn");
-    connect(openBkBtn, &QPushButton::clicked, this, &SettingsPage::openBackupsRequested);
-    sec->addRow("Manage Backups", "Create, inspect, export, restore, or delete saved backups.", openBkBtn);
+    auto* trigBox = new QWidget(sec);
+    auto* trigLay = new QHBoxLayout(trigBox);
+    trigLay->setContentsMargins(0, 0, 0, 0);
+    trigLay->setSpacing(12);
+    auto* trigUpd = new QCheckBox("Before mod/pack updates", trigBox);
+    trigUpd->setChecked(m_state->settings().backups.backupBeforeContentUpdates);
+    auto* trigWorld = new QCheckBox("Before replacing worlds", trigBox);
+    trigWorld->setChecked(m_state->settings().backups.backupBeforeWorldReplace);
+    auto* trigDb = new QCheckBox("Before DB migrations", trigBox);
+    trigDb->setChecked(m_state->settings().backups.backupBeforeDbMigration);
+    connect(trigUpd, &QCheckBox::toggled, this, [this](bool v) { m_state->settings().backups.backupBeforeContentUpdates = v; m_state->notifySettingsChanged(); });
+    connect(trigWorld, &QCheckBox::toggled, this, [this](bool v) { m_state->settings().backups.backupBeforeWorldReplace = v; m_state->notifySettingsChanged(); });
+    connect(trigDb, &QCheckBox::toggled, this, [this](bool v) { m_state->settings().backups.backupBeforeDbMigration = v; m_state->notifySettingsChanged(); });
+    trigLay->addWidget(trigUpd);
+    trigLay->addWidget(trigWorld);
+    trigLay->addWidget(trigDb);
+    trigLay->addStretch();
+    sec->addRow("Automatic Safety Snapshots", "Protect against risky updates, world replacements, or schema upgrades.", trigBox);
 
     lay->addWidget(sec);
+
+    auto* mgrSec = new SettingsSection(
+        "Create, Verify && Restore Backups",
+        "Running dedicated servers automatically coordinate save-off → save-all flush → archive → save-on. Restoration creates a new copy by default.",
+        w);
+
+    auto* createWrap = new QWidget(mgrSec);
+    auto* createLay = new QHBoxLayout(createWrap);
+    createLay->setContentsMargins(0, 0, 0, 0);
+    createLay->setSpacing(8);
+    auto* targetCombo = new QComboBox(createWrap);
+    auto* createNowBtn = new QPushButton("Create Backup Now", createWrap);
+    createNowBtn->setObjectName("PrimaryBtn");
+    createLay->addWidget(targetCombo, 1);
+    createLay->addWidget(createNowBtn);
+    mgrSec->addRow("Backup Target", "Select a client profile, dedicated server, skins, presets, or database snapshot.", createWrap);
+
+    auto* bkTable = new QTableWidget(mgrSec);
+    bkTable->setColumnCount(5);
+    bkTable->setHorizontalHeaderLabels({"Created", "Scope", "Target", "Size", "Trigger"});
+    bkTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    bkTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    bkTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    bkTable->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    bkTable->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
+    bkTable->verticalHeader()->setVisible(false);
+    bkTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    bkTable->setSelectionMode(QAbstractItemView::SingleSelection);
+    bkTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    bkTable->setMinimumHeight(130);
+    bkTable->setMaximumHeight(180);
+    mgrSec->addFullWidget(bkTable);
+
+    auto* actRow = new QWidget(mgrSec);
+    auto* actLay = new QHBoxLayout(actRow);
+    actLay->setContentsMargins(0, 0, 0, 0);
+    actLay->setSpacing(8);
+    auto* verifyBtn = new QPushButton("Verify Integrity", actRow);
+    auto* restoreNewBtn = new QPushButton("Restore as New Copy", actRow);
+    restoreNewBtn->setObjectName("PrimaryBtn");
+    auto* deleteBkBtn = new QPushButton("Delete Selected", actRow);
+    deleteBkBtn->setObjectName("DangerBtn");
+    actLay->addWidget(verifyBtn);
+    actLay->addWidget(restoreNewBtn);
+    actLay->addStretch();
+    actLay->addWidget(deleteBkBtn);
+    mgrSec->addFullWidget(actRow);
+
+    auto refreshBackupsUi = [this, dirEdit, storageLbl, targetCombo, bkTable]() {
+        dirEdit->setText(m_state->backupService().effectiveDestinationDir());
+        const auto sum = m_state->backupService().storageSummary();
+        storageLbl->setText(QString("%1 backup(s) • Using %2 • Available disk space: %3")
+                                .arg(sum.backupCount)
+                                .arg(ContentMetadataParser::formatByteSize(sum.totalBackupBytes),
+                                     ContentMetadataParser::formatByteSize(sum.availableDiskBytes)));
+
+        const QVariant prevSel = targetCombo->currentData();
+        targetCombo->clear();
+        for (const auto& p : m_state->targets()) {
+            targetCombo->addItem(QString("Profile: %1 (%2 %3)").arg(p.name, loaderName(p.loader), p.mcVersion),
+                                 QVariantList{static_cast<int>(BackupScope::ClientProfile), p.id});
+        }
+        for (const auto& s : m_state->dedicatedServers()) {
+            targetCombo->addItem(QString("Server: %1 (%2 %3)").arg(s.name, loaderName(s.loader), s.mcVersion),
+                                 QVariantList{static_cast<int>(BackupScope::DedicatedServer), s.id});
+        }
+        targetCombo->addItem("Local Account Skins", QVariantList{static_cast<int>(BackupScope::LocalSkins), QString("skins")});
+        targetCombo->addItem("Launcher Presets", QVariantList{static_cast<int>(BackupScope::Presets), QString("presets")});
+        targetCombo->addItem("SQLite Database Snapshot", QVariantList{static_cast<int>(BackupScope::Database), QString("hiko.sqlite")});
+        const int prevIdx = targetCombo->findData(prevSel);
+        if (prevIdx >= 0) targetCombo->setCurrentIndex(prevIdx);
+
+        const auto& list = m_state->backupService().backups();
+        bkTable->setRowCount(list.size());
+        for (int i = 0; i < list.size(); ++i) {
+            const auto& b = list[i];
+            auto* c0 = new QTableWidgetItem(b.createdAt.left(19).replace('T', ' '));
+            c0->setData(Qt::UserRole, b.id);
+            bkTable->setItem(i, 0, c0);
+            bkTable->setItem(i, 1, new QTableWidgetItem(backupScopeDisplayName(b.scope)));
+            bkTable->setItem(i, 2, new QTableWidgetItem(b.targetName));
+            bkTable->setItem(i, 3, new QTableWidgetItem(ContentMetadataParser::formatByteSize(b.sizeBytes)));
+            bkTable->setItem(i, 4, new QTableWidgetItem(b.consistentLive ? (b.triggerReason + " (live)") : b.triggerReason));
+        }
+    };
+
+    connect(browseBkDirBtn, &QPushButton::clicked, this, [this, refreshBackupsUi]() {
+        const QString dir = QFileDialog::getExistingDirectory(
+            this, "Select Backup Destination Directory", m_state->backupService().effectiveDestinationDir());
+        if (!dir.isEmpty()) {
+            m_state->settings().backups.destinationDir = dir;
+            m_state->notifySettingsChanged();
+            refreshBackupsUi();
+        }
+    });
+    connect(openBkDirBtn, &QPushButton::clicked, this, [this]() {
+        const auto res = DirectoryOpener::openDirectory(m_state->backupService().effectiveDestinationDir(), true);
+        if (!res.ok) QMessageBox::warning(this, "Unable to Open Folder", res.errorMessage);
+    });
+    connect(createNowBtn, &QPushButton::clicked, this, [this, targetCombo, refreshBackupsUi]() {
+        const auto vals = targetCombo->currentData().toList();
+        if (vals.size() < 2) return;
+        BackupCreateRequest req;
+        req.scope = static_cast<BackupScope>(vals[0].toInt());
+        req.targetId = vals[1].toString();
+        req.triggerReason = "manual";
+        const auto res = m_state->backupService().createBackupSync(req);
+        refreshBackupsUi();
+        if (res.ok) {
+            emit m_state->toastRequested("Backup Created",
+                                         QString("Saved verified %1 backup (%2 files).").arg(res.record.targetName).arg(res.record.fileCount));
+        } else {
+            QMessageBox::warning(this, "Backup Failed", res.errorMessage);
+        }
+    });
+    connect(verifyBtn, &QPushButton::clicked, this, [this, bkTable]() {
+        const int r = bkTable->currentRow();
+        if (r < 0 || !bkTable->item(r, 0)) return;
+        const auto* rec = m_state->backupService().findById(bkTable->item(r, 0)->data(Qt::UserRole).toString());
+        if (!rec) return;
+        const auto rep = BackupService::verifyBackupArchive(rec->archivePath);
+        if (rep.valid) {
+            QMessageBox::information(this, "Backup Integrity Verified",
+                                     QString("Archive SHA-256 & manifest verified cleanly!\n\n"
+                                             "Scope: %1\nTarget: %2\nVerified files: %3 / %4\nUncompressed: %5")
+                                         .arg(backupScopeDisplayName(rep.scope), rep.targetName)
+                                         .arg(rep.verifiedFiles).arg(rep.fileCount)
+                                         .arg(ContentMetadataParser::formatByteSize(rep.totalUncompressedBytes)));
+        } else {
+            QMessageBox::warning(this, "Backup Integrity Check Failed", rep.errorMessage);
+        }
+    });
+    connect(restoreNewBtn, &QPushButton::clicked, this, [this, bkTable, refreshBackupsUi]() {
+        const int r = bkTable->currentRow();
+        if (r < 0 || !bkTable->item(r, 0)) return;
+        const QString bid = bkTable->item(r, 0)->data(Qt::UserRole).toString();
+        BackupRestoreOptions opts;
+        opts.mode = BackupRestoreMode::NewIndependentTarget;
+        const auto res = m_state->backupService().restoreBackupSync(bid, opts);
+        refreshBackupsUi();
+        if (res.ok) {
+            QMessageBox::information(this, "Backup Restored", res.summary);
+        } else {
+            QMessageBox::warning(this, "Restore Failed", res.errorMessage);
+        }
+    });
+    connect(deleteBkBtn, &QPushButton::clicked, this, [this, bkTable, refreshBackupsUi]() {
+        const int r = bkTable->currentRow();
+        if (r < 0 || !bkTable->item(r, 0)) return;
+        const QString bid = bkTable->item(r, 0)->data(Qt::UserRole).toString();
+        if (QMessageBox::question(this, "Delete Backup", "Delete the selected backup archive from disk?") != QMessageBox::Yes) return;
+        QString err;
+        if (!m_state->backupService().deleteBackup(bid, true, &err)) {
+            QMessageBox::warning(this, "Delete Failed", err);
+        }
+        refreshBackupsUi();
+    });
+
+    connect(m_state, &AppState::backupsChanged, this, refreshBackupsUi);
+    connect(m_state, &AppState::targetsChanged, this, refreshBackupsUi);
+    connect(m_state, &AppState::serversChanged, this, refreshBackupsUi);
+    refreshBackupsUi();
+
+    lay->addWidget(mgrSec);
     lay->addStretch();
     return w;
 }
