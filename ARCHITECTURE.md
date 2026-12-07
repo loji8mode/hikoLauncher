@@ -1,10 +1,10 @@
 # hikoLauncher — Architecture Document
 
-## 1. Current Architecture Overview (`v0.4.2`, Milestone 4.2)
+## 1. Current Architecture Overview (`v0.5.0`, Milestone 5.0)
 
-`hikoLauncher` separates all non-UI business logic, persistence, networking, archive inspection, dependency solving, evidence-based server mod classification, server compatibility planning & startup failure diagnostics, Linux `/proc` server resource monitoring, authenticated supervisor IPC, non-destructive ZeroTier networking, modpack/preset engines, process launching, skin geometry/management, tray visibility policy, and dedicated server management into a strictly widget-free **`hiko_core`** static library (`Qt6::Core + Qt6::Sql + Qt6::Network + zlib + minizip`; **zero `Qt6::Widgets` and zero `Qt6::Gui`**), consumed by TWO native executables:
-- **`hikoLauncher`** — Native **Qt 6 Widgets** desktop frontend with **4 permanent top-level tabs**, **native Linux system tray integration**, **zero web views**, and **zero AI heuristics**.
-- **`hikoServerSupervisor`** — Independent headless C++20 background server supervisor (`Qt6::Core + Qt6::Sql + Qt6::Network` via `hiko_core`; **zero `Qt6::Widgets`, zero `Qt6::Gui`, and zero `X11`**) owning dedicated server processes independently of the launcher GUI lifecycle.
+`hikoLauncher` separates all non-UI business logic, persistence, networking, archive inspection, dependency solving, evidence-based server mod classification, server compatibility planning & startup failure diagnostics, Linux `/proc` server resource monitoring, authenticated supervisor IPC, non-destructive ZeroTier networking, multiplayer local-account skin synchronization (`CustomSkinAPI`), native backup & recovery, Ed25519 signed self-updates, reference-safe storage auditing, modpack/preset engines, process launching, skin geometry/management, tray visibility policy, and dedicated server management into a strictly widget-free **`hiko_core`** static library (`Qt6::Core + Qt6::Sql + Qt6::Network + OpenSSL::Crypto + zlib + minizip`; **zero `Qt6::Widgets` and zero `Qt6::Gui`**), consumed by TWO native executables:
+- **`hikoLauncher`** — Native **Qt 6 Widgets** desktop frontend with **4 permanent top-level tabs** (with lazy secondary tab & Settings sub-page construction), **native Linux system tray integration**, **zero web views**, and **zero AI heuristics**.
+- **`hikoServerSupervisor`** — Independent headless C++20 background server supervisor (`Qt6::Core + Qt6::Sql + Qt6::Network + OpenSSL::Crypto` via `hiko_core`; **zero `Qt6::Widgets`, zero `Qt6::Gui`, and zero `X11`**) owning dedicated server processes and per-server multiplayer skin sync endpoints independently of the launcher GUI lifecycle.
 
 ```text
 hikoLauncher/
@@ -12,12 +12,21 @@ hikoLauncher/
 │   ├── resources.qrc                     # Embedded Qt resources
 │   └── icons/hikolauncher-logo.svg       # Scalable application logo
 ├── packaging/
-│   └── linux/
-│       └── org.hikolauncher.hikoLauncher.desktop.in  # Portable freedesktop .desktop template
+│   ├── linux/
+│   │   ├── org.hikolauncher.hikoLauncher.desktop.in   # Portable freedesktop .desktop template
+│   │   └── org.hikolauncher.hikoLauncher.metainfo.xml # AppStream metadata for Linux software centers
+│   ├── appimage/
+│   │   └── build-appimage.sh             # Reproducible x86_64 AppImage builder (hikoLauncher + hikoServerSupervisor)
+│   ├── arch/
+│   │   └── PKGBUILD                      # Clean Arch Linux package recipe (verified via local makepkg)
+│   └── flatpak/
+│       ├── org.hikolauncher.hikoLauncher.yml # Least-privilege Flatpak manifest
+│       └── README.md                     # Documented Flatpak sandbox scope & limitations
 ├── scripts/
 │   └── install-desktop-entry.sh          # No-sudo user-local desktop entry & icon installer
 ├── src/
-│   ├── main.cpp                          # Early SIGCHLD normalization BEFORE QApplication, CLI verification flags
+│   ├── main.cpp                          # Early SIGCHLD normalization BEFORE QApplication, pre-GUI signed update apply/re-exec, CLI verification & startup benchmark flags
+│   ├── VerifyM50A.h / .cpp               # Stage 5.0A live two-client Fabric 26.3 mutual skin verification & Stage 5.0F live Vanilla 1.21.4 backup/restore harness (--verify-m50a / --verify-m50f)
 │   ├── VerifyM42.h / .cpp                # Stage 4.2D two-process persistent hosting, monitoring, ZeroTier & reconnection harness (--verify-m42-phase1 / --verify-m42-phase2)
 │   ├── VerifyM41.h / .cpp                # Stage 4.1D real-mod classification, 4-loader server/client, CPU % & GUI harness (--verify-m41 / --verify-m41-gui)
 │   ├── VerifyM40D.h / .cpp               # Stage 4.0D multi-loader dedicated server, real multiplayer & isolation harness (--verify-m40d)
@@ -26,8 +35,12 @@ hikoLauncher/
 │   ├── VerifyM33.h / .cpp                # Milestone 3.3 live verification harness (--verify-m33)
 │   ├── supervisor/                       # Headless hikoServerSupervisor executable (ZERO Qt6::Widgets / Qt6::Gui / X11)
 │   │   ├── main_supervisor.cpp           # Early SIGCHLD normalization, QCoreApplication, single-instance lock, clean SIGTERM/SIGINT shutdown
-│   │   └── ServerSupervisorDaemon.h/.cpp # Authenticated QLocalServer (0700 dir / 0600 sock / SO_PEERCRED UID auth), ServerProcessManager & ServerMetricsService owner, live event broadcast, idle exit
+│   │   └── ServerSupervisorDaemon.h/.cpp # Authenticated QLocalServer (0700 dir / 0600 sock / SO_PEERCRED UID auth), ServerProcessManager, ServerMetricsService & ServerSkinSyncService owner, live event broadcast, idle exit
 │   ├── core/                             # hiko_core (ZERO Qt6::Widgets / Qt6::Gui)
+│   │   ├── ServerSkinSyncService.h/.cpp  # Per-server CustomSkinAPI HTTP server (/csl/{user}.json, /csl/textures/{sha256}, /hiko/v1/extralist, token-auth PUT/DELETE /hiko/v1/skins/{user}), ownerAccountId anti-hijack lock, 2 MiB PNG validation, rate limiting, orphan texture GC
+│   │   ├── BackupService.h / .cpp        # Native .hikobackup.zip engine (8 scopes, live-server save-off/save-all flush/RAII save-on, SHA-256 verification, crash recovery, retention/storage caps, downgrade guard, rollback-protected restore)
+│   │   ├── LauncherUpdateService.h/.cpp  # OpenSSL EVP_PKEY Ed25519 signature verifier (production key intentionally unconfigured), HTTPS/OS/arch/downgrade checks, dual-binary atomic swap, DB pre-update snapshot, post-update health rollback, package-manager ownership respect
+│   │   ├── StorageAuditService.h / .cpp  # 13-category storage usage auditor + reference-safe cache and unreferenced shared version cleanup
 │   │   ├── ServerMetricsService.h / .cpp # Linux /proc CPU/RSS/uptime/threads/disk collector (PID-reuse safe), log+SLP player tracking, explicit /tick query TPS/MSPT, 1h bounded ring buffers, debounced resource warnings
 │   │   ├── ServerSupervisorProtocol.*    # Versioned bounded (<=1 MiB) JSON framing, strict command allowlist, Linux SO_PEERCRED UID authentication & 0700/0600 socket helpers
 │   │   ├── ServerSupervisorClient.*      # GUI-side QLocalSocket IPC client, on-demand headless supervisor spawn, reconnection state hydration, clean disconnect
@@ -35,15 +48,15 @@ hikoLauncher/
 │   │   ├── ServerModClassifier.h / .cpp  # Evidence-based server mod classifier (8 outcomes, 3 confidence levels, contradiction exposure, zero hardcoded lists) + async batched ServerModClassificationCoordinator
 │   │   ├── ServerCompatibilityService.*  # Environment-aware server dependency planner, safe config recommender, existing server audit/repair, advisory client-server compatibility, 9-category startup diagnostics, journaled transactional executor & startup recovery
 │   │   ├── TrayVisibilityPolicy.h        # Pure widget-free state machine for gameplay auto-hide, multi-game tracking, manual restore respect, no-tray fallback & active-op close protection
-│   │   ├── ServerModels.h                # DedicatedServerRecord (Schema v10 with network_mode/zerotier_*), ServerPropertiesDocument, ServerWorldInspection, ProfileModCopyCandidate, ServerConsoleLine, ServerLaunchCommand
-│   │   ├── ServerRepository.h / .cpp     # SQLite dedicated_servers CRUD (Schema v10), rename without moving dir, deep duplicate, metadata-only vs delete-files removal, interrupted-install recovery
+│   │   ├── ServerModels.h                # DedicatedServerRecord (Schema v11/v12 with network_mode/zerotier_* + skin_sync_*), ServerPropertiesDocument, ServerWorldInspection, ProfileModCopyCandidate, ServerConsoleLine, ServerLaunchCommand
+│   │   ├── ServerRepository.h / .cpp     # SQLite dedicated_servers CRUD (Schema v12), rename without moving dir, deep duplicate, metadata-only vs delete-files removal, interrupted-install recovery
 │   │   ├── ServerConfigService.h / .cpp  # Round-trip server.properties (comments + unknown keys), explicit EULA read/write, QTcpServer port check, world inspect/downgrade guard/copy/ZIP export, safe profile config listing, server mod management
 │   │   ├── ServerInstallerService.*      # Official Vanilla server.jar, Fabric server launcher, Forge & NeoForge --installServer processor runner + unix_args.txt verification, rollback preserving worlds/configs
-│   │   ├── ServerProcessManager.*        # Multi-server lifecycle (delegates to hikoServerSupervisor when enabled, or in-process fallback), structured @unix_args.txt launch, ZeroTier/LAN strict bind validation, Done! readiness, stdin console, graceful stop & single-PID force-kill
+│   │   ├── ServerProcessManager.*        # Multi-server lifecycle (delegates to hikoServerSupervisor when enabled, or in-process fallback), per-server ServerSkinSyncService owner, structured @unix_args.txt launch, ZeroTier/LAN strict bind validation, Done! readiness, stdin console, graceful stop & single-PID force-kill
 │   │   ├── ProcessSignalGuard.h / .cpp   # POSIX SIGCHLD normalization (SIG_IGN/SA_NOCLDWAIT/blocked -> SIG_DFL unblocked) & QProcess failure diagnostics
-│   │   ├── Models.h                      # Core domain models (profiles, local content + LocalModEnvironmentMetadata, skins/SkinSource, accounts, BackgroundHostingPreferences, tasks)
+│   │   ├── Models.h                      # Core domain models (profiles, local content + LocalModEnvironmentMetadata, skins/SkinSource, accounts, BackgroundHostingPreferences, BackupPreferences, UpdatePreferences, tasks)
 │   │   ├── SkinModelGeometry.h           # Widget-free exact Minecraft Java Edition PlayerModel geometry (32u tall) & ModelPart$Cube 6-face UV mapping
-│   │   ├── LocalSkinService.h / .cpp     # Pure-zlib PNG validator, 64x32->64x64 Mojang UV converter, 9-character official default skin extraction from local/Mojang client JARs, Mojang DefaultPlayerSkin UUID hash, atomic skins/ storage, CustomSkinLoader sync
+│   │   ├── LocalSkinService.h / .cpp     # Pure-zlib PNG validator, 64x32->64x64 Mojang UV converter, 9-character official default skin extraction from local/Mojang client JARs, Mojang DefaultPlayerSkin UUID hash, atomic skins/ storage, local & multiplayer CustomSkinLoader sync
 │   │   ├── ContentArchiveReader.h / .cpp # Bounded minizip ZIP reader/writer + in-memory nested ZIP reader (unzOpen2_64) + zlib GZip + Minecraft level.dat NBT parser
 │   │   ├── ContentMetadataParser.h/.cpp  # Local Fabric/Forge/NeoForge/mcmod.info/pack.mcmeta parser (parserVersion=3): environment, entrypoints, mixin configs, clientSideOnly, displayTest, dependency sides, nested jars/jarjar, Fabric provides, built-in loader libs, MC 26.x constraints
 │   │   ├── DependencyModels.h            # ReleaseChannelFlag/Mask, ContentPinRecord, NormalizedDependencyEdge, PlannedContentAction, DependencyConflict, DependentModWarning
@@ -59,16 +72,16 @@ hikoLauncher/
 │   │   ├── DownloadManager.h / .cpp      # Bounded-concurrency async downloader (streaming SHA-1 + SHA-512, custom headers, safe destructor cleanup)
 │   │   ├── MinecraftVersionService / LoaderMetadataService / ForgeInstallerProcessor / MinecraftLaunchBuilder / MinecraftLauncherService
 │   │   ├── JavaRuntimeService / JavaInstallerService / ArchiveExtractor / ProfileRepository / AccountRepository / LaunchConfig / DirectoryOpener
-│   │   ├── DataPaths.h / .cpp            # Isolated XDG layout including runtimeDir() (0700), supervisorSocketPath(), supervisorLockPath(), serversDir(), sharedVersionServerJarPath(), skinsDir(), modpackStagingDir(), contentJournalsDir()
-│   │   ├── Database.h / .cpp             # Versioned SQLite engine (schema v10), WAL, PRAGMA quick_check, additive v1->v10 migrations
-│   │   └── AppState.h / .cpp             # Reactive central state coordinator (clients + servers + supervisor auto-reconnect + metrics + ZeroTier + startup journal recovery + UI tray suspension)
+│   │   ├── DataPaths.h / .cpp            # Isolated XDG layout including runtimeDir() (0700), supervisorSocketPath(), supervisorLockPath(), serversDir(), backupsDir(), updatesDir(), sharedVersionServerJarPath(), skinsDir(), modpackStagingDir(), contentJournalsDir()
+│   │   ├── Database.h / .cpp             # Versioned SQLite engine (schema v12), WAL, PRAGMA quick_check, additive v1->v12 migrations
+│   │   └── AppState.h / .cpp             # Reactive central state coordinator (clients + servers + supervisor auto-reconnect + metrics + ZeroTier + multiplayer skin sync + backups + update recovery + startup journal recovery + UI tray suspension)
 │   ├── theme/                            # Dark (default), Light, System themes + QSS
 │   ├── widgets/                          # TrayManager (native QSystemTrayIcon), ServerResourceGraphWidget (native QPainter CPU/RSS/TPS/MSPT charts), SkinPreviewWidget, IconFactory, ProfileMediaManager, Badge, LogViewerWidget, etc.
 │   ├── dialogs/                          # CreateServerWizard, ServerCompatibilityDialog, ClientServerCompatDialog, ServerNetworkDialogs (ServerInvitationDialog + ConnectToServerDialog), AccountSkinDialog, MissingDependenciesDialog, DependencyDialog, ContentUpdateDialog, etc.
-│   ├── pages/                            # ONLY 4 permanent top-level pages (HomePlayPage, ContentBrowserPage, LocalServersPage, SettingsPage)
-│   └── mainwindow/                       # 4-tab sidebar + persistent bottom launch panel + native tray lifecycle + persistent server exit prompt wiring
+│   ├── pages/                            # ONLY 4 permanent top-level pages (HomePlayPage, ContentBrowserPage, LocalServersPage, SettingsPage with lazy 15-category sub-pages)
+│   └── mainwindow/                       # 4-tab sidebar (lazy secondary tab instantiation) + persistent bottom launch panel + native tray lifecycle + persistent server exit prompt wiring
 └── tests/
-    └── test_models.cpp                   # 150-suite automated test suite + 180-file & 50/100/250/500-mod benchmarks
+    └── test_models.cpp                   # 165-suite automated test suite + 180-file & 50/100/250/500-mod benchmarks
 ```
 
 ---
@@ -265,12 +278,64 @@ hikoLauncher/
 
 ---
 
-## 12. Upstream Technical References & Attribution
+## 12. Multiplayer Local Account Skin Synchronization (`ServerSkinSyncService`, Schema v11, `v0.5.0`)
 
-Official **Prism Launcher** (`https://github.com/PrismLauncher/PrismLauncher`, GPL-3.0-only, with MultiMC Apache-2.0 heritage) commits `5c7ad67daa624687dc9a2e798f498af0082216fb`, `19b7e82232d4993633a6075bd77506efec4cf298`, and `da6a4bb22b831e35ef7290f608e6a38c40039c4c` were studied in read-only checkouts (removed after study). Zero Prism credentials, API secrets, or verbatim upstream source files were copied into `hikoLauncher`. Optional in-game local skin rendering integrates with **CustomSkinLoader** (`https://github.com/xfl03/MCCustomSkinLoader`, GPL-3.0-only).
+- **Why Local-Only Skins Were Invisible to Other Players & Why Unmodified Vanilla Clients Cannot Render Arbitrary Private Offline PNGs:**
+  - Previously, `LocalSkinService` wrote only the launching account's PNG to that profile's local `CustomSkinLoader/LocalSkin/` directory; other players had no access to it.
+  - Unmodified Vanilla Minecraft Java Edition clients verify Mojang RSA signatures (`yggdrasil_session_pubkey.der`) and enforce `*.minecraft.net` texture hostnames inside `authlib`. Making an arbitrary private PNG visible to an unmodified Vanilla client requires uploading the user's PNG to a public third-party Mojang signing relay (such as MineSkin), which breaks offline LAN/ZeroTier privacy and violates the requirement not to upload personal skins to external services without consent or impersonate Mojang authentication. hikoLauncher documents this limitation honestly rather than faking signatures or silently converting Vanilla profiles.
+- **Chosen Private Offline-Capable Architecture (`ServerSkinSyncService` inside `hiko_core` & `hikoServerSupervisor`):**
+  - Additive SQLite **Schema v10 → v11** adds `skin_sync_enabled`, `skin_sync_port` (default `serverPort + 226`, e.g., `25791`), and per-server random hex `skin_sync_token` to `dedicated_servers`.
+  - When enabled on a managed server, `ServerProcessManager` (running inside headless **`hikoServerSupervisor`** so skin sync survives complete GUI exit and server restarts) binds a lightweight HTTP server strictly to the server's configured network bind address (Localhost / LAN / ZeroTier — never exposed publicly by default):
+    - `GET /csl/{USERNAME}.json` — exact **CustomSkinLoader `CustomSkinAPI`** JSON returning `username`, `skin` (`default` or `slim`), and content-addressed SHA-256 texture hash (ensuring automatic client cache invalidation whenever a skin updates).
+    - `GET /csl/textures/{SHA256}` — serves validated `64×64` PNG bytes with immutable cache headers.
+    - `GET /hiko/v1/extralist` — returns a secret-free CustomSkinLoader `ExtraList` JSON snippet so external launchers running CustomSkinLoader (e.g., Prism Launcher) can also see hikoLauncher players' skins without needing any token.
+    - `GET /hiko/v1/health` — minimal status endpoint.
+    - `PUT` / `DELETE /hiko/v1/skins/{USERNAME}` — constant-time bearer-token authenticated upload/removal endpoints enforcing bounded `2 MiB` PNG validation (`LocalSkinService::validateAndNormalizePng`), Classic/Slim model validation, `ownerAccountId` anti-hijack locking (`403 Forbidden` if another account attempts to overwrite an existing player's skin), per-IP rate limiting, strict path-traversal rejection, orphan texture garbage collection, and persistent disk storage under `<serverRoot>/skin_sync/`.
+  - `LocalSkinService::prepareProfileLaunchSkins(..., multiplayerSkinSyncRootUrl)` automatically writes CustomSkinLoader's loadlist placing the server's `CustomSkinAPI` endpoint ahead of `LocalSkin` for supported Fabric (`26.3`, `1.21.1`), Forge (`1.20.1`), and NeoForge (`1.21.1`) profiles, while keeping `LocalSkin` intact for singleplayer and external servers. `AppState::syncAccountSkinToRunningServers()` publishes skin updates immediately to running servers owned by the user.
 
 ---
 
-## 13. Next Milestones (Milestone 5.0+)
+## 13. Native Backup & Recovery System (`BackupService`, Schema v12, `v0.5.0`)
 
-- **Milestone 5.0+:** Microsoft OAuth device-code authentication, player management UI (`ops.json`/`whitelist.json`/`banned-players.json`), scheduled local server/world backups, and CurseForge live API verification once personal API access is configured.
+- **Additive SQLite Schema (`v11 → v12`):** Adds the `backups` metadata table (`id`, `name`, `scope`, `target_id`, `target_name`, `archive_path`, `sha256`, `size_bytes`, `file_count`, `mc_version`, `loader_type`, `consistent_live`, `notes`, `created_at`) plus `BackupPreferences` and `UpdatePreferences` in settings.
+- **Verified `.hikobackup.zip` Format & 8 Scopes:** Supports Singleplayer World, Client Profile, Dedicated Server (Full / World-Only), Skins & Accounts metadata, Presets, Launcher Settings, SQLite Database Snapshot (WAL-safe `VACUUM INTO` / consistent copy), and Full User-Data Backup.
+- **Explicit Exclusions:** Never backs up shared downloaded Minecraft/loader/Java binaries (`shared/`, `runtime/`, `cache/`) and strictly excludes credentials, OAuth tokens, CurseForge API keys, ZeroTier `authtoken.secret`, and supervisor IPC tokens.
+- **Live Dedicated Server Consistency (`save-off` → `save-all flush` → RAII `save-on`):** When backing up a running server, `BackupService` issues `save-off` and `save-all flush` via `ServerProcessManager` / `hikoServerSupervisor`, waits for the flush confirmation, streams files into a staged archive with disk-space & cancellation checks, computes SHA-256 + `manifest.json`, and guarantees `save-on` runs via an RAII scope guard even on failure or cancellation.
+- **Crash Recovery, Retention & Rollback-Protected Restoration:** Recovers abandoned staging files on startup (`AppState`), enforces configurable retention count and total storage caps, checks unsafe Minecraft world version downgrades via `level.dat` NBT inspection, defaults to non-destructive restore into a new copy/name, and wraps explicit overwrite restores in an automatic pre-restore safety snapshot with full rollback on error.
+
+---
+
+## 14. Secure Automatic Launcher Updates (`LauncherUpdateService`, `v0.5.0`)
+
+- **OpenSSL Ed25519 Signature Verification:** Uses `OpenSSL::Crypto` (`EVP_PKEY_ED25519` / `EVP_DigestVerify`) to verify detached Ed25519 signatures over release manifest JSON and SHA-256 artifact digests. The production public key constant is **intentionally left unconfigured** in source until official release signing infrastructure is provisioned (no production private key ever touches the repository); isolated ephemeral Ed25519 test keypairs verify valid, tampered, wrong-key, downgrade, wrong-OS/arch, and HTTP-rejected cases in Suites 161–162.
+- **Strict Enforcement & Dual-Binary Atomic Swap:** Rejects non-HTTPS release URLs (except explicit loopback test harnesses), version downgrades, mismatched OS/CPU architectures, and corrupted downloads; creates a pre-update SQLite database snapshot; atomically replaces **both** `hikoLauncher` and `hikoServerSupervisor` with backup `.old` binaries; defers installation while any Minecraft client or dedicated server is running; detects package-manager ownership (`/usr/bin`, AppImage read-only squashfs, Flatpak `/app`) and disables self-overwrite cleanly in favor of the OS package manager; and confirms post-update health on next launch with automatic rollback recovery if a new binary fails to start.
+
+---
+
+## 15. Measured Performance Optimization & Reference-Safe Storage Audit (`StorageAuditService`, `v0.5.0`)
+
+- **Lazy UI Construction:** `MainWindow` constructs `HomePlayPage` immediately on startup and defers `ContentBrowserPage`, `LocalServersPage`, and `SettingsPage` instantiation until first navigation (while keeping reactive background `AppState` supervision active). `SettingsPage` lazily builds each of its 15 category sub-pages on demand, eliminating synchronous startup ZeroTier subprocess probes and unnecessary widget allocation. Measured cold startup improved **`MainWindow` construction 4.1× (`385 ms → 94 ms`)**, **`FirstShowTotal` 2.4× (`510 ms → 213 ms`)**, and **initial `VmRSS` by `-21.3%` (`89,628 KB → 70,524 KB`)**.
+- **13-Category Storage Audit & Reference-Safe Cleanup (`StorageAuditService`):** Audits Profiles, Local Servers, Shared Versions, Libraries & Assets, Managed Java Runtimes, Skins, Backups, Modpacks/Presets, Provider/Download/Media Caches, Logs, Staging/Journals, Updates, and SQLite DB. Computes active version references across all profiles and dedicated servers before pruning any unreferenced shared Minecraft version JARs; blocks cleanup targets locked by running games or servers.
+
+---
+
+## 16. Linux Packaging & Distribution (`packaging/`, `v0.5.0`)
+
+- **Portable & Installed Binary Discovery:** `ServerSupervisorClient` resolves `hikoServerSupervisor` next to `hikoLauncher` (supporting local builds, AppImage `$APPDIR/usr/bin`, Arch `/usr/bin`, and Flatpak `/app/bin`) with zero hardcoded personal paths.
+- **Targets Shipped:**
+  - **x86_64 AppImage** (`packaging/appimage/build-appimage.sh`) bundling `hikoLauncher`, `hikoServerSupervisor`, Qt 6 plugins/libraries, `.desktop`, `metainfo.xml`, and PNG `.DirIcon` (built & live-verified via `APPIMAGE_EXTRACT_AND_RUN=1`).
+  - **Arch Linux `PKGBUILD`** (`packaging/arch/PKGBUILD`) installing both executables, `.desktop`, `metainfo.xml`, scalable SVG icon, and `LICENSE` (built locally via `makepkg` & live-verified from extracted `.pkg.tar.zst`).
+  - **AppStream Metadata** (`packaging/linux/org.hikolauncher.hikoLauncher.metainfo.xml`).
+  - **Least-Privilege Flatpak Manifest** (`packaging/flatpak/org.hikolauncher.hikoLauncher.yml` + `packaging/flatpak/README.md`) transparently documenting sandbox limits (e.g., host `zerotier-cli` / `pkexec` elevation and external `~/.minecraft` access).
+
+---
+
+## 17. Upstream Technical References & Attribution
+
+Official **Prism Launcher** (`https://github.com/PrismLauncher/PrismLauncher`, GPL-3.0-only, with MultiMC Apache-2.0 heritage) commits `5c7ad67daa624687dc9a2e798f498af0082216fb`, `19b7e82232d4993633a6075bd77506efec4cf298`, and `da6a4bb22b831e35ef7290f608e6a38c40039c4c` were studied in read-only checkouts (removed after study). Zero Prism credentials, API secrets, or verbatim upstream source files were copied into `hikoLauncher`. Optional in-game local and multiplayer skin rendering integrates with **CustomSkinLoader** (`https://github.com/xfl03/MCCustomSkinLoader`, GPL-3.0-only) using its standard `CustomSkinAPI` and `LocalSkin` protocols.
+
+---
+
+## 18. Post-5.0 Roadmap
+
+- **Future Milestones:** Microsoft OAuth device-code authentication, player management UI (`ops.json`/`whitelist.json`/`banned-players.json`), remote second-peer ZeroTier WAN testing, production Ed25519 release signing key provisioning, Flatpak runtime build verification (`flatpak-builder` + `org.kde.Sdk`), and CurseForge live API verification once personal API access is configured.

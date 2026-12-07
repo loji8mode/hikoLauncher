@@ -133,6 +133,9 @@ int main(int argc, char* argv[]) {
     QCommandLineOption verifyM50AP2Opt("verify-m50a-phase2",
                                        "Run Stage 5.0A live Phase 2 (GUI #2 reconnect, server restart skin persistence & clean shutdown).",
                                        "dir");
+    QCommandLineOption verifyM50FOpt("verify-m50f",
+                                     "Run Stage 5.0F live Minecraft world backup/restore verification & v0.5.0 GUI screenshot capture.",
+                                     "dir");
     QCommandLineOption benchStartupOpt("benchmark-startup",
                                        "Measure cold/warm AppState & MainWindow startup latency and VmRSS then exit cleanly.");
     QCommandLineOption verifySigchldOpt("verify-sigchld",
@@ -151,6 +154,7 @@ int main(int argc, char* argv[]) {
     parser.addOption(verifyM42P2Opt);
     parser.addOption(verifyM50AHostOpt);
     parser.addOption(verifyM50AP2Opt);
+    parser.addOption(verifyM50FOpt);
     parser.addOption(benchStartupOpt);
     parser.addOption(verifySigchldOpt);
     parser.addOption(testManagedJava25Opt);
@@ -4226,6 +4230,12 @@ int main(int argc, char* argv[]) {
         const QString outDir50 = parser.value(verifyM50AP2Opt);
         QDir().mkpath(outDir50);
         QTimer::singleShot(450, [&, outDir50]() { runVerifyM50APhase2(app, state, win, themeManager, outDir50); });
+    }
+
+    if (parser.isSet(verifyM50FOpt)) {
+        const QString outDir50f = parser.value(verifyM50FOpt);
+        QDir().mkpath(outDir50f);
+        QTimer::singleShot(450, [&, outDir50f]() { runVerifyM50F(app, state, win, themeManager, outDir50f); });
     }
 
     return app.exec();

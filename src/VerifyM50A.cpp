@@ -9,6 +9,8 @@
 #include "core/ServerSkinSyncService.h"
 #include "core/ServerSupervisorClient.h"
 #include "mainwindow/MainWindow.h"
+#include "pages/LocalServersPage.h"
+#include "pages/SettingsPage.h"
 #include "theme/ThemeManager.h"
 
 #include <QCoreApplication>
@@ -614,6 +616,199 @@ void runVerifyM50APhase2(QApplication& app,
     state.serverSupervisorClient().shutdownSupervisor(true);
     waitMs(400);
     logM50A(reportPath, "=== STAGE 5.0A PHASE 2 COMPLETE ===");
+    win.forceCloseWithoutPrompt();
+    app.exit(0);
+}
+
+void runVerifyM50F(QApplication& app,
+                   hiko::AppState& state,
+                   hiko::MainWindow& win,
+                   hiko::ThemeManager& themeManager,
+                   const QString& outDir) {
+    win.setSuppressModalPopups(true);
+    QDir().mkpath(outDir);
+    const QString reportPath = outDir + "/verify_m50f_report.txt";
+    QFile::remove(reportPath);
+
+    auto fail = [&](const QString& msg) {
+        logM50A(reportPath, "M50F FAIL: " + msg);
+        state.serverSupervisorClient().shutdownSupervisor(true);
+        win.forceCloseWithoutPrompt();
+        app.exit(1);
+    };
+    auto snap = [&](const QString& name) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 100);
+        waitMs(250);
+        win.grab().save(outDir + "/" + name);
+    };
+
+    state.settings().backgroundHosting.enabled = true;
+    state.settings().backgroundHosting.startSupervisorOnDemand = true;
+    state.settings().backgroundHosting.stopUnusedSupervisorWhenIdle = false;
+    state.saveSettings();
+
+    // Refresh Mojang version manifest
+    {
+        bool mvDone = false;
+        auto c = QObject::connect(&state.versionService(), &hiko::MinecraftVersionService::versionsChanged,
+                                  &app, [&]() { mvDone = true; });
+        state.versionService().refresh(false);
+        waitUntil([&]() { return mvDone || !state.versionService().versions().isEmpty(); }, 25000);
+        QObject::disconnect(c);
+    }
+
+    auto installServerSync = [&](const QString& sid) -> bool {
+        bool done = false, ok = false;
+        QString iErr;
+        auto c = QObject::connect(&state.serverInstaller(), &hiko::ServerInstallerService::installFinished,
+                                  &app, [&](const hiko::ServerInstallResult& r) {
+                                      if (r.serverId == sid) { done = true; ok = r.ok; iErr = r.errorMessage; }
+                                  });
+        QString startErr;
+        if (!state.serverInstaller().startInstall(sid, false, &startErr)) {
+            QObject::disconnect(c);
+            logM50A(reportPath, "Install start failed: " + startErr);
+            return false;
+        }
+        waitUntil([&]() { return done; }, 120000, 150);
+        QObject::disconnect(c);
+        if (!ok) logM50A(reportPath, "Install failed: " + iErr);
+        return ok;
+    };
+
+    // 1. Create, install & start real Vanilla 1.21.4 dedicated server with SkinSync enabled
+    QString err;
+    hiko::DedicatedServerRecord rec;
+    rec.name = "M50F Live Backup Server";
+    rec.mcVersion = "1.21.4";
+    rec.loader = hiko::LoaderType::Vanilla;
+    rec.minRamMb = 512;
+    rec.maxRamMb = 1024;
+    rec.networkMode = hiko::ServerNetworkMode::Localhost;
+    rec.bindAddress = "127.0.0.1";
+    rec.port = 25694;
+    rec.skinSyncEnabled = true;
+    rec.eulaAccepted = true;
+    const QString origId = state.serverRepository().createServer(rec, &err);
+    if (origId.isEmpty()) { fail("Create orig server failed: " + err); return; }
+    const auto* origSrv = state.serverRepository().findById(origId);
+    hiko::ServerConfigService::writeEulaFile(origSrv->runtimeDir, true);
+    writeFlatDaylightServerProps(origSrv->runtimeDir, 25694);
+    if (!installServerSync(origId)) { fail("Install orig Vanilla 1.21.4 failed"); return; }
+
+    if (!state.serverProcessManager().startServer(origId, &err)) { fail("Start orig server failed: " + err); return; }
+    if (!waitUntil([&]() { return state.serverProcessManager().serverState(origId) == hiko::DedicatedServerState::Running; }, 120000, 150)) {
+        fail("Orig Vanilla 1.21.4 server did not reach Running"); return;
+    }
+
+    // 2. Write identifiable in-world progress: place a diamond_block at (0, 101, 0)!
+    state.serverProcessManager().sendCommand(origId, "forceload add 0 0");
+    waitMs(500);
+    state.serverProcessManager().sendCommand(origId, "setblock 0 101 0 minecraft:diamond_block");
+    waitMs(1200);
+    logM50A(reportPath, "Placed identifiable progress block (minecraft:diamond_block at 0,101,0) in live running Vanilla 1.21.4 server");
+
+    // 3. Perform LIVE CONSISTENT SERVER BACKUP (save-off -> save-all flush -> archive -> RAII save-on) (§15, §17)!
+    hiko::BackupCreateRequest bReq;
+    bReq.scope = hiko::BackupScope::DedicatedServer;
+    bReq.targetId = origId;
+    bReq.triggerReason = "manual";
+    bReq.allowLiveServerCoordination = true;
+    const auto bkRes = state.backupService().createBackupSync(bReq);
+    if (!bkRes.ok || !bkRes.record.consistentLive) {
+        fail("Live consistent server backup failed: " + bkRes.errorMessage);
+        return;
+    }
+    const auto verRep = hiko::BackupService::verifyBackupArchive(bkRes.record.archivePath);
+    if (!verRep.valid || !verRep.hasLevelDat) {
+        fail("Live server backup archive verification failed: " + verRep.errorMessage);
+        return;
+    }
+    logM50A(reportPath, QString("PASS: Live consistent server backup verified (%1 files, level.dat=%2, consistentLive=1)")
+                            .arg(verRep.verifiedFiles).arg(verRep.worldVersionName));
+
+    // Capture Stage 5.0 GUI screenshots while live server + backup exist!
+    win.showNormal();
+    win.resize(1320, 820);
+    state.settings().themeMode = hiko::ThemeMode::Dark;
+    state.saveSettings();
+    themeManager.applyTheme(&app, state.settings());
+
+    win.navigateToSettingsCategory(hiko::SettingsPage::CatBackups);
+    snap("m50_04_settings_backups.png");
+    win.navigateToSettingsCategory(hiko::SettingsPage::CatUpdates);
+    snap("m50_05_settings_updates.png");
+    win.navigateToSettingsCategory(hiko::SettingsPage::CatStorage);
+    snap("m50_06_settings_storage_audit.png");
+
+    win.navigateTo(hiko::MainWindow::PageLocalServers);
+    win.localServersPage()->rebuildView();
+    win.localServersPage()->selectServer(origId);
+    win.localServersPage()->selectDetailTab(1); // Configuration (shows Multiplayer Skins sync toggle & active URL!)
+    win.resize(1024, 640);
+    snap("m50_07_server_config_skinsync_1024x640.png");
+    win.resize(1320, 820);
+
+    // 4. Destroy the diamond_block in original server & stop original server
+    state.serverProcessManager().sendCommand(origId, "setblock 0 101 0 minecraft:air");
+    state.serverProcessManager().sendCommand(origId, "save-all flush");
+    waitMs(1500);
+    state.serverProcessManager().stopServer(origId);
+    waitUntil([&]() { return state.serverProcessManager().serverState(origId) == hiko::DedicatedServerState::Stopped; }, 45000, 150);
+
+    // 5. Non-destructively RESTORE backup into a BRAND-NEW independent server & boot it to verify REAL IN-WORLD progress (§17)!
+    hiko::BackupRestoreOptions ro;
+    ro.mode = hiko::BackupRestoreMode::NewIndependentTarget;
+    ro.newTargetName = "M50F Restored World Server";
+    const auto rr = state.backupService().restoreBackupSync(bkRes.record.id, ro);
+    if (!rr.ok || rr.restoredId.isEmpty() || rr.restoredId == origId) {
+        fail("Restore into new independent server failed: " + rr.errorMessage);
+        return;
+    }
+    auto restoredRec = *state.serverRepository().findById(rr.restoredId);
+    restoredRec.port = 25695;
+    restoredRec.eulaAccepted = true;
+    state.serverRepository().updateServer(restoredRec);
+    hiko::ServerConfigService::writeEulaFile(restoredRec.runtimeDir, true);
+    writeFlatDaylightServerProps(restoredRec.runtimeDir, 25695);
+    if (!installServerSync(restoredRec.id)) { fail("Install server.jar on restored server failed"); return; }
+
+    bool verifiedBlockInWorld = false;
+    auto cBlk = QObject::connect(&state.serverProcessManager(), &hiko::ServerProcessManager::consoleLineAdded,
+                                 &app, [&](const QString& sid, const hiko::ServerConsoleLine& line) {
+                                     if (sid == restoredRec.id && line.text.contains("M50F_RESTORED_WORLD_PROGRESS_VERIFIED")) {
+                                         verifiedBlockInWorld = true;
+                                     }
+                                 });
+    if (!state.serverProcessManager().startServer(restoredRec.id, &err)) {
+        QObject::disconnect(cBlk);
+        fail("Start restored server failed: " + err);
+        return;
+    }
+    if (!waitUntil([&]() { return state.serverProcessManager().serverState(restoredRec.id) == hiko::DedicatedServerState::Running; }, 120000, 150)) {
+        QObject::disconnect(cBlk);
+        fail("Restored server did not reach Running state");
+        return;
+    }
+    state.serverProcessManager().sendCommand(restoredRec.id, "forceload add 0 0");
+    waitMs(600);
+    state.serverProcessManager().sendCommand(
+        restoredRec.id, "execute if block 0 101 0 minecraft:diamond_block run say M50F_RESTORED_WORLD_PROGRESS_VERIFIED");
+    waitUntil([&]() { return verifiedBlockInWorld; }, 10000, 100);
+    QObject::disconnect(cBlk);
+
+    if (!verifiedBlockInWorld) {
+        fail("Restored world did NOT contain the expected diamond_block at (0, 101, 0)!");
+        return;
+    }
+    logM50A(reportPath, "PASS: Live restored Minecraft 1.21.4 world verified in-game (minecraft:diamond_block intact at 0,101,0 after original was destroyed)!");
+
+    // Stop restored server & shut down supervisor cleanly
+    state.serverProcessManager().stopServer(restoredRec.id);
+    waitUntil([&]() { return state.serverProcessManager().serverState(restoredRec.id) == hiko::DedicatedServerState::Stopped; }, 45000, 150);
+    state.serverSupervisorClient().shutdownSupervisor(true);
+    waitMs(400);
+    logM50A(reportPath, "=== STAGE 5.0F LIVE WORLD BACKUP/RESTORE & GUI VERIFICATION PASSED ===");
     win.forceCloseWithoutPrompt();
     app.exit(0);
 }

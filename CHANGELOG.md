@@ -1,5 +1,41 @@
 # Changelog
 
+## [0.5.0] — 2026-12-07 — Milestone 5.0: Multiplayer Skin Synchronization, Backups, Signed Updates, Optimization & Linux Distribution
+
+### Added
+- **Multiplayer Local Account Skin Synchronization (`ServerSkinSyncService.h/.cpp`, `LocalSkinService.*`, `ServerProcessManager.*`, `ServerSupervisorDaemon.*`, `AppState.*`, `ServerNetworkDialogs.*`, `LocalServersPage.*`, `CreateServerWizard.*`, SQLite Schema v11):**
+  - Added additive transactional SQLite **schema v10 → v11** migration adding `skin_sync_enabled`, `skin_sync_port`, and per-server random `skin_sync_token` to `dedicated_servers` while preserving all existing data.
+  - Built widget-free per-server **`ServerSkinSyncService`** hosted inside `ServerProcessManager` / headless **`hikoServerSupervisor`** (surviving GUI exit and server restarts), bound strictly to the server's configured network address (Localhost / LAN / ZeroTier — never publicly exposed by default), implementing CustomSkinLoader's exact `CustomSkinAPI` (`GET /csl/{USERNAME}.json`, `GET /csl/textures/{SHA256}`), secret-free `GET /hiko/v1/extralist` for external compatible launchers, `GET /hiko/v1/health`, and token-authenticated `PUT`/`DELETE /hiko/v1/skins/{USERNAME}` with constant-time token checks, `ownerAccountId` anti-hijack locking (`403`), bounded `2 MiB` PNG validation, Classic/Slim metadata preservation, per-IP rate limiting, path-traversal protection, orphan texture GC, and persistent `<serverRoot>/skin_sync/` storage.
+  - Wired `LocalSkinService::prepareProfileLaunchSkins(..., multiplayerSkinSyncRootUrl)` to configure CustomSkinLoader with the server's `CustomSkinAPI` endpoint ahead of `LocalSkin`, plus immediate live skin republishing (`AppState::syncAccountSkinToRunningServers()`) and explicit UI configuration in `CreateServerWizard`, `LocalServersPage`, and `ServerInvitationDialog` (`Share...`).
+  - Documented unmodified Vanilla observer limitations honestly (`authlib` enforces Mojang RSA signatures and `*.minecraft.net` URLs).
+- **Native Backup & Recovery System (`BackupService.h/.cpp`, `SettingsPage.cpp`, `AppState.*`, SQLite Schema v12):**
+  - Added additive transactional SQLite **schema v11 → v12** migration adding the `backups` table plus `BackupPreferences` and `UpdatePreferences`.
+  - Built widget-free `.hikobackup.zip` engine supporting 8 scopes (Singleplayer World, Client Profile, Dedicated Server Full/World-Only, Skins & Accounts metadata, Presets, Launcher Settings, WAL-safe SQLite DB Snapshot, and Full User Data) while strictly excluding shared downloaded binaries and all credentials/tokens/API keys/ZeroTier secrets.
+  - Implemented live dedicated server consistent backup (`save-off` → `save-all flush` → staged archive → guaranteed RAII `save-on`), SHA-256 archive integrity verification, disk-space & cancellation checks, startup crash recovery, configurable retention count and total storage caps, unsafe Minecraft world downgrade guards (`level.dat` NBT), non-destructive default restoration, rollback-protected overwrite restoration, and a real **Settings → Backups** management UI.
+- **Secure Automatic Launcher Updates (`LauncherUpdateService.h/.cpp`, `src/main.cpp`, `AppState.*`, `SettingsPage.cpp`):**
+  - Linked `OpenSSL::Crypto` into `hiko_core` and implemented `EVP_PKEY` Ed25519 manifest & SHA-256 artifact signature verification (production signing key intentionally left unconfigured until official release signing infrastructure exists; isolated ephemeral test keypairs used in automated tests).
+  - Enforced HTTPS URLs, version downgrade blocking, OS/architecture matching, pre-update SQLite DB snapshot, atomic dual-binary (`hikoLauncher` + `hikoServerSupervisor`) swap with rollback backup, running-game/server update deferral, package-manager ownership detection (`/usr/bin`, AppImage, Flatpak), pre-GUI apply/re-exec in `src/main.cpp`, post-update health confirmation/rollback on startup, and a real **Settings → Updates** UI.
+- **Measured Performance Optimization & Reference-Safe Storage Audit (`MainWindow.*`, `SettingsPage.*`, `StorageAuditService.h/.cpp`):**
+  - Implemented lazy construction for secondary tabs (`ContentBrowserPage`, `LocalServersPage`, `SettingsPage`) and all 15 Settings sub-pages, eliminating synchronous startup ZeroTier probes and reducing cold `MainWindow` construction **4.1× (`385 ms → 94 ms`)**, cold `FirstShowTotal` **2.4× (`510 ms → 213 ms`)**, and initial `VmRSS` by **`-21.3%` (`89,628 KB → 70,524 KB`)**.
+  - Built widget-free 13-category **`StorageAuditService`** and wired **Settings → Storage** with live breakdown and reference-safe cache/staging/unreferenced-shared-version cleanup respecting running locks.
+- **Linux Packaging & Distribution (`packaging/`):**
+  - Bumped active application version to **`0.5.0`** across `CMakeLists.txt` and `src/`.
+  - Added [`packaging/appimage/build-appimage.sh`](packaging/appimage/build-appimage.sh), [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD), [`packaging/linux/org.hikolauncher.hikoLauncher.metainfo.xml`](packaging/linux/org.hikolauncher.hikoLauncher.metainfo.xml), [`packaging/flatpak/org.hikolauncher.hikoLauncher.yml`](packaging/flatpak/org.hikolauncher.hikoLauncher.yml), and [`packaging/flatpak/README.md`](packaging/flatpak/README.md).
+- **Automated Tests & Live Verification Harnesses (`tests/test_models.cpp`, `src/VerifyM50A.h/.cpp`):**
+  - Expanded automated suite from 150 to **165 suites** (`0` compiler warnings, `0` runtime warnings).
+  - Added `--verify-m50a`, `--verify-m50f`, and `--benchmark-startup` runners.
+
+### Fixed
+- Fixed 3 literal `&&` strings in non-mnemonic `QLabel` titles (`Backups && Recovery`, `Storage && Cleanup`, `Disk Usage && Cleanup`) in `src/pages/SettingsPage.cpp` caught during Stage 5.0F screenshot inspection.
+- Updated `packaging/appimage/build-appimage.sh` to convert the SVG application icon to a `256×256` PNG `.DirIcon` when `rsvg-convert` or `magick` is present.
+
+### Verified Live (Arch Linux / KohikoDE — 7 New Visually Inspected Screenshots)
+- **Live Two-Client Mutual Skin Visibility (`--verify-m50a`):** Two independent Minecraft `26.3` Fabric clients (`HikoSkinA` Classic Magenta/Gold, `HikoSkinB` Slim Cyan/Lime) joined a background Fabric `26.3` server in `hikoServerSupervisor` with `ServerSkinSyncService`; captured genuine native F2 screenshots showing mutual Classic & Slim skins (`m50a_01`, `m50a_02`), live SHA-256 skin update to Bright Red/White visible to Player B (`m50a_03`), headless survival across complete GUI #1 termination, and persisted skins surviving full server restart.
+- **Live Consistent Server Backup & Restored World (`--verify-m50f`):** Placed `minecraft:diamond_block` in live Vanilla `1.21.4` server, created verified live consistent backup (`consistentLive=1`, `save-off`/`save-all flush`/RAII `save-on`, `22` files), destroyed the original block, restored into a new server, and confirmed `/execute if block 0 101 0 minecraft:diamond_block` passed in-world.
+- **Real Linux Packages Built & Live-Executed:** Built and ran **`hikoLauncher-0.5.0-x86_64.AppImage`** (`121 MB`, via `APPIMAGE_EXTRACT_AND_RUN=1`) and **`hikolauncher-0.5.0-1-x86_64.pkg.tar.zst`** (`3.2 MB`, native `makepkg`) passing `--benchmark-startup`, `--verify-tray-notray`, and `--verify-sigchld`.
+- Independently extracted `archives/hikoLauncher-milestone5.0-src.tar.gz` into a clean temporary directory and verified full clean CMake/Ninja build (0 warnings, both binaries) and `165/165` passing automated tests.
+- Archived all 7 verified `v0.5.0` screenshots in `archives/screenshots-m5.0/` and built Linux packages in `archives/packages-m5.0/`.
+
 ## [0.4.2] — 2026-12-07 — Milestone 4.2: ZeroTier Networking, Persistent Background Hosting & Real-Time Resource Monitoring
 
 ### Added

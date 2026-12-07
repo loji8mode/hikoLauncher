@@ -1562,7 +1562,7 @@ QWidget* SettingsPage::buildBackupsPage() {
     retLay->addWidget(retSpin);
     retLay->addWidget(maxMbSpin);
     retLay->addStretch();
-    sec->addRow("Retention && Storage Cap", "Prunes oldest archives only after new backup verifies intact.", retRow);
+    sec->addRow("Retention & Storage Cap", "Prunes oldest archives only after new backup verifies intact.", retRow);
 
     auto* trigBox = new QWidget(sec);
     auto* trigLay = new QHBoxLayout(trigBox);
@@ -1586,7 +1586,7 @@ QWidget* SettingsPage::buildBackupsPage() {
     lay->addWidget(sec);
 
     auto* mgrSec = new SettingsSection(
-        "Create, Verify && Restore Backups",
+        "Create, Verify & Restore Backups",
         "Running dedicated servers automatically coordinate save-off → save-all flush → archive → save-on. Restoration creates a new copy by default.",
         w);
 
@@ -1925,7 +1925,7 @@ QWidget* SettingsPage::buildStoragePage() {
 
     // Reference-Safe Launcher Storage Breakdown & Cleanup (Milestone 5.0D, §25)
     auto* auditSec = new SettingsSection(
-        "Managed Storage Usage && Reference-Safe Cleanup (Milestone 5.0)",
+        "Managed Storage Usage & Reference-Safe Cleanup (Milestone 5.0)",
         "Audits all 13 launcher-managed categories. Cleanup never removes files referenced by active profiles/servers or personal worlds, skins, or backups.",
         w);
 

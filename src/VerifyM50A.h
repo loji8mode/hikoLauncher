@@ -22,3 +22,12 @@ void runVerifyM50APhase2(QApplication& app,
                          hiko::MainWindow& win,
                          hiko::ThemeManager& themeManager,
                          const QString& outDir);
+
+// Stage 5.0F live real-world Minecraft server backup (save-off/save-all flush/save-on)
+// + non-destructive restore into independent server + live in-world progress verification
+// + v0.5.0 GUI screenshot capture (§17, §34).
+void runVerifyM50F(QApplication& app,
+                   hiko::AppState& state,
+                   hiko::MainWindow& win,
+                   hiko::ThemeManager& themeManager,
+                   const QString& outDir);
