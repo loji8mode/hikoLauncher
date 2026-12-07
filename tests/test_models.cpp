@@ -4659,6 +4659,10 @@ versionRange="[1.21.1,1.21.2)"
     {
         // Note: Test in-process POSIX disposition & signal mask normalization + verify QProcess works after
 #if defined(__unix__) || defined(__linux__)
+        // Save Qt/sanitizer SIGCHLD disposition before mutating it in-process so subsequent QProcess tests remain unaffected
+        struct sigaction savedChldAct {};
+        ::sigaction(SIGCHLD, nullptr, &savedChldAct);
+
         // 85a. Simulate inherited SIGCHLD=SIG_IGN
         struct sigaction ignAct {};
         sigemptyset(&ignAct.sa_mask);
@@ -4707,6 +4711,7 @@ versionRange="[1.21.1,1.21.2)"
         ::pthread_sigmask(SIG_SETMASK, nullptr, &curMask);
         CHECK(sigismember(&curMask, SIGUSR1) == 1, "Unrelated signal SIGUSR1 mask preserved untouched");
         ::pthread_sigmask(SIG_UNBLOCK, &usrSet, nullptr);
+        ::sigaction(SIGCHLD, &savedChldAct, nullptr);
 #endif
     }
 
