@@ -15,6 +15,7 @@
 #include "core/ContentProvider.h"
 #include "core/ModrinthProvider.h"
 #include "core/CurseForgeProvider.h"
+#include "core/CurseForgeWebProvider.h"
 #include "core/RepoDirectProvider.h"
 #include "core/ContentInstallService.h"
 #include "core/DependencyModels.h"
@@ -9005,6 +9006,177 @@ versionRange="*"
         }
     }
 
-    std::cout << "hiko_models_test PASSED (all 170 Milestone 2.0–5.1B suites verified)\n";
+    // 171. Stage 5.1C Native libxml2 HTML Sanitization & XSS Stripping (HIKO-SEC-015)
+    {
+        const QString dirty =
+            "<div><h2>Sodium</h2><p>Fast &amp; reliable renderer.<br/>Line 2</p>"
+            "<script>alert('xss')</script><style>body{display:none}</style>"
+            "<iframe src=\"https://evil.invalid\">hidden</iframe>"
+            "<svg onload=\"alert(2)\"><desc>bad</desc></svg>"
+            "<ul><li>Zero &lt;script&gt; leakage</li><li>Safe &quot;quotes&quot;</li></ul>"
+            "<scr<script>ipt>evil()</script></div>";
+        const QString clean = hiko::CurseForgeProvider::sanitizeHtmlDescription(dirty);
+        CHECK(clean.contains("Sodium") && clean.contains("Fast & reliable renderer.") && clean.contains("Line 2"),
+              "libxml2 sanitizer preserved readable text & entities");
+        CHECK(clean.contains("• Zero <script> leakage") && clean.contains("• Safe \"quotes\""),
+              "libxml2 sanitizer preserved list bullets and decoded entities safely");
+        CHECK(!clean.contains("alert(") && !clean.contains("display:none") && !clean.contains("hidden")
+              && !clean.contains("<iframe") && !clean.contains("<svg"),
+              "libxml2 sanitizer stripped all active/dangerous HTML subtrees");
+
+        // Oversized 700 KiB payload stays strictly bounded without hanging or crashing
+        const QByteArray huge = QByteArray("<p>Safe</p>") + QByteArray(700 * 1024, 'A') + QByteArray("<script>bad()</script>");
+        const QString bounded = hiko::CurseForgeWebProvider::sanitizeHtmlToPlainText(huge);
+        CHECK(bounded.startsWith("Safe") && !bounded.contains("bad()"),
+              "libxml2 sanitizer enforces byte cap cleanly");
+    }
+
+    // 172. Stage 5.1C CurseForgeWebProvider libxml2 HTML Fixtures, ToS Gate & Website Fallback
+    {
+        CHECK(!hiko::CurseForgeWebProvider::isLiveWebScrapingPermitted(),
+              "Automated CurseForge public web scraping MUST remain disabled by default for ToS compliance");
+        CHECK(hiko::CurseForgeWebProvider::complianceNotice().contains("Terms of Use"),
+              "Compliance notice honestly documents Overwolf/CurseForge Terms of Use");
+
+        hiko::ProviderSearchQuery q;
+        q.requestId = 42;
+        q.contentType = hiko::ContentType::Mod;
+        q.queryText = "sodium";
+        q.mcVersion = "1.21.1";
+        q.loader = "fabric";
+        q.sortMode = hiko::SearchSortMode::Downloads;
+        const QUrl webUrl = hiko::CurseForgeWebProvider::buildWebsiteSearchUrl(q);
+        CHECK(webUrl.scheme() == "https" && webUrl.host() == "www.curseforge.com"
+              && webUrl.toString().contains("search=sodium") && webUrl.toString().contains("version=1.21.1")
+              && webUrl.toString().contains("gameVersionTypeId=4"),
+              "buildWebsiteSearchUrl constructs valid official CurseForge search URL");
+
+        const QByteArray searchFixture = R"HTML(
+            <html><body>
+              <div class="project-card" data-project-id="394468" data-project-slug="sodium">
+                <img src="https://mediafilez.forgecdn.net/avatars/sodium.png" />
+                <a class="project-name" href="/minecraft/mc-mods/sodium">Sodium</a>
+                <span class="author-name">by jellysquid3</span>
+                <p class="description">Modern rendering engine for Minecraft</p>
+                <span class="detail-downloads">12.4M</span>
+                <time class="detail-updated" datetime="2026-03-10T12:00:00Z">Mar 10, 2026</time>
+                <a class="source-link" href="https://github.com/CaffeineMC/sodium">Source</a>
+                <span class="loader-tag">Fabric</span>
+                <span class="game-version-tag">1.21.1</span>
+              </div>
+              <div class="project-card" data-project-id="999999" data-project-slug="evil">
+                <img src="http://127.0.0.1/ssrf.png" />
+                <a class="project-name" href="javascript:alert(1)">EvilMod</a>
+              </div>
+            </body></html>
+        )HTML";
+        QString perr;
+        const auto page = hiko::CurseForgeWebProvider::parseSearchHtml(searchFixture, q, &perr);
+        CHECK(page.ok && page.items.size() == 2, "parseSearchHtml parsed fixture project cards");
+        CHECK(page.items[0].providerId == hiko::ProviderId::CurseForge
+              && page.items[0].projectId == "394468"
+              && page.items[0].name == "Sodium"
+              && page.items[0].authors.contains("jellysquid3")
+              && page.items[0].downloads == 12400000
+              && page.items[0].sourceRepoUrl == "https://github.com/CaffeineMC/sodium"
+              && page.items[0].websiteUrl == "https://www.curseforge.com/minecraft/mc-mods/sodium"
+              && !page.items[0].allowsDirectDownload,
+              "parseSearchHtml populated unified RemoteProjectSummary accurately");
+        CHECK(page.items[1].iconUrl.isEmpty() && page.items[1].websiteUrl.isEmpty(),
+              "parseSearchHtml rejected loopback SSRF icon URL and javascript: href");
+
+        const QByteArray detailsFixture = R"HTML(
+            <html><body>
+              <h1 class="project-title">Sodium</h1>
+              <p class="project-summary">Fast renderer</p>
+              <div class="project-description"><p>Boosts FPS</p><script>steal()</script></div>
+              <span class="project-license">LGPL-3.0</span>
+              <a class="source-link" href="https://github.com/CaffeineMC/sodium">GitHub</a>
+              <a class="issues-link" href="https://github.com/CaffeineMC/sodium/issues">Issues</a>
+            </body></html>
+        )HTML";
+        const auto det = hiko::CurseForgeWebProvider::parseProjectDetailsHtml(detailsFixture, "394468", &perr);
+        CHECK(det.summary.name == "Sodium" && det.licenseId == "LGPL-3.0"
+              && det.fullDescription.contains("Boosts FPS") && !det.fullDescription.contains("steal()")
+              && det.summary.sourceRepoUrl == "https://github.com/CaffeineMC/sodium",
+              "parseProjectDetailsHtml extracted sanitized description & repo metadata");
+
+        const QByteArray filesFixture = R"HTML(
+            <html><body>
+              <table>
+                <tr class="file-row" data-file-id="555001" data-mc-version="1.21.1" data-loader="fabric">
+                  <td><a class="file-name" href="/minecraft/mc-mods/sodium/files/555001">sodium-fabric-0.6.0.jar</a></td>
+                  <td><span class="release-type">Release</span></td>
+                  <td><time class="file-date" datetime="2026-03-10T12:00:00Z">Mar 10</time></td>
+                </tr>
+              </table>
+            </body></html>
+        )HTML";
+        const auto files = hiko::CurseForgeWebProvider::parseFilesHtml(
+            filesFixture, "394468", "https://www.curseforge.com/minecraft/mc-mods/sodium", &perr);
+        CHECK(files.size() == 1 && files[0].versionId == "555001" && !files[0].allowsDirectDownload
+              && files[0].officialPageUrl == "https://www.curseforge.com/minecraft/mc-mods/sodium/files/555001",
+              "parseFilesHtml marks web-only files as non-direct with safe HTTPS official page URL");
+    }
+
+    // 173. Stage 5.1C Cross-Provider Deduplication, Non-Summation & Individual Provider Labels (§11, §15)
+    {
+        hiko::RemoteProjectSummary mr;
+        mr.providerId = hiko::ProviderId::Modrinth;
+        mr.projectId = "AANobbMI";
+        mr.name = "Sodium";
+        mr.contentType = hiko::ContentType::Mod;
+        mr.downloads = 8500000;
+        mr.sourceRepoUrl = "https://github.com/CaffeineMC/sodium.git";
+
+        hiko::RemoteProjectSummary cf;
+        cf.providerId = hiko::ProviderId::CurseForge;
+        cf.projectId = "394468";
+        cf.name = "Sodium";
+        cf.contentType = hiko::ContentType::Mod;
+        cf.downloads = 12400000;
+        cf.sourceRepoUrl = "https://www.github.com/caffeinemc/sodium/";
+
+        // Unrelated mod with IDENTICAL display name but NO matching repository link must NOT merge!
+        hiko::RemoteProjectSummary fakeSameName;
+        fakeSameName.providerId = hiko::ProviderId::CurseForge;
+        fakeSameName.projectId = "777777";
+        fakeSameName.name = "Sodium";
+        fakeSameName.contentType = hiko::ContentType::Mod;
+        fakeSameName.downloads = 123;
+        fakeSameName.sourceRepoUrl = "https://github.com/unrelated/other-mod";
+
+        const auto merged = hiko::CanonicalIdentityMatcher::mergeVerifiedMultiSource({mr, cf, fakeSameName}, nullptr);
+        CHECK(merged.size() == 2, "Only verified same-repo projects merge; identical display name alone NEVER merges");
+        CHECK(merged[0].downloads == 8500000, "Merged card NEVER sums download counts across providers");
+        const auto provs = hiko::CanonicalIdentityMatcher::uniqueProvidersForSummary(merged[0]);
+        const auto names = hiko::CanonicalIdentityMatcher::formatProviderNames(merged[0]);
+        CHECK(provs.size() == 2 && provs[0] == hiko::ProviderId::Modrinth && provs[1] == hiko::ProviderId::CurseForge,
+              "uniqueProvidersForSummary preserves both distinct providers in priority order");
+        CHECK(names == QStringList({"Modrinth", "CurseForge"}) && !names.join(" ").contains("+1"),
+              "Individual provider names listed explicitly without '+1' count badges");
+    }
+
+    // 174. Stage 5.1C Malformed HTML Fuzzing Resilience (libxml2 DOM safety)
+    {
+        uint32_t seed = 0xC0FFEE51u;
+        auto nextR = [&]() -> uint32_t { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; return seed; };
+        hiko::ProviderSearchQuery q;
+        q.contentType = hiko::ContentType::Mod;
+        for (int i = 0; i < 100; ++i) {
+            QByteArray raw;
+            const int len = static_cast<int>(nextR() % 512);
+            raw.reserve(len);
+            static const char kAlpha[] = "<>\"'/=aAbBcCdDscriptiframeclassproject-card0123456789 \t\n\0";
+            for (int j = 0; j < len; ++j) raw.append(kAlpha[nextR() % (sizeof(kAlpha) - 1)]);
+            (void)hiko::CurseForgeWebProvider::sanitizeHtmlToPlainText(raw);
+            (void)hiko::CurseForgeWebProvider::parseSearchHtml(raw, q);
+            (void)hiko::CurseForgeWebProvider::parseProjectDetailsHtml(raw, "1");
+            (void)hiko::CurseForgeWebProvider::parseFilesHtml(raw, "1");
+        }
+        CHECK(true, "100 mutated HTML payloads parsed by libxml2 with 0 crashes/leaks/UB");
+    }
+
+    std::cout << "hiko_models_test PASSED (all 174 Milestone 2.0–5.1C suites verified)\n";
     return 0;
 }

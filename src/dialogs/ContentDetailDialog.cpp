@@ -79,10 +79,12 @@ ContentDetailDialog::ContentDetailDialog(const RemoteProjectSummary& summary,
     rightCol->setSpacing(6);
     m_sourceCombo = new QComboBox(hdrCard);
     m_sourceCombo->setMinimumWidth(190);
-    m_sourceCombo->addItem(QString("%1 (Primary)").arg(providerDisplayName(summary.providerId)),
+    m_sourceCombo->addItem(QIcon(IconFactory::providerIcon(summary.providerId, 14)),
+                           QString("%1 (Primary)").arg(providerDisplayName(summary.providerId)),
                            QVariantList{static_cast<int>(summary.providerId), summary.projectId});
     for (const auto& alt : summary.alternateSources) {
-        m_sourceCombo->addItem(QString("%1 (Verified: %2)").arg(providerDisplayName(alt.providerId), alt.evidenceType),
+        m_sourceCombo->addItem(QIcon(IconFactory::providerIcon(alt.providerId, 14)),
+                               QString("%1 (Verified: %2)").arg(providerDisplayName(alt.providerId), alt.evidenceType),
                                QVariantList{static_cast<int>(alt.providerId), alt.projectId});
     }
     m_sourceCombo->setEnabled(m_sourceCombo->count() > 1);

@@ -80,6 +80,11 @@ public:
     // identical normalized upstream repository URL). Preserves provider-specific releases & order.
     static QVector<RemoteProjectSummary> mergeVerifiedMultiSource(const QVector<RemoteProjectSummary>& items,
                                                                   ProviderCache* cache = nullptr);
+
+    // Returns the unique ordered list of providers backing a unified project card (primary first,
+    // followed by each distinct alternateSource provider — never collapses into "+N" count badges).
+    static QVector<ProviderId> uniqueProvidersForSummary(const RemoteProjectSummary& item);
+    static QStringList formatProviderNames(const RemoteProjectSummary& item);
 };
 
 // Centralized typed registry managing all live & roadmap content providers,

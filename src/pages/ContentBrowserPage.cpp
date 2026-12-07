@@ -1,4 +1,5 @@
 #include "ContentBrowserPage.h"
+#include "../core/CurseForgeWebProvider.h"
 #include "../core/DirectoryOpener.h"
 #include "../core/MissingDependencyService.h"
 #include "../dialogs/ContentDetailDialog.h"
@@ -15,6 +16,7 @@
 #include "../widgets/IconFactory.h"
 
 #include <QAbstractItemView>
+#include <QDesktopServices>
 #include <QDialog>
 #include <QDragEnterEvent>
 #include <QDropEvent>
@@ -289,14 +291,29 @@ ContentBrowserPage::ContentBrowserPage(AppState* state, QWidget* parent)
     searchRow->addWidget(m_refreshSearchBtn);
     browseLay->addLayout(searchRow);
 
-    // Dynamic status banner (offline / cache / rate limit / filter override notices)
+    // Dynamic status banner (offline / cache / rate limit / filter override / CurseForge web fallback)
     m_bannerFrame = new QFrame(browsePane);
     m_bannerFrame->setObjectName("BannerInfo");
     auto* dnLay = new QHBoxLayout(m_bannerFrame);
     dnLay->setContentsMargins(10, 6, 10, 6);
+    dnLay->setSpacing(8);
     m_bannerLabel = new QLabel(m_bannerFrame);
     m_bannerLabel->setWordWrap(true);
-    dnLay->addWidget(m_bannerLabel);
+    dnLay->addWidget(m_bannerLabel, 1);
+    m_openCfWebBtn = new QPushButton(QIcon(IconFactory::providerIcon(ProviderId::CurseForge, 14)),
+                                     "Search CurseForge Web", m_bannerFrame);
+    m_openCfWebBtn->setObjectName("MiniBtn");
+    m_openCfWebBtn->setCursor(Qt::PointingHandCursor);
+    m_openCfWebBtn->setToolTip("Open this filtered search on CurseForge.com in your browser, then import downloaded files via + Add");
+    m_openCfWebBtn->setVisible(false);
+    connect(m_openCfWebBtn, &QPushButton::clicked, this, [this]() {
+        const QUrl webUrl = CurseForgeWebProvider::buildWebsiteSearchUrl(buildCurrentQuery(0, false));
+        if (!QDesktopServices::openUrl(webUrl)) {
+            QMessageBox::warning(this, "Open CurseForge Website",
+                                 "Could not launch your web browser for:\n" + webUrl.toString());
+        }
+    });
+    dnLay->addWidget(m_openCfWebBtn, 0, Qt::AlignVCenter);
     m_bannerFrame->setVisible(false);
     browseLay->addWidget(m_bannerFrame);
 
@@ -955,7 +972,7 @@ void ContentBrowserPage::rebuildSourceCombo() {
         } else if (!d.userEnabled) {
             label += " (Disabled)";
         }
-        m_sourceCombo->addItem(label, static_cast<int>(d.id));
+        m_sourceCombo->addItem(QIcon(IconFactory::providerIcon(d.id, 14)), label, static_cast<int>(d.id));
         if (static_cast<int>(d.id) == prevVal) restoreIdx = m_sourceCombo->count() - 1;
     }
     m_sourceCombo->setCurrentIndex(restoreIdx);
@@ -1089,6 +1106,16 @@ void ContentBrowserPage::updateBannerNotice() {
         parts << QString("<b>Filter Override Active:</b> Search filters (%1 / %2) differ from destination profile <b>%3</b> (%4 • %5).")
                      .arg(m_filterMcVer.toHtmlEscaped(), m_filterLoader.toHtmlEscaped(),
                           prof->name.toHtmlEscaped(), prof->mcVersion.toHtmlEscaped(), loaderName(prof->loader));
+    }
+
+    const bool cfNoKey = !m_state->providerRegistry().hasCurseForgeApiKey();
+    const bool cfSelected = (m_sourceCombo && m_sourceCombo->currentData().toInt() == static_cast<int>(ProviderId::CurseForge));
+    if (cfSelected && cfNoKey) {
+        parts << "<b>CurseForge:</b> Live API search requires a personal API key in Settings -> Content Sources (ToS compliance). "
+                 "You can also search directly on CurseForge.com and import downloaded files with <b>+ Add</b>.";
+    }
+    if (m_openCfWebBtn) {
+        m_openCfWebBtn->setVisible(cfNoKey && (cfSelected || !parts.isEmpty()));
     }
 
     if (parts.isEmpty()) {
@@ -1327,10 +1354,31 @@ void ContentBrowserPage::renderAvailableCards() {
         titleRow->addWidget(nameBtn);
         titleRow->addWidget(authLbl);
 
-        const QString provText = p.alternateSources.isEmpty()
-                                     ? providerDisplayName(p.providerId)
-                                     : QString("%1 +%2").arg(providerDisplayName(p.providerId)).arg(p.alternateSources.size());
-        titleRow->addWidget(new Badge(provText, BadgeTone::Info, card));
+        // Stage 5.1C (§11): Individual compact [Icon] Name provider badges (never "Modrinth +1" counts)
+        const auto providers = CanonicalIdentityMatcher::uniqueProvidersForSummary(p);
+        for (ProviderId pid : providers) {
+            auto* provPill = new QFrame(card);
+            provPill->setObjectName("ProviderPill");
+            provPill->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
+            const QColor acc = IconFactory::providerAccentColor(pid);
+            const QString bgRgba = QString("rgba(%1,%2,%3,28)").arg(acc.red()).arg(acc.green()).arg(acc.blue());
+            const QString bdRgba = QString("rgba(%1,%2,%3,120)").arg(acc.red()).arg(acc.green()).arg(acc.blue());
+            provPill->setStyleSheet(
+                QString("QFrame#ProviderPill { background: %1; border: 1px solid %2; border-radius: 6px; }")
+                    .arg(bgRgba, bdRgba));
+            auto* pLay = new QHBoxLayout(provPill);
+            pLay->setContentsMargins(5, 1, 6, 1);
+            pLay->setSpacing(4);
+            auto* pIco = new QLabel(provPill);
+            pIco->setPixmap(IconFactory::providerIcon(pid, 13));
+            pIco->setFixedSize(13, 13);
+            pIco->setStyleSheet("background: transparent; border: none;");
+            auto* pName = new QLabel(providerDisplayName(pid), provPill);
+            pName->setStyleSheet("background: transparent; border: none; font-size: 11px; font-weight: 600;");
+            pLay->addWidget(pIco);
+            pLay->addWidget(pName);
+            titleRow->addWidget(provPill);
+        }
         if (!p.allowsDirectDownload) {
             titleRow->addWidget(new Badge("External Only", BadgeTone::Warning, card));
         }
@@ -1345,7 +1393,7 @@ void ContentBrowserPage::renderAvailableCards() {
         auto* metaRow = new QHBoxLayout();
         metaRow->setSpacing(6);
         if (isModpackTab) {
-            metaRow->addWidget(new Badge("Modpack (M3.2)", BadgeTone::Pink, card));
+            metaRow->addWidget(new Badge("Modpack", BadgeTone::Pink, card));
         } else if (installed) {
             const QString verTag = installedVer.isEmpty() ? "Installed" : ("Installed " + installedVer);
             metaRow->addWidget(new Badge(verTag, BadgeTone::Green, card));

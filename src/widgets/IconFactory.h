@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../core/ContentProviderModels.h"
 #include "../core/Models.h"
 #include <QColor>
 #include <QIcon>
@@ -27,6 +28,8 @@ public:
     static QPixmap worldIconPixmap(const InstalledWorldItem& world, int size = 32);
     static QPixmap navIcon(const QString& key, const QColor& color, int size = 18);
     static QPixmap statusDot(const QColor& color, int size = 10);
+    static QColor providerAccentColor(ProviderId provider);
+    static QPixmap providerIcon(ProviderId provider, int size = 14);
 };
 
 } // namespace hiko

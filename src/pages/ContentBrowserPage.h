@@ -103,6 +103,7 @@ private:
     QLabel* m_statusLabel = nullptr;
     QFrame* m_bannerFrame = nullptr;
     QLabel* m_bannerLabel = nullptr;
+    QPushButton* m_openCfWebBtn = nullptr;
     QVBoxLayout* m_cardsLay = nullptr;
 
     // Right Installed Content Panel (independent category, real InstalledContentService)

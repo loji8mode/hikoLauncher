@@ -111,6 +111,25 @@ QVector<RemoteProjectSummary> CanonicalIdentityMatcher::mergeVerifiedMultiSource
     return merged;
 }
 
+QVector<ProviderId> CanonicalIdentityMatcher::uniqueProvidersForSummary(const RemoteProjectSummary& item) {
+    QVector<ProviderId> result;
+    result.push_back(item.providerId);
+    for (const auto& alt : item.alternateSources) {
+        if (!result.contains(alt.providerId)) {
+            result.push_back(alt.providerId);
+        }
+    }
+    return result;
+}
+
+QStringList CanonicalIdentityMatcher::formatProviderNames(const RemoteProjectSummary& item) {
+    QStringList names;
+    for (ProviderId pid : uniqueProvidersForSummary(item)) {
+        names.push_back(providerDisplayName(pid));
+    }
+    return names;
+}
+
 // ================= ContentProviderRegistry =================
 
 ContentProviderRegistry::ContentProviderRegistry(const DataPaths* paths,

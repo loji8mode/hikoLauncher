@@ -1,4 +1,5 @@
 #include "CurseForgeProvider.h"
+#include "CurseForgeWebProvider.h"
 
 #include <QDateTime>
 #include <QElapsedTimer>
@@ -223,22 +224,8 @@ QUrl CurseForgeProvider::buildFilesUrl(const QString& modId,
 }
 
 QString CurseForgeProvider::sanitizeHtmlDescription(const QString& rawHtml) {
-    QString text = rawHtml;
-    // Strip <script>, <style>, <iframe> blocks completely (zero active web content)
-    text.remove(QRegularExpression("<(script|style|iframe)[^>]*>.*?</\\1>",
-                                   QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption));
-    text.replace(QRegularExpression("<br\\s*/?>", QRegularExpression::CaseInsensitiveOption), "\n");
-    text.replace(QRegularExpression("</(p|div|li|h[1-6])>", QRegularExpression::CaseInsensitiveOption), "\n");
-    text.replace(QRegularExpression("<li[^>]*>", QRegularExpression::CaseInsensitiveOption), "• ");
-    text.remove(QRegularExpression("<[^>]+>"));
-    text.replace("&nbsp;", " ");
-    text.replace("&amp;", "&");
-    text.replace("&lt;", "<");
-    text.replace("&gt;", ">");
-    text.replace("&quot;", "\"");
-    text.replace("&#39;", "'");
-    text.replace(QRegularExpression("\n{3,}"), "\n\n");
-    return text.trimmed();
+    // Stage 5.1C / HIKO-SEC-015: Real libxml2 HTML DOM parser (zero regex HTML stripping, zero active content)
+    return CurseForgeWebProvider::sanitizeHtmlToPlainText(rawHtml.toUtf8());
 }
 
 // CurseForge standard MurmurHash2 (seed = 1) ignoring whitespace bytes 0x09, 0x0A, 0x0D, 0x20.

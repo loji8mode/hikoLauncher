@@ -16,6 +16,7 @@ find_package(OpenSSL REQUIRED)
 find_package(ZLIB REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(MINIZIP REQUIRED IMPORTED_TARGET minizip)
+pkg_check_modules(LIBXML2 REQUIRED IMPORTED_TARGET libxml-2.0)
 
 set(HIKO_CORE_SOURCES
     src/core/Models.h
@@ -59,6 +60,8 @@ set(HIKO_CORE_SOURCES
     src/core/ModrinthProvider.cpp
     src/core/CurseForgeProvider.h
     src/core/CurseForgeProvider.cpp
+    src/core/CurseForgeWebProvider.h
+    src/core/CurseForgeWebProvider.cpp
     src/core/RepoDirectProvider.h
     src/core/RepoDirectProvider.cpp
     src/core/ContentInstallService.h
@@ -205,7 +208,7 @@ set(HIKO_GUI_SOURCES
 )
 
 add_library(hiko_core STATIC ${HIKO_CORE_SOURCES})
-target_link_libraries(hiko_core PUBLIC Qt6::Core Qt6::Sql Qt6::Network OpenSSL::Crypto ZLIB::ZLIB PkgConfig::MINIZIP)
+target_link_libraries(hiko_core PUBLIC Qt6::Core Qt6::Sql Qt6::Network OpenSSL::Crypto ZLIB::ZLIB PkgConfig::MINIZIP PkgConfig::LIBXML2)
 target_include_directories(hiko_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_options(hiko_core PRIVATE -Wall -Wextra)
 

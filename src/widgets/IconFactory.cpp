@@ -603,4 +603,95 @@ QPixmap IconFactory::worldIconPixmap(const InstalledWorldItem& world, int size) 
                          "#72D6A0", ContentType::WorldMap, size);
 }
 
+QColor IconFactory::providerAccentColor(ProviderId provider) {
+    switch (provider) {
+        case ProviderId::Modrinth:   return QColor("#1BD96A"); // Modrinth green accent
+        case ProviderId::CurseForge: return QColor("#F16436"); // CurseForge orange accent
+        case ProviderId::GitHub:     return QColor("#6E7781");
+        case ProviderId::GitLab:     return QColor("#E24329");
+        case ProviderId::DirectUrl:  return QColor("#3B82F6");
+        case ProviderId::LocalFiles: return QColor("#64748B");
+        default:                     return QColor("#6B7280");
+    }
+}
+
+QPixmap IconFactory::providerIcon(ProviderId provider, int size) {
+    const int s = qMax(10, size);
+    QPixmap pm(s, s);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+
+    const qreal u = static_cast<qreal>(s);
+    const QColor accent = providerAccentColor(provider);
+
+    if (provider == ProviderId::Modrinth) {
+        // Crisp green rounded badge with stylized geometric M-ring / wrench glyph
+        p.setPen(Qt::NoPen);
+        p.setBrush(accent);
+        p.drawEllipse(QRectF(u * 0.04, u * 0.04, u * 0.92, u * 0.92));
+
+        p.setPen(QPen(QColor("#0F2418"), qMax(1.3, u * 0.13), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(Qt::NoBrush);
+        QPainterPath path;
+        path.moveTo(u * 0.27, u * 0.70);
+        path.lineTo(u * 0.27, u * 0.34);
+        path.lineTo(u * 0.50, u * 0.55);
+        path.lineTo(u * 0.73, u * 0.34);
+        path.lineTo(u * 0.73, u * 0.70);
+        p.drawPath(path);
+    } else if (provider == ProviderId::CurseForge) {
+        // Crisp orange rounded badge with stylized anvil silhouette
+        p.setPen(Qt::NoPen);
+        p.setBrush(accent);
+        p.drawRoundedRect(QRectF(u * 0.04, u * 0.04, u * 0.92, u * 0.92), u * 0.26, u * 0.26);
+
+        p.setBrush(QColor("#FFFFFF"));
+        QPainterPath anvil;
+        anvil.moveTo(u * 0.18, u * 0.30);
+        anvil.lineTo(u * 0.84, u * 0.30);
+        anvil.lineTo(u * 0.72, u * 0.46);
+        anvil.lineTo(u * 0.63, u * 0.46);
+        anvil.lineTo(u * 0.67, u * 0.64);
+        anvil.lineTo(u * 0.78, u * 0.74);
+        anvil.lineTo(u * 0.28, u * 0.74);
+        anvil.lineTo(u * 0.38, u * 0.64);
+        anvil.lineTo(u * 0.41, u * 0.48);
+        anvil.lineTo(u * 0.26, u * 0.46);
+        anvil.closeSubpath();
+        p.drawPath(anvil);
+    } else if (provider == ProviderId::GitHub) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor("#24292F"));
+        p.drawEllipse(QRectF(u * 0.04, u * 0.04, u * 0.92, u * 0.92));
+        p.setBrush(QColor("#FFFFFF"));
+        p.drawEllipse(QPointF(u * 0.50, u * 0.48), u * 0.22, u * 0.19);
+        p.drawRect(QRectF(u * 0.38, u * 0.62, u * 0.24, u * 0.26));
+    } else if (provider == ProviderId::GitLab) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(accent);
+        QPolygonF poly;
+        poly << QPointF(u * 0.50, u * 0.86)
+             << QPointF(u * 0.12, u * 0.46)
+             << QPointF(u * 0.24, u * 0.14)
+             << QPointF(u * 0.38, u * 0.44)
+             << QPointF(u * 0.62, u * 0.44)
+             << QPointF(u * 0.76, u * 0.14)
+             << QPointF(u * 0.88, u * 0.46);
+        p.drawPolygon(poly);
+    } else if (provider == ProviderId::DirectUrl) {
+        p.setPen(QPen(accent, qMax(1.3, u * 0.14), Qt::SolidLine, Qt::RoundCap));
+        p.setBrush(Qt::NoBrush);
+        p.drawRoundedRect(QRectF(u * 0.14, u * 0.32, u * 0.42, u * 0.36), u * 0.16, u * 0.16);
+        p.drawRoundedRect(QRectF(u * 0.44, u * 0.32, u * 0.42, u * 0.36), u * 0.16, u * 0.16);
+    } else {
+        p.setPen(Qt::NoPen);
+        p.setBrush(accent);
+        p.drawRoundedRect(QRectF(u * 0.10, u * 0.26, u * 0.80, u * 0.60), u * 0.14, u * 0.14);
+        p.drawRoundedRect(QRectF(u * 0.10, u * 0.16, u * 0.36, u * 0.20), u * 0.08, u * 0.08);
+    }
+
+    return pm;
+}
+
 } // namespace hiko
