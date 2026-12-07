@@ -14,16 +14,45 @@ DataPaths::DataPaths(const QString& customRootDir) {
     if (!customRootDir.trimmed().isEmpty()) {
         m_rootDir = QDir::cleanPath(QDir(customRootDir.trimmed()).absolutePath());
     } else {
-        m_rootDir = defaultDevDataRoot();
+        m_rootDir = resolveDefaultDataRoot();
     }
 }
 
-QString DataPaths::defaultDevDataRoot() {
+static QString effectiveXdgDataBase(const QString& overrideBase) {
+    if (!overrideBase.trimmed().isEmpty()) {
+        return QDir::cleanPath(overrideBase.trimmed());
+    }
     QString base = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
     if (base.isEmpty()) {
         base = QDir::homePath() + "/.local/share";
     }
-    return QDir::cleanPath(base + "/hikoLauncher-dev");
+    return QDir::cleanPath(base);
+}
+
+QString DataPaths::defaultProductionDataRoot(const QString& xdgDataBase) {
+    return QDir::cleanPath(effectiveXdgDataBase(xdgDataBase) + "/hikoLauncher");
+}
+
+QString DataPaths::defaultDevDataRoot(const QString& xdgDataBase) {
+    return QDir::cleanPath(effectiveXdgDataBase(xdgDataBase) + "/hikoLauncher-dev");
+}
+
+QString DataPaths::resolveDefaultDataRoot(const QString& xdgDataBase) {
+    const QString prod = defaultProductionDataRoot(xdgDataBase);
+    const QString dev = defaultDevDataRoot(xdgDataBase);
+    if (QFileInfo::exists(prod + "/database/hiko.sqlite")) {
+        return prod;
+    }
+    // Non-destructive legacy continuity: if a pre-release hikoLauncher-dev database already exists
+    // and no production database has been created yet, continue using it without moving or deleting files.
+    if (QFileInfo::exists(dev + "/database/hiko.sqlite")) {
+        return dev;
+    }
+    return prod;
+}
+
+bool DataPaths::isUsingLegacyDevRoot() const {
+    return QDir::cleanPath(m_rootDir) == defaultDevDataRoot();
 }
 
 QString DataPaths::databaseDir() const { return m_rootDir + "/database"; }

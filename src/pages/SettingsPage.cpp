@@ -2067,7 +2067,7 @@ QWidget* SettingsPage::buildAboutPage() {
     info->setSpacing(6);
     auto* name = new QLabel("hikoLauncher", hero);
     name->setObjectName("HeroTitle");
-    auto* ver = new QLabel("Version 0.5.0 — Multiplayer Skin Sync, Backups, Signed Updates, Optimization & Linux Packaging", hero);
+    auto* ver = new QLabel("Version 0.5.1 — Public Release, Security Hardening, Multi-Loader Skins & Unified Content", hero);
     ver->setObjectName("SecondaryText");
     auto* desc = new QLabel(
         "Lightweight, native, Linux-first Minecraft launcher built with C++20 and Qt 6 Widgets.\n"

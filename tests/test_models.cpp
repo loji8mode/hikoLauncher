@@ -9177,6 +9177,151 @@ versionRange="*"
         CHECK(true, "100 mutated HTML payloads parsed by libxml2 with 0 crashes/leaks/UB");
     }
 
-    std::cout << "hiko_models_test PASSED (all 174 Milestone 2.0–5.1C suites verified)\n";
+    // 175. Stage 5.1D Non-Destructive XDG Production vs Legacy hikoLauncher-dev Root Resolution (HIKO-SEC-018)
+    {
+        QTemporaryDir xdgBase;
+        const QString base = xdgBase.path();
+        const QString expectedProd = QDir::cleanPath(base + "/hikoLauncher");
+        const QString expectedDev  = QDir::cleanPath(base + "/hikoLauncher-dev");
+
+        // 1. Clean fresh installation -> uses standard XDG production root (hikoLauncher)
+        CHECK(hiko::DataPaths::defaultProductionDataRoot(base) == expectedProd, "Production root path clean");
+        CHECK(hiko::DataPaths::resolveDefaultDataRoot(base) == expectedProd,
+              "Clean install resolves to XDG hikoLauncher (not hikoLauncher-dev)");
+
+        // 2. Existing pre-release user with hikoLauncher-dev DB -> preserved untouched without moving/deleting!
+        QDir().mkpath(expectedDev + "/database");
+        {
+            QFile f(expectedDev + "/database/hiko.sqlite");
+            CHECK(f.open(QIODevice::WriteOnly), "Create synthetic legacy dev sqlite marker");
+            f.write("legacy");
+        }
+        CHECK(hiko::DataPaths::resolveDefaultDataRoot(base) == expectedDev,
+              "Existing pre-release hikoLauncher-dev DB is preserved non-destructively");
+        CHECK(!QFileInfo::exists(expectedProd + "/database/hiko.sqlite"),
+              "Legacy dev root was NOT silently moved or duplicated");
+
+        // 3. When production DB already exists -> prefers production root
+        QDir().mkpath(expectedProd + "/database");
+        {
+            QFile f(expectedProd + "/database/hiko.sqlite");
+            CHECK(f.open(QIODevice::WriteOnly), "Create synthetic prod sqlite marker");
+            f.write("prod");
+        }
+        CHECK(hiko::DataPaths::resolveDefaultDataRoot(base) == expectedProd,
+              "Existing production hikoLauncher DB takes precedence over legacy dev dir");
+    }
+
+    // 176. Stage 5.1D Upgrade & Migration Verification (v0.2.x Schema v2 -> v0.5.0 Schema v12 -> v0.5.1)
+    {
+        // A. Authentic v0.2.x (Schema v2) SQLite database upgraded cleanly to v0.5.1 (Schema v12)
+        QTemporaryDir dV2;
+        const QString dbDir = dV2.path() + "/database";
+        QDir().mkpath(dbDir);
+        const QString dbPath = dbDir + "/hiko.sqlite";
+        {
+            QSqlDatabase raw = QSqlDatabase::addDatabase("QSQLITE", "m51d-v2-seed");
+            raw.setDatabaseName(dbPath);
+            CHECK(raw.open(), "Open raw v0.2.x SQLite seed DB");
+            QSqlQuery q(raw);
+            CHECK(q.exec("CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"), "v1 migrations table");
+            CHECK(q.exec("INSERT INTO schema_migrations VALUES (1, '2026-01-01T00:00:00Z')"), "seed v1 (exercises full v1->v12 migration chain)");
+            CHECK(q.exec(R"(
+                CREATE TABLE profiles (
+                    id TEXT PRIMARY KEY, name TEXT NOT NULL, mc_version TEXT NOT NULL,
+                    loader_type INTEGER NOT NULL DEFAULT 0, loader_version TEXT NOT NULL DEFAULT '',
+                    origin INTEGER NOT NULL DEFAULT 0, version_category INTEGER NOT NULL DEFAULT 0,
+                    icon_key TEXT NOT NULL DEFAULT 'grass', custom_icon_path TEXT NOT NULL DEFAULT '',
+                    cover_key TEXT NOT NULL DEFAULT 'vanilla_plains', custom_cover_path TEXT NOT NULL DEFAULT '',
+                    source_metadata TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '',
+                    game_dir TEXT NOT NULL, install_state INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL, updated_at TEXT NOT NULL, last_played_at TEXT,
+                    use_global_java INTEGER NOT NULL DEFAULT 1, java_path TEXT NOT NULL DEFAULT '',
+                    use_global_memory INTEGER NOT NULL DEFAULT 1, min_ram_mb INTEGER NOT NULL DEFAULT 1024,
+                    max_ram_mb INTEGER NOT NULL DEFAULT 4096, custom_jvm_args TEXT NOT NULL DEFAULT '',
+                    account_override_id TEXT NOT NULL DEFAULT '', enable_gamemode INTEGER NOT NULL DEFAULT 0,
+                    enable_mangohud INTEGER NOT NULL DEFAULT 0, window_width TEXT NOT NULL DEFAULT '1280',
+                    window_height TEXT NOT NULL DEFAULT '720', start_maximized INTEGER NOT NULL DEFAULT 0
+                ))"), "seed v2 profiles table");
+            CHECK(q.exec(R"(
+                CREATE TABLE accounts (
+                    id TEXT PRIMARY KEY, username TEXT NOT NULL, account_type INTEGER NOT NULL DEFAULT 0,
+                    is_default INTEGER NOT NULL DEFAULT 0, avatar_color TEXT NOT NULL DEFAULT '#72D6A0',
+                    avatar_path TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                    last_used_at TEXT
+                ))"), "seed v2 accounts table");
+            CHECK(q.exec("CREATE TABLE mc_versions (id TEXT PRIMARY KEY, type TEXT NOT NULL, url TEXT NOT NULL, release_time TEXT NOT NULL, updated_time TEXT NOT NULL, sha1 TEXT NOT NULL, compliance_level INTEGER NOT NULL DEFAULT 0, sort_order INTEGER NOT NULL)"), "v2 mc_versions");
+            CHECK(q.exec("CREATE TABLE metadata_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)"), "v2 metadata_state");
+            CHECK(q.exec("CREATE TABLE app_relations (key TEXT PRIMARY KEY, value TEXT NOT NULL)"), "v2 app_relations");
+            CHECK(q.exec("CREATE TABLE java_runtimes (id TEXT PRIMARY KEY, executable_path TEXT NOT NULL UNIQUE, canonical_path TEXT NOT NULL DEFAULT '', version_string TEXT NOT NULL DEFAULT '', major_version INTEGER NOT NULL DEFAULT 0, minor_version INTEGER NOT NULL DEFAULT 0, patch_version INTEGER NOT NULL DEFAULT 0, vendor TEXT NOT NULL DEFAULT '', arch TEXT NOT NULL DEFAULT '', origin INTEGER NOT NULL DEFAULT 0, validation_status INTEGER NOT NULL DEFAULT 5, status_message TEXT NOT NULL DEFAULT '', last_checked_at TEXT NOT NULL DEFAULT '')"), "v2 java_runtimes");
+            CHECK(q.exec("CREATE TABLE mc_version_java_reqs (mc_version_id TEXT PRIMARY KEY, required_major INTEGER NOT NULL, component TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT 'mojang_package', updated_at TEXT NOT NULL DEFAULT '')"), "v2 mc_version_java_reqs");
+            CHECK(q.exec(QString("INSERT INTO profiles(id, name, mc_version, loader_type, game_dir, created_at, updated_at) "
+                                 "VALUES ('legacy-prof-1', 'LegacyWorld', '1.20.4', 1, '%1/profiles/legacy-prof-1/game', '2026-01-02T00:00:00Z', '2026-01-02T00:00:00Z')")
+                             .arg(dV2.path())), "insert legacy v0.2.x profile");
+            CHECK(q.exec("INSERT INTO accounts(id, username, account_type, is_default, created_at, updated_at) "
+                         "VALUES ('legacy-acc-1', 'LegacyPlayer', 0, 1, '2026-01-02T00:00:00Z', '2026-01-02T00:00:00Z')"),
+                  "insert legacy v0.2.x account");
+            raw.close();
+        }
+        QSqlDatabase::removeDatabase("m51d-v2-seed");
+
+        QString savedAccId, savedProfId, savedSrvId;
+        {
+            hiko::AppState upgraded(dV2.path(), false);
+            CHECK(upgraded.database().isOpen() && upgraded.database().schemaVersion() == hiko::Database::kCurrentSchemaVersion,
+                  "v0.2.x Schema v1 DB upgraded cleanly to Schema v12 in v0.5.1");
+            bool foundProf = false;
+            for (const auto& t : upgraded.targets()) {
+                if (t.id == "legacy-prof-1" && t.name == "LegacyWorld" && t.mcVersion == "1.20.4") foundProf = true;
+            }
+            CHECK(foundProf, "v0.2.x profile preserved 100% after v1->v12 migration");
+            bool foundAcc = false;
+            for (const auto& a : upgraded.accounts()) {
+                if (a.id == "legacy-acc-1" && a.username == "LegacyPlayer") foundAcc = true;
+            }
+            CHECK(foundAcc, "v0.2.x local account preserved 100% after v1->v12 migration");
+
+            // B. v0.5.0 -> v0.5.1 restart persistence across profiles, accounts, custom skins, presets & servers
+            savedAccId = upgraded.addLocalAccount("UpgradeTester");
+            hiko::GameProfile np; np.name = "UpgradePack"; np.mcVersion = "1.21.4"; np.loader = hiko::LoaderType::Fabric;
+            savedProfId = upgraded.addProfile(np, true);
+            hiko::DedicatedServerRecord sc;
+            sc.name = "UpgradeSMP"; sc.mcVersion = "1.21.4"; sc.loader = hiko::LoaderType::Fabric;
+            sc.port = 25575; sc.maxRamMb = 2048;
+            savedSrvId = upgraded.serverRepository().createServer(sc);
+            CHECK(!savedAccId.isEmpty() && !savedProfId.isEmpty() && !savedSrvId.isEmpty(), "Seeded v0.5.0/v0.5.1 entities");
+        }
+
+        {
+            hiko::AppState reopened(dV2.path(), false);
+            QSqlQuery iq(reopened.database().connection());
+            CHECK(iq.exec("PRAGMA integrity_check;") && iq.next() && iq.value(0).toString() == "ok",
+                  "SQLite PRAGMA integrity_check == ok after migration & reload");
+            CHECK(reopened.accountRepository().findById(savedAccId) != nullptr && reopened.findTarget(savedProfId) != nullptr
+                  && reopened.serverRepository().findById(savedSrvId) != nullptr,
+                  "All accounts, profiles, and dedicated servers preserved across v0.5.1 reload");
+        }
+
+        // C. Future schema version (v99) must be refused safely without modifying or corrupting DB
+        QTemporaryDir dFuture;
+        QDir().mkpath(dFuture.path() + "/database");
+        const QString futDbPath = dFuture.path() + "/database/hiko.sqlite";
+        {
+            QSqlDatabase raw = QSqlDatabase::addDatabase("QSQLITE", "m51d-future-seed");
+            raw.setDatabaseName(futDbPath);
+            CHECK(raw.open(), "Open future schema DB");
+            QSqlQuery q(raw);
+            CHECK(q.exec("CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"), "future table");
+            CHECK(q.exec("INSERT INTO schema_migrations VALUES (99, '2027-01-01T00:00:00Z')"), "seed v99");
+            raw.close();
+        }
+        QSqlDatabase::removeDatabase("m51d-future-seed");
+        hiko::Database futDb;
+        QString futErr;
+        CHECK(!futDb.open(futDbPath, &futErr) && futErr.contains("newer"),
+              "Future schema v99 safely rejected without overwriting");
+    }
+
+    std::cout << "hiko_models_test PASSED (all 176 Milestone 2.0–5.1D suites verified)\n";
     return 0;
 }

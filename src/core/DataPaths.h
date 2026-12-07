@@ -12,7 +12,10 @@ class DataPaths {
 public:
     explicit DataPaths(const QString& customRootDir = QString());
 
-    static QString defaultDevDataRoot();
+    static QString defaultProductionDataRoot(const QString& xdgDataBase = QString());
+    static QString defaultDevDataRoot(const QString& xdgDataBase = QString());
+    static QString resolveDefaultDataRoot(const QString& xdgDataBase = QString());
+    bool isUsingLegacyDevRoot() const;
 
     QString rootDir() const { return m_rootDir; }
     QString databaseDir() const;

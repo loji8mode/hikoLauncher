@@ -39,8 +39,10 @@ void ServerSupervisorDaemon::reloadPersistentState() {
     std::unique_ptr<QSettings> store;
     if (!m_customDataRoot.trimmed().isEmpty()) {
         store = std::make_unique<QSettings>(m_paths.rootDir() + "/settings.ini", QSettings::IniFormat);
-    } else {
+    } else if (m_paths.isUsingLegacyDevRoot()) {
         store = std::make_unique<QSettings>("hikoLauncher-dev", "hikoLauncher-gui");
+    } else {
+        store = std::make_unique<QSettings>("hikoLauncher", "hikoLauncher");
     }
     m_settings.defaultJavaPath = store->value("java/defaultPath", QString()).toString();
     m_settings.autoSelectJava = store->value("java/autoSelect", true).toBool();

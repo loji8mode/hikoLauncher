@@ -589,7 +589,10 @@ std::unique_ptr<QSettings> AppState::createSettingsStore() const {
     if (m_useIsolatedSettingsFile) {
         return std::make_unique<QSettings>(m_paths.rootDir() + "/settings.ini", QSettings::IniFormat);
     }
-    return std::make_unique<QSettings>("hikoLauncher-dev", "hikoLauncher-gui");
+    if (m_paths.isUsingLegacyDevRoot()) {
+        return std::make_unique<QSettings>("hikoLauncher-dev", "hikoLauncher-gui");
+    }
+    return std::make_unique<QSettings>("hikoLauncher", "hikoLauncher");
 }
 
 void AppState::loadSettings() {

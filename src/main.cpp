@@ -59,12 +59,12 @@ int main(int argc, char* argv[]) {
 
     QApplication app(argc, argv);
     app.setApplicationName("hikoLauncher");
-    app.setApplicationVersion("0.5.0");
-    app.setOrganizationName("hikoLauncher-dev");
+    app.setApplicationVersion("0.5.1");
+    app.setOrganizationName("hikoLauncher");
     app.setDesktopFileName("org.hikolauncher.hikoLauncher");
 
     QCommandLineParser parser;
-    parser.setApplicationDescription("hikoLauncher — Native Linux-first Minecraft Launcher (v0.5.0)");
+    parser.setApplicationDescription("hikoLauncher — Native Linux-first Minecraft Launcher (v0.5.1)");
     parser.addHelpOption();
     parser.addVersionOption();
 
