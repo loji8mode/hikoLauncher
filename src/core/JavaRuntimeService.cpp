@@ -549,11 +549,13 @@ QVector<JavaRuntimeService::CandidateEntry> JavaRuntimeService::collectDiscovery
         }
     }
 
-    // 3. System JVM directories (/usr/lib/jvm, /usr/lib64/jvm, /usr/java, /opt, ~/.sdkman, ~/.jdks)
+    // 3. System JVM directories across Arch, Debian/Ubuntu/Mint, Fedora, openSUSE, Flatpak SDK & user toolchains
     QStringList jvmRoots = {
         "/usr/lib/jvm",
         "/usr/lib64/jvm",
         "/usr/java",
+        "/app/jre",
+        "/usr/lib/sdk",
         "/opt",
         QDir::homePath() + "/.sdkman/candidates/java",
         QDir::homePath() + "/.jdks"

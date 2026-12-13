@@ -42,6 +42,7 @@
 #include <QTimer>
 #include <functional>
 #include <iostream>
+#include <zlib.h>
 #include <minizip/zip.h>
 #include <unistd.h>
 

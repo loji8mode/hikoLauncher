@@ -475,6 +475,34 @@ bool Database::runMigrations(QString* errorOut) {
         currentVer = 12;
     }
 
+    if (currentVer < 13) {
+        if (!db.transaction()) {
+            m_lastError = "Failed to start schema v13 migration transaction: " + db.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            return false;
+        }
+        if (!applyMigrationV13(db, errorOut)) {
+            db.rollback();
+            return false;
+        }
+        QSqlQuery mark(db);
+        mark.prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)");
+        mark.addBindValue(13);
+        mark.addBindValue(QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+        if (!mark.exec()) {
+            m_lastError = "Failed to record schema v13 migration: " + mark.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            db.rollback();
+            return false;
+        }
+        if (!db.commit()) {
+            m_lastError = "Failed to commit schema v13 migration: " + db.lastError().text();
+            if (errorOut) *errorOut = m_lastError;
+            return false;
+        }
+        currentVer = 13;
+    }
+
     m_schemaVersion = currentVer;
     return true;
 }
@@ -1050,6 +1078,66 @@ bool Database::applyMigrationV12(QSqlDatabase& db, QString* errorOut) {
             return false;
         }
     }
+    return true;
+}
+
+bool Database::applyMigrationV13(QSqlDatabase& db, QString* errorOut) {
+    // Additive migration v12 -> v13 (Milestone 6.0):
+    // 1. Non-secret Microsoft / Minecraft Java Edition account metadata on `accounts` (ZERO tokens stored here!).
+    // 2. Explicit opt-in Vanilla + hiko Cosmetic Sync peer settings on `profiles` (HMAC secrets live in SecretStore!).
+    // 3. TLS certificate pinning metadata on `dedicated_servers` for ZeroTier encrypted skin sync.
+    auto addMissingCols = [&](const QString& table, const QVector<QPair<QString, QString>>& cols) -> bool {
+        QSet<QString> existing;
+        {
+            QSqlQuery info(db);
+            if (info.exec(QString("PRAGMA table_info(%1)").arg(table))) {
+                while (info.next()) existing.insert(info.value(1).toString());
+            }
+        }
+        QSqlQuery q(db);
+        for (const auto& c : cols) {
+            if (existing.contains(c.first)) continue;
+            if (!q.exec(c.second)) {
+                m_lastError = QString("Schema migration v13 failed (%1.%2): %3")
+                                  .arg(table, c.first, q.lastError().text());
+                if (errorOut) *errorOut = m_lastError;
+                return false;
+            }
+        }
+        return true;
+    };
+
+    if (!addMissingCols("accounts", {
+            {"minecraft_uuid", "ALTER TABLE accounts ADD COLUMN minecraft_uuid TEXT NOT NULL DEFAULT ''"},
+            {"xuid", "ALTER TABLE accounts ADD COLUMN xuid TEXT NOT NULL DEFAULT ''"},
+            {"auth_state", "ALTER TABLE accounts ADD COLUMN auth_state INTEGER NOT NULL DEFAULT 0"},
+            {"owns_mc_java", "ALTER TABLE accounts ADD COLUMN owns_mc_java INTEGER NOT NULL DEFAULT 0"},
+            {"token_expires_at", "ALTER TABLE accounts ADD COLUMN token_expires_at TEXT NOT NULL DEFAULT ''"},
+            {"official_skin_url", "ALTER TABLE accounts ADD COLUMN official_skin_url TEXT NOT NULL DEFAULT ''"},
+            {"official_skin_variant", "ALTER TABLE accounts ADD COLUMN official_skin_variant TEXT NOT NULL DEFAULT 'classic'"},
+            {"official_cape_url", "ALTER TABLE accounts ADD COLUMN official_cape_url TEXT NOT NULL DEFAULT ''"},
+            {"official_cape_alias", "ALTER TABLE accounts ADD COLUMN official_cape_alias TEXT NOT NULL DEFAULT ''"},
+            {"credential_storage_mode", "ALTER TABLE accounts ADD COLUMN credential_storage_mode TEXT NOT NULL DEFAULT ''"}
+        })) {
+        return false;
+    }
+
+    if (!addMissingCols("profiles", {
+            {"cosmetic_sync_enabled", "ALTER TABLE profiles ADD COLUMN cosmetic_sync_enabled INTEGER NOT NULL DEFAULT 0"},
+            {"cosmetic_sync_server_url", "ALTER TABLE profiles ADD COLUMN cosmetic_sync_server_url TEXT NOT NULL DEFAULT ''"},
+            {"cosmetic_sync_cert_fp", "ALTER TABLE profiles ADD COLUMN cosmetic_sync_cert_fp TEXT NOT NULL DEFAULT ''"},
+            {"cosmetic_sync_key_id", "ALTER TABLE profiles ADD COLUMN cosmetic_sync_key_id TEXT NOT NULL DEFAULT ''"}
+        })) {
+        return false;
+    }
+
+    if (!addMissingCols("dedicated_servers", {
+            {"skin_sync_tls_enabled", "ALTER TABLE dedicated_servers ADD COLUMN skin_sync_tls_enabled INTEGER NOT NULL DEFAULT 1"},
+            {"skin_sync_cert_fp", "ALTER TABLE dedicated_servers ADD COLUMN skin_sync_cert_fp TEXT NOT NULL DEFAULT ''"}
+        })) {
+        return false;
+    }
+
     return true;
 }
 

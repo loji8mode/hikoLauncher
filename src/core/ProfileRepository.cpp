@@ -38,7 +38,8 @@ bool ProfileRepository::loadAll(QString* errorOut) {
         "game_dir, install_state, created_at, updated_at, last_played_at, "
         "use_global_java, java_path, use_global_memory, min_ram_mb, max_ram_mb, custom_jvm_args, "
         "account_override_id, enable_gamemode, enable_mangohud, window_width, window_height, start_maximized, "
-        "java_override_mode, use_global_jvm_args, use_global_window, fullscreen, use_global_perf, custom_skin_mode "
+        "java_override_mode, use_global_jvm_args, use_global_window, fullscreen, use_global_perf, custom_skin_mode, "
+        "cosmetic_sync_enabled, cosmetic_sync_server_url, cosmetic_sync_cert_fp, cosmetic_sync_key_id "
         "FROM profiles ORDER BY updated_at DESC, created_at DESC";
 
     if (!q.exec(sql)) {
@@ -89,6 +90,10 @@ bool ProfileRepository::loadAll(QString* errorOut) {
         p.fullscreen = q.value(33).toInt() != 0;
         p.useGlobalPerf = q.value(34).toInt() != 0;
         p.customSkinMode = static_cast<CustomSkinProfileMode>(q.value(35).toInt());
+        p.cosmeticSyncEnabled = q.value(36).toInt() != 0;
+        p.cosmeticSyncServerUrl = q.value(37).toString().trimmed();
+        p.cosmeticSyncCertFp = q.value(38).toString().trimmed().toLower();
+        p.cosmeticSyncKeyId = q.value(39).toString().trimmed();
         p.sizeText = p.installed ? "Installed" : "Not installed";
 
         populateDiskContent(p);
@@ -213,8 +218,9 @@ QString ProfileRepository::createProfile(const GameProfile& input, QString* erro
         "game_dir, install_state, created_at, updated_at, last_played_at, "
         "use_global_java, java_path, use_global_memory, min_ram_mb, max_ram_mb, custom_jvm_args, "
         "account_override_id, enable_gamemode, enable_mangohud, window_width, window_height, start_maximized, "
-        "java_override_mode, use_global_jvm_args, use_global_window, fullscreen, use_global_perf, custom_skin_mode"
-        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+        "java_override_mode, use_global_jvm_args, use_global_window, fullscreen, use_global_perf, custom_skin_mode, "
+        "cosmetic_sync_enabled, cosmetic_sync_server_url, cosmetic_sync_cert_fp, cosmetic_sync_key_id"
+        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
 
     auto nonNull = [](const QString& s) -> QString { return s.isNull() ? QStringLiteral("") : s; };
     q.addBindValue(nonNull(p.id));
@@ -252,6 +258,10 @@ QString ProfileRepository::createProfile(const GameProfile& input, QString* erro
     q.addBindValue(p.fullscreen ? 1 : 0);
     q.addBindValue(p.useGlobalPerf ? 1 : 0);
     q.addBindValue(static_cast<int>(p.customSkinMode));
+    q.addBindValue(p.cosmeticSyncEnabled ? 1 : 0);
+    q.addBindValue(nonNull(p.cosmeticSyncServerUrl));
+    q.addBindValue(nonNull(p.cosmeticSyncCertFp));
+    q.addBindValue(nonNull(p.cosmeticSyncKeyId));
 
     if (!q.exec() || !m_db->commitTransaction()) {
         const QString err = q.lastError().isValid() ? q.lastError().text() : "Failed to commit profile insert.";
@@ -316,7 +326,8 @@ bool ProfileRepository::updateProfile(const GameProfile& updated, QString* error
         "install_state=?, updated_at=?, "
         "use_global_java=?, java_path=?, use_global_memory=?, min_ram_mb=?, max_ram_mb=?, custom_jvm_args=?, "
         "account_override_id=?, enable_gamemode=?, enable_mangohud=?, window_width=?, window_height=?, start_maximized=?, "
-        "java_override_mode=?, use_global_jvm_args=?, use_global_window=?, fullscreen=?, use_global_perf=?, custom_skin_mode=? "
+        "java_override_mode=?, use_global_jvm_args=?, use_global_window=?, fullscreen=?, use_global_perf=?, custom_skin_mode=?, "
+        "cosmetic_sync_enabled=?, cosmetic_sync_server_url=?, cosmetic_sync_cert_fp=?, cosmetic_sync_key_id=? "
         "WHERE id=?");
 
     auto nonNull = [](const QString& s) -> QString { return s.isNull() ? QStringLiteral("") : s; };
@@ -352,6 +363,10 @@ bool ProfileRepository::updateProfile(const GameProfile& updated, QString* error
     q.addBindValue(p.fullscreen ? 1 : 0);
     q.addBindValue(p.useGlobalPerf ? 1 : 0);
     q.addBindValue(static_cast<int>(p.customSkinMode));
+    q.addBindValue(p.cosmeticSyncEnabled ? 1 : 0);
+    q.addBindValue(nonNull(p.cosmeticSyncServerUrl));
+    q.addBindValue(nonNull(p.cosmeticSyncCertFp));
+    q.addBindValue(nonNull(p.cosmeticSyncKeyId));
     q.addBindValue(nonNull(p.id));
 
     if (!q.exec() || !m_db->commitTransaction()) {

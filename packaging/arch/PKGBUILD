@@ -1,19 +1,21 @@
 # Maintainer: hikoLauncher Maintainers <https://github.com/loji8mode/hikoLauncher>
 pkgname=hikolauncher
-pkgver=0.5.3
+pkgver=0.6.0
 pkgrel=1
 pkgdesc="Lightweight native C++20/Qt6 Linux Minecraft launcher and local dedicated server manager"
 arch=('x86_64')
 url="https://github.com/loji8mode/hikoLauncher"
 license=('GPL-3.0-only')
-depends=('qt6-base' 'qt6-svg' 'zlib' 'minizip' 'openssl' 'libxml2')
-makedepends=('cmake' 'ninja' 'pkgconf')
+depends=('qt6-base' 'qt6-svg' 'qt6-wayland' 'zlib' 'minizip' 'openssl' 'libxml2' 'libsecret' 'xdg-utils')
+makedepends=('cmake' 'ninja' 'pkgconf' 'jdk21-openjdk')
 provides=('hikolauncher')
 conflicts=('hikolauncher-bin')
 optdepends=(
-    'zerotier-one: optional private virtual networking for dedicated servers'
+    'zerotier-one: optional private virtual networking for dedicated servers and cosmetic sync'
     'gamemode: optional Linux GameMode performance wrapper'
     'mangohud: optional Vulkan/OpenGL performance overlay'
+    'gnome-keyring: Freedesktop Secret Service keyring for persistent Microsoft sign-in'
+    'kwallet: KDE Wallet keyring for persistent Microsoft sign-in'
 )
 source=("${pkgname}-${pkgver}.tar.gz::https://github.com/loji8mode/hikoLauncher/archive/refs/tags/v${pkgver}.tar.gz")
 sha256sums=('SKIP') # Replace with official release tarball SHA-256 prior to AUR submission
@@ -30,7 +32,7 @@ build() {
 }
 
 check() {
-    ctest --test-dir "${srcdir}/build" --output-on-failure
+    QT_QPA_PLATFORM=offscreen HIKO_OFFLINE_ONLY=1 ctest --test-dir "${srcdir}/build" --output-on-failure
 }
 
 package() {

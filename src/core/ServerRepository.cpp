@@ -58,7 +58,7 @@ bool ServerRepository::loadAll(QString* errorOut) {
         "source_profile_id, source_profile_name, imported_world_source, "
         "created_at, updated_at, last_launched_at, "
         "network_mode, zerotier_network_id, zerotier_interface, "
-        "skin_sync_enabled, skin_sync_port, skin_sync_token "
+        "skin_sync_enabled, skin_sync_port, skin_sync_token, skin_sync_tls_enabled, skin_sync_cert_fp "
         "FROM dedicated_servers ORDER BY created_at ASC";
     if (!q.exec(sql)) {
         if (errorOut) *errorOut = "Failed to load dedicated servers: " + q.lastError().text();
@@ -98,6 +98,8 @@ bool ServerRepository::loadAll(QString* errorOut) {
         r.skinSyncEnabled = q.value(26).toInt() != 0;
         r.skinSyncPort = qBound(0, q.value(27).toInt(), 65535);
         r.skinSyncToken = q.value(28).toString();
+        r.skinSyncTlsEnabled = q.value(29).toInt() != 0;
+        r.skinSyncCertFp = q.value(30).toString().trimmed().toLower();
         populateDerivedPaths(r);
         m_servers.push_back(r);
     }
@@ -222,8 +224,8 @@ QString ServerRepository::createServer(const DedicatedServerRecord& input, QStri
         "source_profile_id, source_profile_name, imported_world_source, "
         "created_at, updated_at, last_launched_at, "
         "network_mode, zerotier_network_id, zerotier_interface, "
-        "skin_sync_enabled, skin_sync_port, skin_sync_token) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+        "skin_sync_enabled, skin_sync_port, skin_sync_token, skin_sync_tls_enabled, skin_sync_cert_fp) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
     q.addBindValue(nonNullStr(rec.id));
     q.addBindValue(nonNullStr(rec.name));
     q.addBindValue(nonNullStr(rec.mcVersion));
@@ -253,6 +255,8 @@ QString ServerRepository::createServer(const DedicatedServerRecord& input, QStri
     q.addBindValue(rec.skinSyncEnabled ? 1 : 0);
     q.addBindValue(rec.skinSyncPort);
     q.addBindValue(nonNullStr(rec.skinSyncToken));
+    q.addBindValue(rec.skinSyncTlsEnabled ? 1 : 0);
+    q.addBindValue(nonNullStr(rec.skinSyncCertFp));
 
     if (!q.exec()) {
         if (errorOut) *errorOut = "Failed inserting dedicated server into SQLite: " + q.lastError().text();
@@ -306,7 +310,7 @@ bool ServerRepository::updateServer(const DedicatedServerRecord& updated, QStrin
         "source_profile_id=?, source_profile_name=?, imported_world_source=?, "
         "updated_at=?, last_launched_at=?, "
         "network_mode=?, zerotier_network_id=?, zerotier_interface=?, "
-        "skin_sync_enabled=?, skin_sync_port=?, skin_sync_token=? WHERE id=?");
+        "skin_sync_enabled=?, skin_sync_port=?, skin_sync_token=?, skin_sync_tls_enabled=?, skin_sync_cert_fp=? WHERE id=?");
     q.addBindValue(nonNullStr(rec.name));
     q.addBindValue(nonNullStr(rec.mcVersion));
     q.addBindValue(static_cast<int>(rec.loader));
@@ -333,6 +337,8 @@ bool ServerRepository::updateServer(const DedicatedServerRecord& updated, QStrin
     q.addBindValue(rec.skinSyncEnabled ? 1 : 0);
     q.addBindValue(rec.skinSyncPort);
     q.addBindValue(nonNullStr(rec.skinSyncToken));
+    q.addBindValue(rec.skinSyncTlsEnabled ? 1 : 0);
+    q.addBindValue(nonNullStr(rec.skinSyncCertFp));
     q.addBindValue(nonNullStr(rec.id));
 
     if (!q.exec()) {

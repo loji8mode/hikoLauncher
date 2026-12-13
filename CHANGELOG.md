@@ -1,5 +1,45 @@
 # Changelog
 
+## [0.6.0] — 2026-12-13 — Milestone 6.0: Microsoft Authentication, ZeroTier Skin Synchronization & Universal Linux Support
+
+### Added — Genuine Microsoft / Minecraft Java Edition Authentication & Credential Security
+- **Complete Official Authentication Pipeline (`MicrosoftAuthService.h/.cpp`, `AccountRepository.*`, `Database.cpp` Schema v13):**
+  - Implemented RFC 7636 OAuth 2.0 Authorization Code + PKCE (`S256`) using RFC 8252 ephemeral `127.0.0.1:0` loopback callback in the real system browser (zero embedded login webview, zero password collection, zero embedded secrets, zero third-party client IDs).
+  - Full chain: Microsoft OAuth 2.0 token exchange → Xbox Live (`user.auth.xboxlive.com`) → XSTS (`xsts.auth.xboxlive.com` with explicit `XErr` codes `2148916233`/`2148916235`/`2148916236`/`2148916238`) → Minecraft Services (`login_with_xbox`, with actionable HTTP `403` application-approval handling) → Java Edition entitlement verification (`/entitlements/mcstore`) → Official Profile/UUID/skin/cape retrieval (`/minecraft/profile`) → Automatic silent refresh → Official skin upload (`POST /minecraft/profile/skins`, Classic & Slim) with explicit confirmation.
+  - Authored complete owner registration guide in `docs/MICROSOFT_APP_REGISTRATION.md`. *(Verified end-to-end against controlled loopback OAuth/XBL/XSTS/MC Services fixtures in Suite 187; live production sign-in and `online-mode=true` multiplayer remain pending owner Entra Client ID + Mojang Game Service API review.)*
+- **Secure Linux Credential Storage (`SecretStore.h/.cpp`):**
+  - Implemented `LibSecret` (`libsecret-1`), `KWalletDBus` (`Qt6::DBus`), and explicit **`SessionOnlySecretStore` (strictly in-memory)** fallback with `OPENSSL_cleanse` memory wiping — zero plaintext tokens in SQLite, `settings.ini`, logs, exports, or backups.
+- **Complete Account Management UI (`MicrosoftAuthDialog.h/.cpp`, `SettingsPage.cpp`) & Official Launch Isolation (`MinecraftLaunchBuilder.*`, `MinecraftLauncherService.*`):**
+  - Added `+ Sign in with Microsoft…`, browser-authorization progress/cancel dialog, keyring storage indicator, account-state badges (`Authenticated`, `Expired`, `No Java Entitlement`, `Local / Offline`), `Reauthenticate`, `Upload Official Skin…`, and `Remove Account` (wiping `SecretStore`).
+  - Official Microsoft launches use `userType=msa`, genuine UUID/access token/XUID, strictly enforce verified Java Edition entitlement, unconditionally strip `-Dminecraft.api.*` overrides, never touch `VanillaSkinSessionService` or `LocalSkinService`, and mask sensitive arguments in logs.
+
+### Added — ZeroTier Encrypted TLS Cosmetic Sync & `Vanilla + hiko Cosmetic Support`
+- **Encrypted Cosmetic Distribution (`ServerSkinSyncService.h/.cpp`, `CosmeticSyncBridge.h/.cpp`):**
+  - Upgraded `ServerSkinSyncService` to `QSslServer` TLS 1.2/1.3 with persisted per-server ECDSA P-256 X.509 certificates (`0600` private keys) and strict constant-time SHA-256 certificate fingerprint pinning.
+  - Refuses wildcard `0.0.0.0`/`::` binds (explicit private/ZeroTier interface selection only).
+  - Added authenticated UUID & username cosmetic lookup/texture endpoints (`/hiko/v1/cosmetics/by-uuid/...`, `/by-name/...`, `/textures/...`, `/list`, `PUT /hiko/v1/skins/...` with `X-Hiko-Player-Uuid`) gated by scoped per-player HMAC-SHA256 credentials, ±120 s timestamps, nonce replay protection, and revocation.
+  - Added loopback-only `CosmeticSyncBridge` (`127.0.0.1:0`) gated by per-launch `X-Hiko-Bridge-Token` + loopback `Host:` validation and SHA-256 verified PNG caching.
+- **Optional Lightweight Pure-Java Cosmetic Agent (`java/cosmetic-agent/` → `hiko-cosmetic-agent.jar`, 8.7 KB):**
+  - Opt-in per-profile (`Vanilla + hiko Cosmetic Support`) zero-dependency Java instrumentation agent that intercepts ONLY `getPackedTextures` & `unpackTextures` (preserving official capes/elytras and leaving authentication, official JARs, and mod loaders 100% untouched).
+  - **Live Two-Client Verification (12/12 Screenshots in `archives/screenshots-m6.0/`):** Visually verified mutual Classic (4px) / Slim (3px) rendering, live skin update propagation, and full TLS/Minecraft server restart recovery across **Minecraft `26.4`, `26.3`, and `1.21.4`** bound to local ZeroTier interface `10.235.134.45`. *(Physical second-machine ZeroTier test honestly reported as pending an authorized second host.)*
+
+### Added & Verified — Universal Linux Portability, All 9 Package Formats & Cross-Distro VM Verification
+- **Portability & Desktop Integration:**
+  - Audited and generalized `DirectoryOpener` (Flatpak portal-first, neutral DE file managers, strict `http`/`https` allowlist, clean child environment stripping AppImage `LD_LIBRARY_PATH`), `JavaRuntimeService` (added `/app/jre`, `/usr/lib/sdk`), headless `--version` fast path (`main.cpp`), Qt 6.4.2 compatibility (`QTimeZone(0)`, `colorScheme()` version guard, `RetryingHttpGet` transfer-timeout normalization), OpenSSL 3.x/4.x portability (`X509_NAME_new()`), and Fedora `DEFAULT` crypto-policy `SHA1withRSA` PKCS#1 v1.5 fallback (`VanillaSkinSessionService.cpp`).
+- **All 9 Linux Packaging Formats (`packaging/`, `archives/packages-m6.0/`):**
+  1. Universal `GLIBC_2.34` / `GLIBCXX_3.4.21` **AppImage** (built on Debian 12 with X11 + Wayland Qt6 plugins, verified cross-distro on Debian 12, Ubuntu 24.04 LTS, Fedora 41, Arch Linux, and openSUSE via `--appimage-extract-and-run`).
+  2. Portable Linux `.tar.gz` archive.
+  3. Native Arch Linux `.pkg.tar.zst` (`makepkg`).
+  4. AUR source recipe (`packaging/aur/hikolauncher/{PKGBUILD,.SRCINFO}`).
+  5. AUR binary recipe (`packaging/aur/hikolauncher-bin/{PKGBUILD,.SRCINFO}`).
+  6. Native Debian 12 & Ubuntu 24.04 LTS `.deb` packages (built & lifecycle-verified inside KVM VMs).
+  7. Native Fedora 41 `.fc41.x86_64.rpm` (built with `rpmbuild -bb` including `%check` 189+GUI tests & `dnf` lifecycle-verified inside KVM VM).
+  8. Native openSUSE `.rpm` (`packaging/rpm/hikolauncher-opensuse.spec`).
+  9. Least-privilege **Flatpak** bundle (`org.kde.Platform//6.10`, `openjdk21//25.08`, built, tested `189/189` + `hiko_gui_test` inside SDK, installed & GUI-verified under `xvfb-run`).
+- **Tests, Sanitizers & Security Audit:**
+  - Expanded backend suite to **189/189 suites** (Suites 187–189 covering Microsoft OAuth+PKCE+SecretStore+launch isolation, ZeroTier TLS+cert-pinning+HMAC+CosmeticSyncBridge, and Linux portability/URL validation) + `hiko_gui_test`.
+  - **100% passing** under BOTH **GCC 16.2.1 ASan+UBSan** AND **Clang 23.1.7 ASan+UBSan**, plus **Gitleaks `0` leaks**. Documented in `docs/SECURITY_AUDIT_v0.6.0.md` and `docs/LINUX_COMPATIBILITY.md`.
+
 ## [0.5.4] — 2026-12-13 — Milestone 5.4: Bug Fixes, Runtime Reliability & Final Security Stabilization
 
 ### Fixed — Preset Dialog Crash, GUI Lifetime Audit & Preset Usability

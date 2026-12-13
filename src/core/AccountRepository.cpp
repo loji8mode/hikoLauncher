@@ -43,6 +43,31 @@ bool AccountRepository::validateUsername(const QString& username, QString* error
     return true;
 }
 
+static QString formatAccountStatusText(const Account& a) {
+    if (a.type == AccountType::Local) {
+        return QStringLiteral("Local offline account (for offline & offline-compatible servers)");
+    }
+    switch (a.authState) {
+        case MicrosoftAccountAuthState::Authenticated:
+            return a.ownsMinecraftJava
+                       ? QStringLiteral("Microsoft account — Minecraft: Java Edition verified")
+                       : QStringLiteral("Microsoft account — No Minecraft: Java Edition entitlement");
+        case MicrosoftAccountAuthState::SessionOnly:
+            return a.ownsMinecraftJava
+                       ? QStringLiteral("Microsoft account — Authenticated (session-only; clears on exit)")
+                       : QStringLiteral("Microsoft account — No Java Edition entitlement (session-only)");
+        case MicrosoftAccountAuthState::Expired:
+            return QStringLiteral("Microsoft account — Session expired (refresh or reauthenticate required)");
+        case MicrosoftAccountAuthState::NoEntitlement:
+            return QStringLiteral("Microsoft account — Does not own Minecraft: Java Edition");
+        case MicrosoftAccountAuthState::NeedsReauth:
+            return QStringLiteral("Microsoft account — Reauthentication required");
+        case MicrosoftAccountAuthState::NotApplicable:
+            break;
+    }
+    return QStringLiteral("Microsoft account — Reauthentication required");
+}
+
 bool AccountRepository::loadAll(QString* errorOut) {
     m_accounts.clear();
     m_activeAccountId.clear();
@@ -55,7 +80,9 @@ bool AccountRepository::loadAll(QString* errorOut) {
     QSqlQuery q(m_db->connection());
     const QString sql =
         "SELECT id, username, account_type, is_default, avatar_color, avatar_path, created_at, updated_at, last_used_at, "
-        "skin_path, skin_model, skin_sha256, skin_updated_at, skin_source, default_skin_id "
+        "skin_path, skin_model, skin_sha256, skin_updated_at, skin_source, default_skin_id, "
+        "minecraft_uuid, xuid, auth_state, owns_mc_java, token_expires_at, "
+        "official_skin_url, official_skin_variant, official_cape_url, official_cape_alias, credential_storage_mode "
         "FROM accounts ORDER BY created_at ASC";
     if (!q.exec(sql)) {
         if (errorOut) *errorOut = "Failed to load accounts: " + q.lastError().text();
@@ -69,7 +96,7 @@ bool AccountRepository::loadAll(QString* errorOut) {
         a.type = static_cast<AccountType>(q.value(2).toInt());
         a.isDefault = q.value(3).toInt() != 0;
         a.avatarColor = q.value(4).toString();
-        if (a.avatarColor.isEmpty()) a.avatarColor = "#72D6A0";
+        if (a.avatarColor.isEmpty()) a.avatarColor = (a.type == AccountType::Microsoft) ? "#4DA3FF" : "#72D6A0";
         const QString storedAvatar = q.value(5).toString();
         a.avatarPath = m_paths ? m_paths->resolveManagedPath(storedAvatar) : storedAvatar;
         a.createdAt = q.value(6).toString();
@@ -85,9 +112,24 @@ bool AccountRepository::loadAll(QString* errorOut) {
         if (a.skinSource == AccountSkinSource::AutoDefault && !a.skinPath.isEmpty()) {
             a.skinSource = AccountSkinSource::Custom;
         }
-        a.statusText = (a.type == AccountType::Local)
-                           ? "Local offline account (for offline & offline-compatible servers)"
-                           : "Microsoft account (authentication pending)";
+        a.minecraftUuid = q.value(15).toString().trimmed().toLower();
+        a.xuid = q.value(16).toString().trimmed();
+        a.authState = static_cast<MicrosoftAccountAuthState>(q.value(17).toInt());
+        a.ownsMinecraftJava = q.value(18).toInt() != 0;
+        a.tokenExpiresAt = q.value(19).toString().trimmed();
+        a.officialSkinUrl = q.value(20).toString().trimmed();
+        a.officialSkinVariant = q.value(21).toString().trimmed().toLower();
+        if (a.officialSkinVariant != "slim") a.officialSkinVariant = "classic";
+        a.officialCapeUrl = q.value(22).toString().trimmed();
+        a.officialCapeAlias = q.value(23).toString().trimmed();
+        a.credentialStorageMode = q.value(24).toString().trimmed();
+        // If this Microsoft account was previously authenticated in SessionOnly mode,
+        // tokens were cleared on previous exit — mark transparently as NeedsReauth!
+        if (a.type == AccountType::Microsoft &&
+            (a.authState == MicrosoftAccountAuthState::SessionOnly || a.credentialStorageMode == "session_only")) {
+            a.authState = MicrosoftAccountAuthState::NeedsReauth;
+        }
+        a.statusText = formatAccountStatusText(a);
         m_accounts.push_back(a);
     }
 
@@ -469,7 +511,249 @@ bool AccountRepository::deleteAccount(const QString& id, QString* errorOut) {
         emit activeAccountChanged(m_activeAccountId);
     }
     emit logMessage(LogSeverity::Info, "Accounts",
-                    QString("Deleted local account '%1' [id=%2].").arg(deletedName, id.left(8)));
+                    QString("Deleted %1 account '%2' [id=%3].")
+                        .arg(m_accounts.isEmpty() ? "selected" : "user", deletedName, id.left(8)));
+    emit accountsChanged();
+    return true;
+}
+
+Account* AccountRepository::findByMinecraftUuid(const QString& minecraftUuid) {
+    const QString norm = minecraftUuid.trimmed().toLower().remove('-');
+    if (norm.isEmpty()) return nullptr;
+    for (auto& a : m_accounts) {
+        if (a.type == AccountType::Microsoft && a.minecraftUuid.trimmed().toLower().remove('-') == norm) {
+            return &a;
+        }
+    }
+    return nullptr;
+}
+
+const Account* AccountRepository::findByMinecraftUuid(const QString& minecraftUuid) const {
+    const QString norm = minecraftUuid.trimmed().toLower().remove('-');
+    if (norm.isEmpty()) return nullptr;
+    for (const auto& a : m_accounts) {
+        if (a.type == AccountType::Microsoft && a.minecraftUuid.trimmed().toLower().remove('-') == norm) {
+            return &a;
+        }
+    }
+    return nullptr;
+}
+
+QString AccountRepository::upsertMicrosoftAccount(const QString& minecraftUuid,
+                                                  const QString& username,
+                                                  const QString& xuid,
+                                                  MicrosoftAccountAuthState authState,
+                                                  bool ownsMinecraftJava,
+                                                  const QString& tokenExpiresAtIso,
+                                                  const QString& officialSkinUrl,
+                                                  const QString& officialSkinVariant,
+                                                  const QString& officialCapeUrl,
+                                                  const QString& officialCapeAlias,
+                                                  const QString& credentialStorageMode,
+                                                  QString* errorOut) {
+    if (!m_db || !m_db->isOpen()) {
+        if (errorOut) *errorOut = QStringLiteral("Database is not available.");
+        return {};
+    }
+    const QString normUuid = minecraftUuid.trimmed().toLower().remove('-');
+    const QString cleanUser = username.trimmed();
+    if (cleanUser.isEmpty()) {
+        if (errorOut) *errorOut = QStringLiteral("Microsoft account username cannot be empty.");
+        return {};
+    }
+    const QString normVar = (officialSkinVariant.trimmed().toLower() == "slim") ? QStringLiteral("slim") : QStringLiteral("classic");
+    const QString now = nowUtcIso();
+
+    Account* existing = normUuid.isEmpty() ? nullptr : findByMinecraftUuid(normUuid);
+    if (!m_db->beginTransaction()) {
+        if (errorOut) *errorOut = QStringLiteral("Failed to start Microsoft account transaction.");
+        return {};
+    }
+
+    QString accountId;
+    if (existing) {
+        accountId = existing->id;
+        QSqlQuery q(m_db->connection());
+        q.prepare("UPDATE accounts SET username=?, xuid=?, auth_state=?, owns_mc_java=?, token_expires_at=?, "
+                  "official_skin_url=?, official_skin_variant=?, official_cape_url=?, official_cape_alias=?, "
+                  "credential_storage_mode=?, updated_at=?, last_used_at=? WHERE id=?");
+        q.addBindValue(cleanUser);
+        q.addBindValue(nonNullStr(xuid.trimmed()));
+        q.addBindValue(static_cast<int>(authState));
+        q.addBindValue(ownsMinecraftJava ? 1 : 0);
+        q.addBindValue(nonNullStr(tokenExpiresAtIso.trimmed()));
+        q.addBindValue(nonNullStr(officialSkinUrl.trimmed()));
+        q.addBindValue(normVar);
+        q.addBindValue(nonNullStr(officialCapeUrl.trimmed()));
+        q.addBindValue(nonNullStr(officialCapeAlias.trimmed()));
+        q.addBindValue(nonNullStr(credentialStorageMode.trimmed()));
+        q.addBindValue(now);
+        q.addBindValue(now);
+        q.addBindValue(accountId);
+        if (!q.exec() || !m_db->commitTransaction()) {
+            const QString err = q.lastError().isValid() ? q.lastError().text() : QStringLiteral("Failed to update Microsoft account.");
+            m_db->rollbackTransaction();
+            if (errorOut) *errorOut = err;
+            return {};
+        }
+        existing->username = cleanUser;
+        existing->xuid = xuid.trimmed();
+        existing->authState = authState;
+        existing->ownsMinecraftJava = ownsMinecraftJava;
+        existing->tokenExpiresAt = tokenExpiresAtIso.trimmed();
+        existing->officialSkinUrl = officialSkinUrl.trimmed();
+        existing->officialSkinVariant = normVar;
+        existing->officialCapeUrl = officialCapeUrl.trimmed();
+        existing->officialCapeAlias = officialCapeAlias.trimmed();
+        existing->credentialStorageMode = credentialStorageMode.trimmed();
+        existing->updatedAt = now;
+        existing->lastUsed = now;
+        existing->statusText = formatAccountStatusText(*existing);
+    } else {
+        accountId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const bool makeDefault = m_accounts.isEmpty();
+        const QString color = QStringLiteral("#4DA3FF");
+        QSqlQuery q(m_db->connection());
+        q.prepare("INSERT INTO accounts (id, username, account_type, is_default, avatar_color, avatar_path, "
+                  "created_at, updated_at, last_used_at, minecraft_uuid, xuid, auth_state, owns_mc_java, "
+                  "token_expires_at, official_skin_url, official_skin_variant, official_cape_url, "
+                  "official_cape_alias, credential_storage_mode) "
+                  "VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+        q.addBindValue(accountId);
+        q.addBindValue(cleanUser);
+        q.addBindValue(static_cast<int>(AccountType::Microsoft));
+        q.addBindValue(makeDefault ? 1 : 0);
+        q.addBindValue(color);
+        q.addBindValue(now);
+        q.addBindValue(now);
+        q.addBindValue(now);
+        q.addBindValue(nonNullStr(normUuid));
+        q.addBindValue(nonNullStr(xuid.trimmed()));
+        q.addBindValue(static_cast<int>(authState));
+        q.addBindValue(ownsMinecraftJava ? 1 : 0);
+        q.addBindValue(nonNullStr(tokenExpiresAtIso.trimmed()));
+        q.addBindValue(nonNullStr(officialSkinUrl.trimmed()));
+        q.addBindValue(normVar);
+        q.addBindValue(nonNullStr(officialCapeUrl.trimmed()));
+        q.addBindValue(nonNullStr(officialCapeAlias.trimmed()));
+        q.addBindValue(nonNullStr(credentialStorageMode.trimmed()));
+        if (!q.exec() || !m_db->commitTransaction()) {
+            const QString err = q.lastError().isValid() ? q.lastError().text() : QStringLiteral("Failed to create Microsoft account.");
+            m_db->rollbackTransaction();
+            if (errorOut) *errorOut = err;
+            return {};
+        }
+        Account a;
+        a.id = accountId;
+        a.username = cleanUser;
+        a.type = AccountType::Microsoft;
+        a.isDefault = makeDefault;
+        a.avatarColor = color;
+        a.createdAt = now;
+        a.updatedAt = now;
+        a.lastUsed = now;
+        a.minecraftUuid = normUuid;
+        a.xuid = xuid.trimmed();
+        a.authState = authState;
+        a.ownsMinecraftJava = ownsMinecraftJava;
+        a.tokenExpiresAt = tokenExpiresAtIso.trimmed();
+        a.officialSkinUrl = officialSkinUrl.trimmed();
+        a.officialSkinVariant = normVar;
+        a.officialCapeUrl = officialCapeUrl.trimmed();
+        a.officialCapeAlias = officialCapeAlias.trimmed();
+        a.credentialStorageMode = credentialStorageMode.trimmed();
+        a.statusText = formatAccountStatusText(a);
+        m_accounts.push_back(a);
+    }
+
+    setActiveAccount(accountId);
+    emit logMessage(LogSeverity::Info, "Accounts",
+                    QString("Saved Microsoft account '%1' [uuid=%2, state=%3].")
+                        .arg(cleanUser, normUuid.left(8), microsoftAuthStateName(authState)));
+    emit accountsChanged();
+    return accountId;
+}
+
+bool AccountRepository::updateMicrosoftAccountSession(const QString& id,
+                                                      MicrosoftAccountAuthState authState,
+                                                      bool ownsMinecraftJava,
+                                                      const QString& tokenExpiresAtIso,
+                                                      const QString& username,
+                                                      const QString& credentialStorageMode,
+                                                      QString* errorOut) {
+    if (!m_db || !m_db->isOpen()) {
+        if (errorOut) *errorOut = QStringLiteral("Database is not available.");
+        return false;
+    }
+    Account* a = findById(id);
+    if (!a || a->type != AccountType::Microsoft) {
+        if (errorOut) *errorOut = QStringLiteral("Microsoft account not found.");
+        return false;
+    }
+    const QString now = nowUtcIso();
+    const QString nextUser = username.trimmed().isEmpty() ? a->username : username.trimmed();
+    const QString nextMode = credentialStorageMode.trimmed().isEmpty() ? a->credentialStorageMode : credentialStorageMode.trimmed();
+
+    QSqlQuery q(m_db->connection());
+    q.prepare("UPDATE accounts SET username=?, auth_state=?, owns_mc_java=?, token_expires_at=?, "
+              "credential_storage_mode=?, updated_at=? WHERE id=?");
+    q.addBindValue(nextUser);
+    q.addBindValue(static_cast<int>(authState));
+    q.addBindValue(ownsMinecraftJava ? 1 : 0);
+    q.addBindValue(nonNullStr(tokenExpiresAtIso.trimmed()));
+    q.addBindValue(nonNullStr(nextMode));
+    q.addBindValue(now);
+    q.addBindValue(id);
+    if (!q.exec()) {
+        if (errorOut) *errorOut = q.lastError().text();
+        return false;
+    }
+    a->username = nextUser;
+    a->authState = authState;
+    a->ownsMinecraftJava = ownsMinecraftJava;
+    a->tokenExpiresAt = tokenExpiresAtIso.trimmed();
+    a->credentialStorageMode = nextMode;
+    a->updatedAt = now;
+    a->statusText = formatAccountStatusText(*a);
+    emit accountsChanged();
+    return true;
+}
+
+bool AccountRepository::updateOfficialSkinMetadata(const QString& id,
+                                                   const QString& officialSkinUrl,
+                                                   const QString& officialSkinVariant,
+                                                   const QString& officialCapeUrl,
+                                                   const QString& officialCapeAlias,
+                                                   QString* errorOut) {
+    if (!m_db || !m_db->isOpen()) {
+        if (errorOut) *errorOut = QStringLiteral("Database is not available.");
+        return false;
+    }
+    Account* a = findById(id);
+    if (!a || a->type != AccountType::Microsoft) {
+        if (errorOut) *errorOut = QStringLiteral("Microsoft account not found.");
+        return false;
+    }
+    const QString normVar = (officialSkinVariant.trimmed().toLower() == "slim") ? QStringLiteral("slim") : QStringLiteral("classic");
+    const QString now = nowUtcIso();
+    QSqlQuery q(m_db->connection());
+    q.prepare("UPDATE accounts SET official_skin_url=?, official_skin_variant=?, official_cape_url=?, "
+              "official_cape_alias=?, updated_at=? WHERE id=?");
+    q.addBindValue(nonNullStr(officialSkinUrl.trimmed()));
+    q.addBindValue(normVar);
+    q.addBindValue(nonNullStr(officialCapeUrl.trimmed()));
+    q.addBindValue(nonNullStr(officialCapeAlias.trimmed()));
+    q.addBindValue(now);
+    q.addBindValue(id);
+    if (!q.exec()) {
+        if (errorOut) *errorOut = q.lastError().text();
+        return false;
+    }
+    a->officialSkinUrl = officialSkinUrl.trimmed();
+    a->officialSkinVariant = normVar;
+    a->officialCapeUrl = officialCapeUrl.trimmed();
+    a->officialCapeAlias = officialCapeAlias.trimmed();
+    a->updatedAt = now;
     emit accountsChanged();
     return true;
 }

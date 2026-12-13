@@ -2,6 +2,7 @@
 
 #include "AccountRepository.h"
 #include "ArchiveExtractor.h"
+#include "CosmeticSyncBridge.h"
 #include "DataPaths.h"
 #include "DownloadManager.h"
 #include "NetworkRetryPolicy.h"
@@ -9,11 +10,13 @@
 #include "JavaRuntimeService.h"
 #include "LaunchConfig.h"
 #include "LoaderMetadataService.h"
+#include "MicrosoftAuthService.h"
 #include "MinecraftLaunchBuilder.h"
 #include "MinecraftMetadata.h"
 #include "MinecraftVersionService.h"
 #include "Models.h"
 #include "ProfileRepository.h"
+#include "SecretStore.h"
 #include "VanillaSkinSessionService.h"
 
 #include <QElapsedTimer>
@@ -106,6 +109,14 @@ public:
         m_skinService = skinService;
         m_contentService = contentService;
     }
+    void setMicrosoftAuthIntegration(MicrosoftAuthService* authService, SecretStore* secretStore) {
+        m_msAuthService = authService;
+        m_secretStore = secretStore;
+    }
+    void setPendingCosmeticSyncPeer(const CosmeticSyncPeerConfig& peerCfg) {
+        m_pendingCosmeticPeer = peerCfg;
+    }
+    CosmeticSyncBridge* cosmeticSyncBridge() { return m_cosmeticBridge; }
 
     bool isBusy() const { return m_phase != LaunchWorkflowPhase::Idle && m_phase != LaunchWorkflowPhase::Error; }
     bool isRunningGame() const { return m_phase == LaunchWorkflowPhase::Launching || m_phase == LaunchWorkflowPhase::Running; }
@@ -175,6 +186,11 @@ private:
     const SystemProbeInfo* m_sysInfo = nullptr;
     LocalSkinService* m_skinService = nullptr;
     InstalledContentService* m_contentService = nullptr;
+    MicrosoftAuthService* m_msAuthService = nullptr;
+    SecretStore* m_secretStore = nullptr;
+    CosmeticSyncBridge* m_cosmeticBridge = nullptr;
+    CosmeticSyncPeerConfig m_pendingCosmeticPeer;
+    bool m_waitingForMsRefresh = false;
 
     QNetworkAccessManager m_nam;
     QPointer<RetryingHttpGet> m_metaGet;

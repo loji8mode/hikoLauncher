@@ -17,6 +17,7 @@ namespace hiko {
 
 struct SynchronizedSkinRecord {
     QString username;         // Preserved Minecraft username casing
+    QString playerUuid;       // 32-char lowercase hex UUID (official Microsoft UUID or offline UUIDv3)
     QString ownerAccountId;   // Server-authoritative owner ID (derived from authenticated credential, NEVER forged headers)
     SkinModel model = SkinModel::Classic;
     QString sha256;           // 64-char lowercase hex SHA-256 of normalized 64x64 PNG
@@ -46,9 +47,12 @@ struct SkinInviteCode {
 
 struct ServerSkinSyncStatus {
     bool running = false;
+    bool tlsEnabled = false;
     QString bindAddress;
     int port = 0;
-    QString rootUrl;          // e.g. "http://127.0.0.1:25791/csl/"
+    QString rootUrl;                // e.g. "http://127.0.0.1:25791/csl/" or "https://10.x.y.z:25791/csl/"
+    QString cosmeticBaseUrl;        // e.g. "https://10.x.y.z:25791"
+    QString certFingerprintSha256;  // 64-char lowercase hex SHA-256 of server TLS certificate (when tlsEnabled)
     int skinCount = 0;
     int activePlayerCredentials = 0;
     qint64 totalTextureBytes = 0;
@@ -81,6 +85,7 @@ public:
     ~ServerSkinSyncService() override;
 
     static bool isValidSkinUsername(const QString& username);
+    static bool isValidPlayerUuid(const QString& uuid);
     static bool isValidSha256Hex(const QString& sha256);
     static bool isValidOwnerAccountId(const QString& accountId);
     static bool isValidKeyId(const QString& keyId);
@@ -99,14 +104,23 @@ public:
     // Secret-free CustomSkinLoader ExtraList JSON for friends on compatible launchers (Prism/MultiMC/etc.)
     static QByteArray buildExtraListJson(const QString& serverName, const QString& cslRootUrl);
 
-    // Lifecycle per dedicated server (strictly bound to bindAddress; refuses empty/implicit 0.0.0.0 fallback)
+    // Generate or load persisted per-server ECDSA P-256 TLS certificate (0600 private key) & SHA-256 fingerprint
+    static bool ensureServerTlsCertificate(const QString& storeDir,
+                                           const QString& bindAddress,
+                                           QByteArray* certPemOut,
+                                           QByteArray* keyPemOut,
+                                           QString* sha256FingerprintOut,
+                                           QString* errorOut = nullptr);
+
+    // Lifecycle per dedicated server (strictly bound to bindAddress; refuses empty or wildcard 0.0.0.0/::)
     bool startForServer(const QString& serverId,
                         const QString& serverRootDir,
                         const QString& serverName,
                         const QString& bindAddress,
                         int port,
                         const QString& adminSecretToken,
-                        QString* errorOut = nullptr);
+                        QString* errorOut = nullptr,
+                        bool tlsEnabled = false);
     void stopForServer(const QString& serverId);
     void stopAll();
 
@@ -140,7 +154,8 @@ public:
                           SkinModel model,
                           bool allowOwnerOverride = false,
                           QString* sha256Out = nullptr,
-                          QString* errorOut = nullptr);
+                          QString* errorOut = nullptr,
+                          const QString& playerUuid = QString());
 
     bool removeSkinDirect(const QString& serverId,
                           const QString& username,
@@ -164,7 +179,7 @@ public:
     QVector<SynchronizedSkinRecord> listSkins(const QString& serverId) const;
     static QVector<SynchronizedSkinRecord> loadRegistryFromDisk(const QString& serverRootDir);
 
-    // Replay-resistant HMAC-SHA256 signed HTTP client helpers (ZERO cleartext secret on wire!)
+    // Replay-resistant HMAC-SHA256 signed HTTP/HTTPS (pinned-TLS) client helpers (ZERO cleartext secret on wire!)
     static bool publishSkinSignedOverHttp(const QString& cslRootUrl,
                                           const QString& keyId,
                                           const QString& secretKey,
@@ -175,7 +190,9 @@ public:
                                           int timeoutMs = 5000,
                                           QString* sha256Out = nullptr,
                                           QString* errorOut = nullptr,
-                                          int* httpStatusOut = nullptr);
+                                          int* httpStatusOut = nullptr,
+                                          const QString& pinnedCertSha256 = QString(),
+                                          const QString& playerUuid = QString());
 
     static bool removeSkinSignedOverHttp(const QString& cslRootUrl,
                                          const QString& keyId,
@@ -184,14 +201,38 @@ public:
                                          const QString& adminTargetOwnerAccountId = QString(),
                                          int timeoutMs = 5000,
                                          QString* errorOut = nullptr,
-                                         int* httpStatusOut = nullptr);
+                                         int* httpStatusOut = nullptr,
+                                         const QString& pinnedCertSha256 = QString());
 
     static bool redeemInviteCodeOverHttp(const QString& cslRootUrl,
                                          const QString& inviteCode,
                                          const QString& requestedUsername,
                                          SkinPlayerCredential* credOut,
                                          int timeoutMs = 5000,
-                                         QString* errorOut = nullptr);
+                                         QString* errorOut = nullptr,
+                                         const QString& pinnedCertSha256 = QString());
+
+    // Authenticated HTTPS/pinned-TLS cosmetic peer queries (ZeroTier cosmetic sync §10)
+    static bool fetchCosmeticRecordOverHttp(const QString& serverBaseUrl,
+                                            const QString& keyId,
+                                            const QString& secretKey,
+                                            const QString& uuidOrEmpty,
+                                            const QString& usernameOrEmpty,
+                                            SynchronizedSkinRecord* recordOut,
+                                            int timeoutMs = 5000,
+                                            QString* errorOut = nullptr,
+                                            int* httpStatusOut = nullptr,
+                                            const QString& pinnedCertSha256 = QString());
+
+    static bool downloadCosmeticTextureOverHttp(const QString& serverBaseUrl,
+                                                const QString& keyId,
+                                                const QString& secretKey,
+                                                const QString& sha256,
+                                                QByteArray* pngBytesOut,
+                                                int timeoutMs = 5000,
+                                                QString* errorOut = nullptr,
+                                                int* httpStatusOut = nullptr,
+                                                const QString& pinnedCertSha256 = QString());
 
     // Host-side convenience wrappers (now authenticate via HMAC-SHA256 with keyId="admin" — never cleartext!)
     static bool publishSkinOverHttp(const QString& cslRootUrl,
@@ -230,10 +271,14 @@ private:
         QString serverName;
         QString bindAddress;
         int port = 0;
+        bool tlsEnabled = false;
+        QString certFingerprintSha256;
+        QString cosmeticBaseUrl;
         QString rootUrl;
         QByteArray adminSecretUtf8;
         QTcpServer* tcpServer = nullptr;
         QMap<QString, SynchronizedSkinRecord> recordsByLowerUser;
+        QMap<QString, QString> lowerUserByUuid; // 32-hex lowercase UUID -> lower username
         QMap<QString, SkinPlayerCredential> credentialsByKeyId;
         QMap<QString, SkinInviteCode> invitesByCode;
         QHash<QString, qint64> seenNoncesExpirySec;
@@ -283,7 +328,8 @@ private:
                             bool allowOwnerOverride,
                             int* httpStatusOut,
                             QString* sha256Out,
-                            QString* errorOut);
+                            QString* errorOut,
+                            const QString& playerUuid = QString());
 
     bool removeSkinInternal(ServerEndpoint& ep,
                             const QString& username,

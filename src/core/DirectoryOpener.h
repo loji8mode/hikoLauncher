@@ -2,6 +2,7 @@
 
 #include <QString>
 #include <QStringList>
+#include <QUrl>
 
 namespace hiko {
 
@@ -11,13 +12,13 @@ struct OpenDirectoryResult {
     QString errorMessage;
 };
 
-// Centralized, KohikoDE-safe directory opener for Linux X11/Wayland desktops.
-// Avoids broken xdg-desktop-portal sessions where systemd --user lacks DISPLAY
-// by resolving the user's configured default inode/directory handler and launching
-// it directly with structured QProcess arguments inheriting hikoLauncher's display env.
+// Centralized, distribution-independent directory & browser opener for Linux X11, Wayland & Flatpak desktops.
+// Uses xdg-open/portals inside Flatpak sandboxes and resolves the user's configured default desktop handler
+// on native Linux while preserving DISPLAY/WAYLAND_DISPLAY and stripping AppImage LD_LIBRARY_PATH overrides.
 class DirectoryOpener {
 public:
     static OpenDirectoryResult openDirectory(const QString& path, bool createIfMissing = false);
+    static bool openExternalUrl(const QUrl& url, QString* errorOut = nullptr);
 
     // Pure helpers exposed for deterministic unit testing
     static QString queryDefaultDirectoryDesktopId();

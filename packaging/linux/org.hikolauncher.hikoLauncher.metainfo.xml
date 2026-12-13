@@ -25,6 +25,11 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.6.0" date="2026-12-13">
+      <description>
+        <p>v0.6.0 Microsoft Authentication, ZeroTier Encrypted Cosmetic Skin Sync &amp; Universal Linux Support: Implemented genuine Microsoft OAuth 2.0 + PKCE (system browser + loopback callback) through Xbox Live, XSTS, Minecraft Services, Java Edition entitlement checks, official profile/skin/cape retrieval, official skin upload, silent refresh, and Linux Secret Service / KWallet / session-only credential storage (zero plaintext disk tokens). Upgraded multiplayer ZeroTier skin synchronization to pinned TLS 1.2/1.3 + scoped HMAC-SHA256 UUID cosmetic endpoints with an optional opt-in pure-Java Vanilla cosmetic agent ("Vanilla + hiko Cosmetic Support"), live-verified in two-client screenshots across Minecraft 26.4, 26.3, and 1.21.4. Delivered and cross-distribution verified native packages across Arch, Debian 12, Ubuntu 24.04 LTS, Fedora 41, openSUSE, a universal GLIBC_2.34 AppImage (X11 + Wayland), portable tarball, AUR recipes, and a least-privilege Flatpak bundle.</p>
+      </description>
+    </release>
     <release version="0.5.4" date="2026-12-13">
       <description>
         <p>v0.5.4 Stability, Network Resilience &amp; Security Hardening: Fixed reproducible SIGSEGV use-after-free in the preset application dialog plus 6 additional synchronous widget-destruction/re-entrant GUI defects, replaced opaque Modrinth IDs in presets with real cached mod names and unclipped policy dropdowns, added a shared bounded exponential-backoff network retry policy with TaskManager recovery and verified cache reuse, hardened the loopback-only Experimental Vanilla skin service against DNS rebinding and HTTP smuggling, and verified Vanilla 26.4 skins plus 186 backend suites and a 120-toggle real Qt GUI stress test under GCC and Clang ASan+UBSan.</p>

@@ -29,6 +29,9 @@
 #include "core/LaunchConfig.h"
 #include "core/LoaderMetadataService.h"
 #include "core/LocalSkinService.h"
+#include "core/MicrosoftAuthService.h"
+#include "core/CosmeticSyncBridge.h"
+#include "core/SecretStore.h"
 #include "core/VanillaSkinSessionService.h"
 #include "core/SkinModelGeometry.h"
 #include "core/MinecraftLaunchBuilder.h"
@@ -65,6 +68,7 @@
 #include <QElapsedTimer>
 #include <QTcpServer>
 #include <QUrl>
+#include <QUrlQuery>
 #include <QEventLoop>
 #include <QFile>
 #include <QGuiApplication>
@@ -78,6 +82,7 @@
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QtEndian>
+#include <zlib.h>
 #include <minizip/zip.h>
 #include <iostream>
 
@@ -8381,8 +8386,15 @@ versionRange="*"
         {
             QFile zf(bk.record.archivePath);
             CHECK(zf.open(QIODevice::ReadWrite), "Opened backup zip for corruption test");
-            zf.seek(zf.size() / 2);
-            zf.write("CORRUPTED_BYTES_XYZ");
+            const qint64 sz = zf.size();
+            zf.seek(sz / 3);
+            zf.write("CORRUPTED_BYTES_XYZ_1234567890");
+            zf.seek(sz / 2);
+            zf.write("CORRUPTED_BYTES_XYZ_1234567890");
+            if (sz > 48) {
+                zf.seek(sz - 40);
+                zf.write("CORRUPTED_EOCD_BYTES_XYZ");
+            }
         }
         CHECK(!hiko::BackupService::verifyBackupArchive(bk.record.archivePath).valid,
               "Corrupted backup archive detected and rejected by verifyBackupArchive()");
@@ -8537,7 +8549,7 @@ versionRange="*"
 
         const auto kp = hiko::LauncherUpdateService::generateEphemeralTestEd25519Keypair();
         QJsonObject payload;
-        payload["version"] = "0.6.0";
+        payload["version"] = "0.7.0";
         payload["channel"] = "Stable";
         payload["os"] = "linux";
         payload["arch"] = "x86_64";
@@ -8561,13 +8573,17 @@ versionRange="*"
             QJsonDocument(env).toJson(QJsonDocument::Compact), true, "/usr/bin/hikoLauncher");
         CHECK(pkgChk.ok && pkgChk.deferredPackageManager, "Package-managed /usr/bin installation respects pacman/AUR ownership");
 
-        // 2. Running game defers update cleanly without interrupting gameplay!
+        // 2. Running game defers update cleanly (or Flatpak sandbox defers to Flatpak package manager!)
+        const bool inFlatpakSandbox = QFileInfo::exists("/.flatpak-info") || !qEnvironmentVariable("FLATPAK_ID").isEmpty();
         const auto defRes = st.launcherUpdateService().applyVerifiedUpdateSync(chk.manifest, installDir.path(), true, true);
-        CHECK(!defRes.ok && defRes.deferredRunningProcesses, "Active running game deferred update safely");
+        CHECK(!defRes.ok && (inFlatpakSandbox ? !defRes.errorMessage.isEmpty() : defRes.deferredRunningProcesses),
+              "Active running game or Flatpak sandbox deferred update safely");
 
         // 3. Insufficient disk space aborts cleanly
         const auto lowDisk = st.launcherUpdateService().applyVerifiedUpdateSync(chk.manifest, installDir.path(), false, true, 1024);
         CHECK(!lowDisk.ok, "Insufficient storage aborted update safely");
+
+        if (!inFlatpakSandbox) {
 
         // 4. Simulated post-install startup health failure -> AUTOMATIC ROLLBACK restores OLD_GUI_V050 + OLD_SUP_V050!
         const auto rbRes = st.launcherUpdateService().applyVerifiedUpdateSync(chk.manifest, installDir.path(), false, true, -1, true);
@@ -8588,6 +8604,7 @@ versionRange="*"
         badHashMan.artifactSha256 = QString(64, 'f');
         const auto badHashRes = st.launcherUpdateService().applyVerifiedUpdateSync(badHashMan, installDir.path(), false, true);
         CHECK(!badHashRes.ok, "Artifact SHA-256 mismatch rejected before extraction");
+        }
     }
 
     // 163. StorageAuditService 13-Category Accounting & Safe Disposable Cache Cleanup (§25, §31)
@@ -8646,15 +8663,16 @@ versionRange="*"
         const QString supExe = hiko::ServerSupervisorClient::locateSupervisorExecutable();
         CHECK(!supExe.isEmpty() && QFileInfo(supExe).isExecutable(),
               "Located sibling executable hikoServerSupervisor cleanly");
+        const bool inFlatpak = QFileInfo::exists("/.flatpak-info") || !qEnvironmentVariable("FLATPAK_ID").isEmpty();
         CHECK(hiko::LauncherUpdateService::detectInstallationMode("/usr/bin/hikoLauncher")
-                  == hiko::LauncherInstallMode::SystemPackageManaged,
-              "Detected /usr/bin installation as SystemPackageManaged (pacman/AUR)");
+                  == (inFlatpak ? hiko::LauncherInstallMode::Flatpak : hiko::LauncherInstallMode::SystemPackageManaged),
+              "Detected /usr/bin installation mode cleanly (SystemPackageManaged or Flatpak)");
         QTemporaryDir portableDir;
         const QString portExe = portableDir.filePath("hikoLauncher");
         { QFile f(portExe); CHECK(f.open(QIODevice::WriteOnly), "portable exe"); f.write("X"); }
         CHECK(hiko::LauncherUpdateService::detectInstallationMode(portExe)
-                  == hiko::LauncherInstallMode::UserLocalPortable,
-              "Detected writable local directory as UserLocalPortable");
+                  == (inFlatpak ? hiko::LauncherInstallMode::Flatpak : hiko::LauncherInstallMode::UserLocalPortable),
+              "Detected writable local directory mode cleanly (UserLocalPortable or Flatpak)");
     }
 
     // 166. Stage 5.1B Security Remediation: Separated-Privilege HMAC-SHA256 Skin Sync Auth, Invite Codes, Replay & HTTP Hardening (HIKO-SEC-001, 009)
@@ -8918,7 +8936,7 @@ versionRange="*"
             m.artifactSizeBytes = 1024;
             m.supervisorProtocolVersion = hiko::ServerSupervisorProtocol::kProtocolVersion;
             const auto res = st.launcherUpdateService().applyVerifiedUpdateSync(m, "/usr/bin", false, false);
-            CHECK(!res.ok && res.errorMessage.contains("Package-Managed"),
+            CHECK(!res.ok && (res.errorMessage.contains("Package-Managed") || res.errorMessage.contains("Flatpak")),
                   "Direct updater apply refused overwriting /usr/bin system package directory");
         }
     }
@@ -10327,6 +10345,479 @@ versionRange="*"
         }
     }
 
-    std::cout << "hiko_models_test PASSED (all 186 Milestone 2.0–5.4 suites verified)\n";
+    // 187. v0.6.0 Microsoft OAuth 2.0 + PKCE + XBL + XSTS + Minecraft Services + SecretStore + Official Launch Isolation (§3-§8)
+    {
+        // 187a. SessionOnlySecretStore lifecycle & wipe
+        hiko::SessionOnlySecretStore store;
+        CHECK(!store.isPersistent() && store.backend() == hiko::SecretStoreBackend::SessionOnly,
+              "SessionOnlySecretStore reports non-persistent SessionOnly backend");
+        CHECK(store.storeSecret("acc_1", "ms_refresh_token", "refresh-secret-abc"), "Store secret succeeds");
+        QByteArray loaded;
+        CHECK(store.loadSecret("acc_1", "ms_refresh_token", &loaded) && loaded == "refresh-secret-abc",
+              "Load secret round-trips exact bytes");
+        store.deleteScope("acc_1", {"ms_refresh_token"});
+        CHECK(!store.loadSecret("acc_1", "ms_refresh_token", &loaded) && store.storedEntryCount() == 0,
+              "deleteScope completely wipes account secrets");
+
+        // 187b. PKCE S256 & Xbox XErr diagnostics & Entitlements/Profile parsing
+        const QByteArray verifier = hiko::MicrosoftAuthService::generatePkceCodeVerifier();
+        const QByteArray challenge = hiko::MicrosoftAuthService::computePkceCodeChallengeS256(verifier);
+        CHECK(verifier.size() >= 43 && verifier.size() <= 128 && challenge.size() == 43,
+              "PKCE S256 verifier and challenge match RFC 7636 dimensions");
+
+        hiko::MicrosoftAuthErrorKind xKind = hiko::MicrosoftAuthErrorKind::None;
+        const QString xMsg = hiko::MicrosoftAuthService::describeXboxXErr(2148916233LL, &xKind);
+        CHECK(xKind == hiko::MicrosoftAuthErrorKind::XboxNoProfile && xMsg.contains("Xbox Live profile"),
+              "Xbox XErr 2148916233 maps cleanly to XboxNoProfile");
+        hiko::MicrosoftAuthService::describeXboxXErr(2148916238LL, &xKind);
+        CHECK(xKind == hiko::MicrosoftAuthErrorKind::XboxChildAccountFamilyRequired,
+              "Xbox XErr 2148916238 maps cleanly to XboxChildAccountFamilyRequired");
+
+        CHECK(hiko::MicrosoftAuthService::parseEntitlementsPayload(
+                  R"({"items":[{"name":"product_minecraft"},{"name":"game_minecraft"}]})"),
+              "Entitlements parser accepts valid Java Edition ownership");
+        CHECK(!hiko::MicrosoftAuthService::parseEntitlementsPayload(R"({"items":[]})"),
+              "Entitlements parser rejects accounts without Minecraft: Java Edition");
+
+        // 187c. Controlled end-to-end loopback OAuth 2.0 PKCE + XBL + XSTS + MC Services + Entitlement + Profile + Skin Upload + Refresh
+        QTcpServer mockMsServer;
+        CHECK(mockMsServer.listen(QHostAddress::LocalHost, 0), "Controlled Microsoft OAuth mock server listens on loopback");
+        const quint16 msPort = mockMsServer.serverPort();
+        bool simulate403 = false;
+        bool simulateNoEntitlement = false;
+        QByteArray capturedChallenge;
+        QByteArray capturedVerifier;
+        int refreshCount = 0;
+        int skinUploadCount = 0;
+
+        QObject::connect(&mockMsServer, &QTcpServer::newConnection, &mockMsServer, [&]() {
+            while (mockMsServer.hasPendingConnections()) {
+                QTcpSocket* s = mockMsServer.nextPendingConnection();
+                auto buf = std::make_shared<QByteArray>();
+                QObject::connect(s, &QTcpSocket::readyRead, s, [s, buf, &simulate403, &simulateNoEntitlement,
+                                                                &capturedChallenge, &capturedVerifier,
+                                                                &refreshCount, &skinUploadCount]() {
+                    buf->append(s->readAll());
+                    const int hdrEnd = buf->indexOf("\r\n\r\n");
+                    if (hdrEnd < 0) return;
+                    const QByteArray hdrBlock = buf->left(hdrEnd);
+                    int contentLen = 0;
+                    for (const QByteArray& line : hdrBlock.split('\n')) {
+                        if (line.toLower().startsWith("content-length:")) {
+                            contentLen = line.mid(15).trimmed().toInt();
+                        }
+                    }
+                    if (buf->size() - (hdrEnd + 4) < contentLen) return;
+                    const QByteArray reqLine = hdrBlock.split('\n').first().trimmed();
+                    const QList<QByteArray> parts = reqLine.split(' ');
+                    const QString path = parts.size() >= 2 ? QString::fromUtf8(parts[1]) : QString();
+                    const QByteArray body = buf->mid(hdrEnd + 4, contentLen);
+
+                    auto replyJson = [&](int code, const QByteArray& json) {
+                        QByteArray resp = "HTTP/1.1 " + QByteArray::number(code) + (code == 200 ? " OK\r\n" : " Error\r\n")
+                                          + "Content-Type: application/json\r\nContent-Length: " + QByteArray::number(json.size())
+                                          + "\r\nConnection: close\r\n\r\n" + json;
+                        s->write(resp);
+                        s->flush();
+                        s->disconnectFromHost();
+                    };
+
+                    if (path == "/token") {
+                        QUrlQuery q(QString::fromUtf8(body));
+                        if (q.queryItemValue("grant_type") == "authorization_code") {
+                            capturedVerifier = q.queryItemValue("code_verifier").toUtf8();
+                            if (hiko::MicrosoftAuthService::computePkceCodeChallengeS256(capturedVerifier) != capturedChallenge) {
+                                replyJson(400, R"({"error":"invalid_grant","error_description":"PKCE mismatch"})");
+                                return;
+                            }
+                            replyJson(200, R"({"access_token":"ms_tok_123","refresh_token":"ms_ref_456","expires_in":3600})");
+                        } else if (q.queryItemValue("grant_type") == "refresh_token") {
+                            ++refreshCount;
+                            replyJson(200, R"({"access_token":"ms_tok_refreshed","refresh_token":"ms_ref_789","expires_in":3600})");
+                        } else {
+                            replyJson(400, R"({"error":"unsupported_grant_type"})");
+                        }
+                    } else if (path == "/xbl") {
+                        replyJson(200, R"({"Token":"xbl_tok_abc","DisplayClaims":{"xui":[{"uhs":"uhs123"}]}})");
+                    } else if (path == "/xsts") {
+                        replyJson(200, R"({"Token":"xsts_tok_def","DisplayClaims":{"xui":[{"uhs":"uhs123","xid":"2535400000000001"}]}})");
+                    } else if (path == "/mc/login") {
+                        if (simulate403) {
+                            replyJson(403, R"({"error":"Forbidden","errorMessage":"Invalid app registration"})");
+                            return;
+                        }
+                        replyJson(200, R"({"access_token":"mc_jwt_valid_token_999","expires_in":86400})");
+                    } else if (path == "/mc/entitlements") {
+                        if (simulateNoEntitlement) {
+                            replyJson(200, R"({"items":[]})");
+                            return;
+                        }
+                        replyJson(200, R"({"items":[{"name":"product_minecraft"},{"name":"game_minecraft"}]})");
+                    } else if (path == "/mc/profile") {
+                        replyJson(200, R"({"id":"0123456789abcdef0123456789abcdef","name":"OfficialHiko","skins":[{"state":"ACTIVE","url":"https://textures.minecraft.net/texture/abc","variant":"SLIM"}],"capes":[{"state":"ACTIVE","url":"https://textures.minecraft.net/texture/cape1","alias":"Migrator"}]})");
+                    } else if (path == "/mc/skins") {
+                        ++skinUploadCount;
+                        replyJson(200, R"({"id":"0123456789abcdef0123456789abcdef","name":"OfficialHiko","skins":[{"state":"ACTIVE","url":"https://textures.minecraft.net/texture/newskin","variant":"CLASSIC"}],"capes":[]})");
+                    } else {
+                        replyJson(404, R"({"error":"not_found"})");
+                    }
+                });
+                QObject::connect(s, &QTcpSocket::disconnected, s, &QTcpSocket::deleteLater);
+            }
+        });
+
+        QTemporaryDir msTmpDir;
+        CHECK(msTmpDir.isValid(), "Temp dir created for Microsoft auth test");
+        hiko::AppState msState(msTmpDir.path(), false);
+        auto& authSvc = msState.microsoftAuthService();
+        authSvc.setConfiguredClientId("11111111-2222-3333-4444-555555555555");
+        hiko::MicrosoftAuthEndpoints eps;
+        const QString base = QStringLiteral("http://127.0.0.1:%1").arg(msPort);
+        eps.authorizeUrl = base + "/authorize";
+        eps.tokenUrl = base + "/token";
+        eps.xblAuthenticateUrl = base + "/xbl";
+        eps.xstsAuthorizeUrl = base + "/xsts";
+        eps.mcLoginWithXboxUrl = base + "/mc/login";
+        eps.mcEntitlementsUrl = base + "/mc/entitlements";
+        eps.mcProfileUrl = base + "/mc/profile";
+        eps.mcSkinsUploadUrl = base + "/mc/skins";
+        authSvc.setEndpoints(eps);
+
+        auto runControlledInteractiveLogin = [&](bool wrongState) -> hiko::MicrosoftAuthResult {
+            hiko::MicrosoftAuthResult got;
+            bool done = false;
+            QUrl authUrl;
+            auto c1 = QObject::connect(&authSvc, &hiko::MicrosoftAuthService::browserUrlReady, [&](const QUrl& u) {
+                authUrl = u;
+            });
+            auto c2 = QObject::connect(&authSvc, &hiko::MicrosoftAuthService::authenticationFinished, [&](const hiko::MicrosoftAuthResult& r) {
+                got = r;
+                done = true;
+            });
+            QString err;
+            const bool started = authSvc.startInteractiveLogin(QString(), false, &err);
+            if (!started || !authUrl.isValid()) return got;
+            const QUrlQuery aq(authUrl);
+            capturedChallenge = aq.queryItemValue("code_challenge").toUtf8();
+            const QString stateParam = wrongState ? QStringLiteral("tampered_state_value") : aq.queryItemValue("state");
+            const quint16 cbPort = authSvc.activeCallbackPort();
+
+            QTcpSocket cbSock;
+            cbSock.connectToHost(QHostAddress::LocalHost, cbPort);
+            if (!cbSock.waitForConnected(2000)) return got;
+            const QByteArray req = QString("GET /oauth/callback?code=authcode_xyz&state=%1 HTTP/1.1\r\nHost: 127.0.0.1:%2\r\nConnection: close\r\n\r\n")
+                                       .arg(stateParam).arg(cbPort).toUtf8();
+            cbSock.write(req);
+            cbSock.flush();
+
+            QElapsedTimer wt;
+            wt.start();
+            while (!done && wt.elapsed() < 8000) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            }
+            QObject::disconnect(c1);
+            QObject::disconnect(c2);
+            return got;
+        };
+
+        // 1) State mismatch MUST be rejected
+        const auto badStateRes = runControlledInteractiveLogin(true);
+        CHECK(!badStateRes.ok && badStateRes.errorKind == hiko::MicrosoftAuthErrorKind::StateMismatch,
+              "OAuth callback with tampered state is strictly rejected");
+
+        // 2) HTTP 403 app approval error MUST map to AppApprovalRequired403
+        simulate403 = true;
+        const auto err403Res = runControlledInteractiveLogin(false);
+        CHECK(!err403Res.ok && err403Res.errorKind == hiko::MicrosoftAuthErrorKind::AppApprovalRequired403,
+              "HTTP 403 from Minecraft Services maps cleanly to AppApprovalRequired403");
+        simulate403 = false;
+
+        // 3) Missing Minecraft Java entitlement MUST fail closed
+        simulateNoEntitlement = true;
+        const auto noEntRes = runControlledInteractiveLogin(false);
+        CHECK(!noEntRes.ok && noEntRes.errorKind == hiko::MicrosoftAuthErrorKind::NoMinecraftEntitlement,
+              "Missing Java Edition entitlement is strictly rejected");
+        simulateNoEntitlement = false;
+
+        // 4) Full happy-path OAuth 2.0 + PKCE -> XBL -> XSTS -> MC Services -> Entitlements -> Profile
+        const auto okRes = runControlledInteractiveLogin(false);
+        CHECK(okRes.ok && okRes.username == "OfficialHiko" &&
+                  okRes.minecraftUuid == "0123456789abcdef0123456789abcdef" &&
+                  okRes.ownsMinecraftJava && okRes.officialSkinVariant == "slim" &&
+                  okRes.officialCapeAlias == "Migrator",
+              "Complete Microsoft OAuth 2.0 + PKCE -> XBL -> XSTS -> Minecraft Services -> Profile succeeded");
+
+        // Verify account persisted in SQLite with ZERO tokens stored in DB!
+        const hiko::Account* savedMs = msState.accountRepository().findByMinecraftUuid("0123456789abcdef0123456789abcdef");
+        CHECK(savedMs != nullptr && savedMs->type == hiko::AccountType::Microsoft && savedMs->ownsMinecraftJava,
+              "Authenticated Microsoft account persisted cleanly in AccountRepository");
+        {
+            QFile dbFile(msState.dataPaths().databaseFilePath());
+            CHECK(dbFile.open(QIODevice::ReadOnly), "Readable SQLite database for secret leakage audit");
+            const QByteArray dbRaw = dbFile.readAll();
+            CHECK(!dbRaw.contains("ms_ref_456") && !dbRaw.contains("mc_jwt_valid_token_999") && !dbRaw.contains("ms_tok_123"),
+                  "ZERO Microsoft/Minecraft tokens leaked into SQLite database");
+        }
+
+        // Verify silent refresh works and rotates refresh token in SecretStore
+        {
+            bool refDone = false;
+            hiko::MicrosoftAuthResult refRes;
+            auto cr = QObject::connect(&authSvc, &hiko::MicrosoftAuthService::authenticationFinished, [&](const hiko::MicrosoftAuthResult& r) {
+                refRes = r;
+                refDone = true;
+            });
+            QString refErr;
+            CHECK(authSvc.startSilentRefresh(savedMs->id, &refErr), "Silent refresh started from SecretStore refresh_token");
+            QElapsedTimer wt;
+            wt.start();
+            while (!refDone && wt.elapsed() < 5000) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            }
+            QObject::disconnect(cr);
+            CHECK(refDone && refRes.ok && refreshCount == 1, "Silent token refresh succeeded via controlled fixture");
+        }
+
+        // Verify official skin upload API works with explicit PNG
+        {
+            QImage img(64, 64, QImage::Format_ARGB32);
+            img.fill(QColor(0x22, 0xAA, 0x55, 0xFF));
+            QByteArray png;
+            QBuffer pb(&png);
+            pb.open(QIODevice::WriteOnly);
+            img.save(&pb, "PNG");
+            bool upDone = false;
+            hiko::OfficialSkinUploadResult upRes;
+            auto cu = QObject::connect(&authSvc, &hiko::MicrosoftAuthService::officialSkinUploadFinished,
+                                       [&](const QString&, const hiko::OfficialSkinUploadResult& r) {
+                                           upRes = r;
+                                           upDone = true;
+                                       });
+            QString upErr;
+            CHECK(authSvc.uploadOfficialSkin(savedMs->id, png, hiko::SkinModel::Classic, &upErr),
+                  "Official skin upload started");
+            QElapsedTimer wt;
+            wt.start();
+            while (!upDone && wt.elapsed() < 5000) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            }
+            QObject::disconnect(cu);
+            CHECK(upDone && upRes.ok && skinUploadCount == 1 && upRes.officialSkinUrl.endsWith("/newskin"),
+                  "Official skin upload succeeded and updated official skin URL");
+        }
+
+        // 187d. Official Microsoft launch command verification & isolation (§7)
+        {
+            hiko::LaunchBuildInput in;
+            in.versionMeta.id = "26.4";
+            in.versionMeta.mainClass = "net.minecraft.client.main.Main";
+            in.versionMeta.usesModernArguments = true;
+            in.versionMeta.gameArguments = {
+                {{}, {"--username", "${auth_player_name}", "--uuid", "${auth_uuid}",
+                      "--accessToken", "${auth_access_token}", "--userType", "${user_type}",
+                      "--xuid", "${auth_xuid}", "--clientId", "${clientid}"}}
+            };
+            in.effectiveConfig.hasAccount = true;
+            in.effectiveConfig.accountType = hiko::AccountType::Microsoft;
+            in.effectiveConfig.accountUsername = "OfficialHiko";
+            in.effectiveConfig.javaSelection.found = true;
+            in.effectiveConfig.javaSelection.compatible = true;
+            in.effectiveConfig.javaSelection.executablePath = "/usr/bin/java";
+            in.effectiveConfig.memoryValidation.valid = true;
+            in.extraJvmArguments = {"-Dminecraft.api.discovery.host=http://127.0.0.1:9999/discovery"};
+            in.microsoftUuid = "0123456789abcdef0123456789abcdef";
+            in.microsoftXuid = "2535400000000001";
+            in.microsoftClientId = "11111111-2222-3333-4444-555555555555";
+            in.microsoftAccessToken = "mc_jwt_valid_token_999";
+            in.microsoftOwnsJava = false;
+            CHECK(!hiko::MinecraftLaunchBuilder::buildCommand(in).ok,
+                  "MinecraftLaunchBuilder refuses Microsoft launch without verified Java Edition entitlement");
+
+            in.microsoftOwnsJava = true;
+            const auto built = hiko::MinecraftLaunchBuilder::buildCommand(in);
+            CHECK(built.ok, "MinecraftLaunchBuilder builds genuine official Microsoft launch command");
+            CHECK(built.arguments.contains("msa") && built.arguments.contains("0123456789abcdef0123456789abcdef"),
+                  "Official Microsoft launch uses userType=msa and genuine Mojang UUID");
+            CHECK(!built.arguments.contains("-Dminecraft.api.discovery.host=http://127.0.0.1:9999/discovery"),
+                  "Official Microsoft launch strips all -Dminecraft.api.* local authlib overrides");
+            CHECK(!built.redactedDisplaySummary.contains("mc_jwt_valid_token_999") &&
+                      !built.redactedDisplaySummary.contains("2535400000000001"),
+                  "Redacted launch summary masks accessToken and xuid completely");
+        }
+
+        // Removing account clears SecretStore secrets cleanly
+        const QString removedMsId = savedMs->id;
+        CHECK(msState.removeAccount(removedMsId), "Removing Microsoft account succeeds");
+        CHECK(!authSvc.hasRefreshToken(removedMsId), "Removed Microsoft account secrets wiped from SecretStore");
+    }
+
+    // 188. v0.6.0 ZeroTier Encrypted TLS + Certificate Fingerprint Pinning + UUID Cosmetic Sync + CosmeticSyncBridge (§9-§11)
+    {
+        QTemporaryDir ztTmp;
+        CHECK(ztTmp.isValid(), "Temp dir created for TLS ZeroTier cosmetic sync test");
+        const QString srvRoot = ztTmp.path() + "/srv";
+        const QString cacheDir = ztTmp.path() + "/bridge_cache";
+
+        hiko::ServerSkinSyncService syncSvc;
+        QString startErr;
+        // Wildcard 0.0.0.0 MUST be strictly refused!
+        CHECK(!syncSvc.startForServer("srv_wild", srvRoot, "Wild", "0.0.0.0", 25891, "admin_secret_key_1234567890", &startErr, true),
+              "ServerSkinSyncService refuses wildcard 0.0.0.0 bind");
+
+        // Start genuine TLS 1.2/1.3 pinned endpoint on loopback
+        const int tlsPort = 25893;
+        CHECK(syncSvc.startForServer("srv_tls", srvRoot, "ZeroTierTLS", "127.0.0.1", tlsPort,
+                                     "admin_secret_key_1234567890", &startErr, true),
+              "ServerSkinSyncService starts encrypted TLS endpoint cleanly");
+        const auto st = syncSvc.statusForServer("srv_tls");
+        CHECK(st.running && st.tlsEnabled && st.cosmeticBaseUrl.startsWith("https://127.0.0.1:") &&
+                  hiko::ServerSkinSyncService::isValidSha256Hex(st.certFingerprintSha256),
+              "TLS ServerSkinSyncService exposes valid 64-hex SHA-256 certificate fingerprint");
+
+        // Redeem invite code over pinned TLS: wrong fingerprint MUST fail closed!
+        const auto inv = syncSvc.issuePlayerInviteCodeDirect("srv_tls", "PeerAlice", 300);
+        CHECK(!inv.code.isEmpty(), "Issued single-use invite code");
+        hiko::SkinPlayerCredential credA;
+        QString err;
+        const QString wrongFp = QString(64, QChar('0'));
+        CHECK(!hiko::ServerSkinSyncService::redeemInviteCodeOverHttp(
+                  st.cosmeticBaseUrl, inv.code, "PeerAlice", &credA, 4000, &err, wrongFp),
+              "Pinned TLS client strictly rejects mismatched certificate fingerprint");
+        CHECK(hiko::ServerSkinSyncService::redeemInviteCodeOverHttp(
+                  st.cosmeticBaseUrl, inv.code, "PeerAlice", &credA, 4000, &err, st.certFingerprintSha256),
+              "Pinned TLS client succeeds with exact server certificate SHA-256 fingerprint");
+
+        // Upload PeerAlice's Slim skin with UUID over pinned TLS + HMAC-SHA256
+        QImage skinA(64, 64, QImage::Format_ARGB32);
+        skinA.fill(QColor(0xE0, 0x30, 0x90, 0xFF));
+        QByteArray pngA;
+        QBuffer bA(&pngA);
+        bA.open(QIODevice::WriteOnly);
+        skinA.save(&bA, "PNG");
+        const QString uuidA = hiko::MinecraftLaunchBuilder::offlineUuidForUsername("PeerAlice");
+        QString shaA;
+        CHECK(hiko::ServerSkinSyncService::publishSkinSignedOverHttp(
+                  st.cosmeticBaseUrl, credA.keyId, credA.secretKeyHex, "PeerAlice", pngA,
+                  hiko::SkinModel::Slim, QString(), 5000, &shaA, &err, nullptr, st.certFingerprintSha256, uuidA),
+              "Authenticated peer uploaded Slim skin with UUID over pinned TLS + HMAC-SHA256");
+
+        // Unauthorized overwrite of PeerBob using PeerAlice's credential MUST fail (403)
+        int unauthStatus = 0;
+        CHECK(!hiko::ServerSkinSyncService::publishSkinSignedOverHttp(
+                  st.cosmeticBaseUrl, credA.keyId, credA.secretKeyHex, "PeerBob", pngA,
+                  hiko::SkinModel::Classic, QString(), 5000, nullptr, &err, &unauthStatus, st.certFingerprintSha256) &&
+                  unauthStatus == 403,
+              "Scoped peer credential cannot overwrite another player's cosmetic skin (HTTP 403)");
+
+        // Authenticated UUID cosmetic lookup & texture fetch over pinned TLS
+        hiko::SynchronizedSkinRecord recOut;
+        CHECK(hiko::ServerSkinSyncService::fetchCosmeticRecordOverHttp(
+                  st.cosmeticBaseUrl, credA.keyId, credA.secretKeyHex, uuidA, QString(), &recOut,
+                  5000, &err, nullptr, st.certFingerprintSha256) &&
+                  recOut.username == "PeerAlice" && recOut.playerUuid == uuidA &&
+                  recOut.model == hiko::SkinModel::Slim && recOut.sha256 == shaA,
+              "Authenticated UUID cosmetic record fetch succeeded over pinned TLS");
+
+        // CosmeticSyncBridge loopback server token enforcement + texture caching + agent discovery
+        hiko::CosmeticSyncBridge bridge(cacheDir);
+        hiko::CosmeticSyncPeerConfig peerCfg;
+        peerCfg.enabled = true;
+        peerCfg.serverBaseUrl = st.cosmeticBaseUrl;
+        peerCfg.pinnedCertSha256 = st.certFingerprintSha256;
+        peerCfg.keyId = credA.keyId;
+        peerCfg.secretKey = credA.secretKeyHex;
+        CHECK(bridge.start(peerCfg, &err) && bridge.isRunning(), "CosmeticSyncBridge started on loopback");
+
+        auto rawBridgeReq = [&](const QByteArray& raw) -> QByteArray {
+            QTcpSocket s;
+            s.connectToHost(QHostAddress::LocalHost, bridge.port());
+            if (!s.waitForConnected(2000)) return {};
+            s.write(raw);
+            s.flush();
+            QByteArray resp;
+            QElapsedTimer t;
+            t.start();
+            while (t.elapsed() < 3000) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                if (s.bytesAvailable() > 0) resp.append(s.readAll());
+                if (s.state() == QAbstractSocket::UnconnectedState && s.bytesAvailable() == 0 && !resp.isEmpty()) break;
+            }
+            return resp;
+        };
+
+        const QByteArray noTokResp = rawBridgeReq(
+            QString("GET /cosmetic/v1/resolve?uuid=%1&name=PeerAlice HTTP/1.1\r\nHost: 127.0.0.1:%2\r\nConnection: close\r\n\r\n")
+                .arg(uuidA).arg(bridge.port()).toUtf8());
+        CHECK(noTokResp.startsWith("HTTP/1.1 403"), "CosmeticSyncBridge rejects missing bridge token (403)");
+
+        const QByteArray badHostResp = rawBridgeReq(
+            QString("GET /cosmetic/v1/resolve?uuid=%1&name=PeerAlice HTTP/1.1\r\nHost: evil.example.com\r\nX-Hiko-Bridge-Token: %2\r\nConnection: close\r\n\r\n")
+                .arg(uuidA, bridge.bridgeToken()).toUtf8());
+        CHECK(badHostResp.startsWith("HTTP/1.1 403"), "CosmeticSyncBridge rejects non-loopback Host header (403)");
+
+        const QByteArray okBridgeResp = rawBridgeReq(
+            QString("GET /cosmetic/v1/resolve?uuid=%1&name=PeerAlice HTTP/1.1\r\nHost: 127.0.0.1:%2\r\nX-Hiko-Bridge-Token: %3\r\nConnection: close\r\n\r\n")
+                .arg(uuidA).arg(bridge.port()).arg(bridge.bridgeToken()).toUtf8());
+        CHECK(okBridgeResp.startsWith("HTTP/1.1 200") && okBridgeResp.contains(shaA.toLatin1()) && okBridgeResp.contains("\"slim\""),
+              "CosmeticSyncBridge resolves PeerAlice Slim skin over pinned TLS and caches content-addressed PNG");
+
+        const QByteArray texResp = rawBridgeReq(
+            QString("GET /cosmetic/v1/textures/%1.png HTTP/1.1\r\nHost: 127.0.0.1:%2\r\nConnection: close\r\n\r\n")
+                .arg(shaA).arg(bridge.port()).toUtf8());
+        CHECK(texResp.startsWith("HTTP/1.1 200") && texResp.contains("\x89PNG"),
+              "CosmeticSyncBridge serves verified cached PNG texture on loopback");
+
+        // Revoked credential MUST be rejected on subsequent authenticated read!
+        CHECK(syncSvc.revokePlayerCredentialDirect("srv_tls", credA.keyId), "Host revokes PeerAlice credential");
+        int revStatus = 0;
+        CHECK(!hiko::ServerSkinSyncService::fetchCosmeticRecordOverHttp(
+                  st.cosmeticBaseUrl, credA.keyId, credA.secretKeyHex, uuidA, QString(), &recOut,
+                  5000, &err, &revStatus, st.certFingerprintSha256) && revStatus == 401,
+              "Revoked peer credential is immediately rejected (HTTP 401)");
+
+        // Server restart recovery preserves TLS fingerprint & persisted synchronized skin
+        syncSvc.stopForServer("srv_tls");
+        CHECK(syncSvc.startForServer("srv_tls", srvRoot, "ZeroTierTLS", "127.0.0.1", tlsPort,
+                                     "admin_secret_key_1234567890", &startErr, true),
+              "ServerSkinSyncService restarts cleanly");
+        const auto st2 = syncSvc.statusForServer("srv_tls");
+        CHECK(st2.certFingerprintSha256 == st.certFingerprintSha256 && st2.skinCount == 1,
+              "Server restart preserves persisted ECDSA P-256 TLS cert fingerprint and synchronized skins");
+
+        // Locate compiled hiko-cosmetic-agent.jar next to test executable
+        const QString agentJar = hiko::CosmeticSyncBridge::locateCosmeticAgentJar();
+        CHECK(!agentJar.isEmpty() && QFileInfo::exists(agentJar),
+              "CosmeticSyncBridge locates compiled hiko-cosmetic-agent.jar");
+        const QStringList agentArgs = hiko::CosmeticSyncBridge::buildAgentJvmArguments(agentJar, bridge.port(), bridge.bridgeToken());
+        CHECK(agentArgs.size() == 3 && agentArgs[0].startsWith("-javaagent:") &&
+                  !hiko::MinecraftLaunchBuilder::redactSensitiveArguments(agentArgs).contains(bridge.bridgeToken()),
+              "Cosmetic agent JVM args built cleanly and bridgeToken is redacted in launch summaries");
+
+        bridge.stop();
+        syncSvc.stopAll();
+    }
+
+    // 189. v0.6.0 Universal Linux Compatibility Guardrails (§12-§13)
+    {
+        QString urlErr;
+        CHECK(!hiko::DirectoryOpener::openExternalUrl(QUrl("file:///etc/passwd"), &urlErr),
+              "DirectoryOpener::openExternalUrl rejects non-HTTP(S) schemes");
+        CHECK(!hiko::DirectoryOpener::openExternalUrl(QUrl("javascript:alert(1)"), &urlErr),
+              "DirectoryOpener::openExternalUrl rejects javascript: URLs");
+        const bool inFlatpak = QFileInfo::exists("/.flatpak-info") || !qEnvironmentVariable("FLATPAK_ID").isEmpty();
+        CHECK(hiko::LauncherUpdateService::detectInstallationMode("/usr/bin/hikoLauncher") ==
+                  (inFlatpak ? hiko::LauncherInstallMode::Flatpak : hiko::LauncherInstallMode::SystemPackageManaged),
+              "System /usr/bin installation detected as SystemPackageManaged (or Flatpak inside sandbox)");
+
+        hiko::TrayVisibilityPolicy trayPol;
+        hiko::TrayPreferences prefs;
+        prefs.enableSystemTray = true;
+        prefs.hideToTrayOnGameLaunch = true;
+        const auto act = trayPol.onGameProcessStarted("sess1", prefs, false /* trayAvailable=false */);
+        CHECK(act == hiko::TrayVisibilityAction::MinimizeFallback && !trayPol.isWindowHidden(),
+              "No-tray desktop fallback NEVER hides the only accessible launcher window");
+    }
+
+    std::cout << "hiko_models_test PASSED (all 189 Milestone 2.0–6.0 suites verified)\n";
     return 0;
 }

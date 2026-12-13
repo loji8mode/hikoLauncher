@@ -340,7 +340,7 @@ void JavaInstallerService::queryAvailableRuntime(int majorVersion, bool offlineM
 
     QNetworkRequest req((QUrl(urlStr)));
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.4");
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.6.0");
 
     if (m_metaGet) {
         m_metaGet->cancel();
@@ -438,7 +438,7 @@ void JavaInstallerService::startInstall(const JavaInstallOffer& offer) {
     QNetworkRequest req((QUrl(offer.downloadUrl)));
     req.setTransferTimeout(60000);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.4");
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.6.0");
 
     m_activeReply = m_nam.get(req);
     connect(m_activeReply, &QNetworkReply::readyRead, this, [this, outFile]() {

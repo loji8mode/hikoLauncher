@@ -284,7 +284,7 @@ void MinecraftVersionService::refresh(bool offlineMode, bool force) {
     emit stateChanged(m_state);
 
     QNetworkRequest req{QUrl(m_manifestUrl)};
-    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.4 (Linux; Qt6)");
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.6.0 (Linux; Qt6)");
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
 
     auto* getter = new RetryingHttpGet(&m_nam, this);

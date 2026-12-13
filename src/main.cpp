@@ -48,6 +48,7 @@
 #include <QTimer>
 #include <QtEndian>
 #include <iostream>
+#include <string_view>
 
 int main(int argc, char* argv[]) {
     // Normalize inherited POSIX SIGCHLD (SIG_IGN / SA_NOCLDWAIT / blocked) BEFORE Qt,
@@ -58,14 +59,22 @@ int main(int argc, char* argv[]) {
         std::cerr << "[hikoLauncher WARNING] " << sigchldReport.errorMessage.toStdString() << "\n" << std::flush;
     }
 
+    // Handle --version / -v before QApplication so headless terminals / SSH work without DISPLAY.
+    for (int i = 1; i < argc; ++i) {
+        if (std::string_view(argv[i]) == "--version" || std::string_view(argv[i]) == "-v") {
+            std::cout << "hikoLauncher 0.6.0\n";
+            return 0;
+        }
+    }
+
     QApplication app(argc, argv);
     app.setApplicationName("hikoLauncher");
-    app.setApplicationVersion("0.5.4");
+    app.setApplicationVersion("0.6.0");
     app.setOrganizationName("hikoLauncher");
     app.setDesktopFileName("org.hikolauncher.hikoLauncher");
 
     QCommandLineParser parser;
-    parser.setApplicationDescription("hikoLauncher — Native Linux-first Minecraft Launcher (v0.5.4)");
+    parser.setApplicationDescription("hikoLauncher — Native Linux-first Minecraft Launcher (v0.6.0)");
     parser.addHelpOption();
     parser.addVersionOption();
 
@@ -136,7 +145,7 @@ int main(int argc, char* argv[]) {
                                      "Run Stage 5.0F live Minecraft world backup/restore verification & v0.5.0 GUI screenshot capture.",
                                      "dir");
     QCommandLineOption captureV051Opt("capture-v051",
-                                      "Capture clean high-resolution v0.5.4 GUI screenshots into <dir>.",
+                                      "Capture clean high-resolution v0.6.0 GUI screenshots into <dir>.",
                                       "dir");
     QCommandLineOption verifyVanillaSkinsOpt("verify-vanilla-skins",
                                              "Run v0.5.3 Experimental Vanilla Skin Support live in-game verification (MC 26.3 / 26.4 / 1.21.4).",

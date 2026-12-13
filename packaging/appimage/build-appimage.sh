@@ -7,8 +7,8 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BUILD_DIR="${REPO_ROOT}/build"
-VERSION="0.5.3"
-OUT_PATH="${REPO_ROOT}/archives/packages-m5.3/hikoLauncher-${VERSION}-x86_64.AppImage"
+VERSION="0.6.0"
+OUT_PATH="${REPO_ROOT}/archives/packages-m6.0/hikoLauncher-${VERSION}-x86_64.AppImage"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -50,10 +50,17 @@ should_skip_lib() {
     local base="$1"
     case "${base}" in
         ld-linux*|libc.so*|libm.so*|libdl.so*|librt.so*|libpthread.so*|libresolv.so*|libnss_*|\
-        libstdc++.so*|libgcc_s.so*|libGL*.so*|libEGL*.so*|libGLES*.so*|libdrm*.so*|libvulkan*.so*|\
-        libX11*.so*|libxcb.so*|libwayland-client*.so*|libfontconfig*.so*|libfreetype*.so*|\
+        libstdc++.so*|libgcc_s.so*|libgomp.so*|libGL*.so*|libOpenGL.so*|libEGL*.so*|libGLES*.so*|\
+        libdrm*.so*|libvulkan*.so*|libgbm*.so*|libX11*.so*|libXau*.so*|libXdmcp*.so*|libICE*.so*|libSM*.so*|\
+        libxcb.so*|libwayland-client*.so*|libwayland-egl*.so*|libwayland-cursor*.so*|\
+        libfontconfig*.so*|libfreetype*.so*|libharfbuzz*.so*|libgraphite2*.so*|\
         libasound*.so*|libdbus-1*.so*|libexpat*.so*|libglib-2.0*.so*|libgobject-2.0*.so*|\
-        libgio-2.0*.so*|libgmodule-2.0*.so*|libz.so*|libgmp*.so*|libgpg-error*.so*|libgcrypt*.so*)
+        libgio-2.0*.so*|libgmodule-2.0*.so*|libpcre2-8.so*|libffi*.so*|libmount*.so*|libblkid*.so*|\
+        libuuid*.so*|libselinux*.so*|libsystemd*.so*|libcap*.so*|libudev*.so*|libgudev*.so*|\
+        libz.so*|liblzma*.so*|liblz4*.so*|libzstd*.so*|libbz2*.so*|\
+        libgmp*.so*|libgpg-error*.so*|libgcrypt*.so*|\
+        libgssapi_krb5*.so*|libkrb5*.so*|libk5crypto*.so*|libcom_err*.so*|libkeyutils*.so*|\
+        libinput*.so*|libevdev*.so*|libwacom*.so*|libmtdev*.so*)
             return 0 ;;
         *) return 1 ;;
     esac
@@ -72,14 +79,31 @@ bundle_deps_for() {
     done
 }
 
-# Copy essential Qt 6 runtime plugins
-QT_PLUGINS_DIR="$(qtpaths6 --query QT_INSTALL_PLUGINS 2>/dev/null || echo /usr/lib/qt6/plugins)"
-for pdir in platforms sqldrivers imageformats iconengines tls xcbglintegrations platforminputcontexts; do
+# Copy essential Qt 6 runtime plugins (BOTH X11 and Wayland!)
+QT_PLUGINS_DIR="$(qtpaths6 --query QT_INSTALL_PLUGINS 2>/dev/null \
+    || /usr/lib/qt6/bin/qtpaths --query QT_INSTALL_PLUGINS 2>/dev/null \
+    || /usr/lib64/qt6/bin/qtpaths --query QT_INSTALL_PLUGINS 2>/dev/null \
+    || true)"
+if [[ -z "${QT_PLUGINS_DIR}" || ! -d "${QT_PLUGINS_DIR}" ]]; then
+    for cand in /usr/lib/x86_64-linux-gnu/qt6/plugins /usr/lib64/qt6/plugins /usr/lib/qt6/plugins; do
+        if [[ -d "${cand}" ]]; then QT_PLUGINS_DIR="${cand}"; break; fi
+    done
+fi
+echo "Bundling Qt 6 plugins from: ${QT_PLUGINS_DIR}"
+for pdir in platforms sqldrivers imageformats iconengines tls xcbglintegrations platforminputcontexts \
+            wayland-shell-integration wayland-decoration-client wayland-graphics-integration-client; do
     if [[ -d "${QT_PLUGINS_DIR}/${pdir}" ]]; then
         mkdir -p "${APPDIR}/usr/plugins/${pdir}"
         cp -L "${QT_PLUGINS_DIR}/${pdir}"/*.so "${APPDIR}/usr/plugins/${pdir}/" 2>/dev/null || true
     fi
 done
+
+# Audit and report maximum required glibc / libstdc++ symbol versions (§15)
+if command -v objdump >/dev/null 2>&1; then
+    MAX_GLIBC="$(objdump -T "${APPDIR}/usr/bin/hikoLauncher" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu | tail -n 1 || true)"
+    MAX_GLIBCXX="$(objdump -T "${APPDIR}/usr/bin/hikoLauncher" | grep -oE 'GLIBCXX_[0-9]+\.[0-9]+(\.[0-9]+)?' | sort -Vu | tail -n 1 || true)"
+    echo "AppImage baseline symbol ceiling: ${MAX_GLIBC:-unknown}, ${MAX_GLIBCXX:-unknown}"
+fi
 
 bundle_deps_for "${APPDIR}/usr/bin/hikoLauncher"
 bundle_deps_for "${APPDIR}/usr/bin/hikoServerSupervisor"

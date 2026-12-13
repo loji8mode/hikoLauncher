@@ -3,6 +3,7 @@
 #include "../core/DirectoryOpener.h"
 #include "../core/StorageAuditService.h"
 #include "../dialogs/AccountSkinDialog.h"
+#include "../dialogs/MicrosoftAuthDialog.h"
 #include "../widgets/SkinPreviewWidget.h"
 #include "../dialogs/JavaInstallDialog.h"
 #include "../widgets/Badge.h"
@@ -702,8 +703,10 @@ QWidget* SettingsPage::buildAccountsPage() {
 
     auto* addRow = new QHBoxLayout();
     addRow->setSpacing(6);
+    auto* addMsBtn = new QPushButton("+ Sign in with Microsoft...", actionWrap);
+    addMsBtn->setObjectName("PrimaryBtn");
     auto* addLocalBtn = new QPushButton("+ Add Local Account", actionWrap);
-    addLocalBtn->setObjectName("PrimaryBtn");
+    addRow->addWidget(addMsBtn);
     addRow->addWidget(addLocalBtn);
     addRow->addStretch();
     awl->addLayout(addRow);
@@ -713,14 +716,25 @@ QWidget* SettingsPage::buildAccountsPage() {
     auto* switchBtn = new QPushButton("Set Active", actionWrap);
     auto* defaultBtn = new QPushButton("Set Default", actionWrap);
     auto* editBtn = new QPushButton("Edit / Skin...", actionWrap);
+    auto* reauthBtn = new QPushButton("Reauthenticate", actionWrap);
+    auto* officialSkinBtn = new QPushButton("Upload Official Skin...", actionWrap);
     auto* removeBtn = new QPushButton("Delete", actionWrap);
     removeBtn->setObjectName("DangerBtn");
     mgmtRow->addWidget(switchBtn);
     mgmtRow->addWidget(defaultBtn);
     mgmtRow->addWidget(editBtn);
+    mgmtRow->addWidget(reauthBtn);
+    mgmtRow->addWidget(officialSkinBtn);
     mgmtRow->addStretch();
     mgmtRow->addWidget(removeBtn);
     awl->addLayout(mgmtRow);
+
+    auto* keyringInfo = new QLabel(
+        QStringLiteral("Credential Storage: %1").arg(m_state->secretStore().statusDescription()),
+        actionWrap);
+    keyringInfo->setObjectName("MutedText");
+    keyringInfo->setWordWrap(true);
+    awl->addWidget(keyringInfo);
     sec->addFullWidget(actionWrap);
 
     m_accountsStack = new QStackedWidget(sec);
@@ -776,9 +790,9 @@ QWidget* SettingsPage::buildAccountsPage() {
     sec->addFullWidget(expWarnLbl);
 
     auto* notice = new QLabel(
-        "Local accounts are clearly distinguished from authenticated Microsoft accounts and are intended for supported offline contexts "
-        "and servers that explicitly permit offline players. Real Microsoft OAuth authentication is planned for a future milestone — "
-        "no fake credentials, access tokens, or ownership claims are generated.",
+        "Microsoft accounts use official OAuth 2.0 + PKCE in your system browser and store tokens exclusively in your Linux keyring "
+        "(or explicit session-only memory when no keyring is available) — never in SQLite, logs, or backups. "
+        "Local offline accounts remain strictly separated from Microsoft authentication.",
         sec);
     notice->setObjectName("MutedText");
     notice->setWordWrap(true);
@@ -791,6 +805,10 @@ QWidget* SettingsPage::buildAccountsPage() {
         return {};
     };
 
+    connect(addMsBtn, &QPushButton::clicked, this, [this]() {
+        MicrosoftAuthDialog dlg(m_state, QString(), this);
+        dlg.exec();
+    });
     connect(addLocalBtn, &QPushButton::clicked, this, &SettingsPage::openAddLocalAccountDialog);
     connect(switchBtn, &QPushButton::clicked, this, [this, selectedAccId]() {
         const QString id = selectedAccId();
@@ -814,7 +832,67 @@ QWidget* SettingsPage::buildAccountsPage() {
     });
     connect(editBtn, &QPushButton::clicked, this, [this, selectedAccId]() {
         const QString id = selectedAccId();
-        if (!id.isEmpty()) openEditLocalAccountDialog(id);
+        if (id.isEmpty()) return;
+        const auto* acc = m_state->accountRepository().findById(id);
+        if (acc && acc->type == AccountType::Microsoft) {
+            QMessageBox::information(
+                this, "Official Microsoft Account",
+                QString("Username: %1\nOfficial UUID: %2\nStatus: %3\nOfficial Skin Model: %4%5\n\n"
+                        "Official Microsoft profiles are managed by Mojang. Use 'Upload Official Skin...' "
+                        "to update your official Minecraft skin or 'Reauthenticate' to refresh your session.")
+                    .arg(acc->username,
+                         acc->minecraftUuid.isEmpty() ? "(pending)" : acc->minecraftUuid,
+                         microsoftAuthStateName(acc->authState),
+                         acc->officialSkinVariant == "slim" ? "Slim (3px)" : "Classic (4px)",
+                         acc->officialCapeAlias.isEmpty() ? QString() : QString("\nActive Cape: %1").arg(acc->officialCapeAlias)));
+            return;
+        }
+        openEditLocalAccountDialog(id);
+    });
+    connect(reauthBtn, &QPushButton::clicked, this, [this, selectedAccId]() {
+        const QString id = selectedAccId();
+        const auto* acc = m_state->accountRepository().findById(id);
+        if (!acc || acc->type != AccountType::Microsoft) {
+            QMessageBox::information(this, "Reauthenticate", "Select a Microsoft account to reauthenticate.");
+            return;
+        }
+        MicrosoftAuthDialog dlg(m_state, id, this);
+        dlg.exec();
+    });
+    connect(officialSkinBtn, &QPushButton::clicked, this, [this, selectedAccId]() {
+        const QString id = selectedAccId();
+        const auto* acc = m_state->accountRepository().findById(id);
+        if (!acc || acc->type != AccountType::Microsoft) {
+            QMessageBox::information(this, "Official Skin Upload", "Select an authenticated Microsoft account to upload an official Minecraft skin.");
+            return;
+        }
+        const QString pngPath = QFileDialog::getOpenFileName(this, "Select Official Minecraft Skin PNG", QDir::homePath(), "PNG Skin (*.png)");
+        if (pngPath.isEmpty()) return;
+        QFile f(pngPath);
+        if (!f.open(QIODevice::ReadOnly)) {
+            QMessageBox::warning(this, "Read Error", "Could not read selected PNG file.");
+            return;
+        }
+        const auto val = LocalSkinService::validateAndNormalizeSkinPngBytes(f.read(LocalSkinService::kMaxSkinFileBytes));
+        if (!val.ok) {
+            QMessageBox::warning(this, "Invalid Skin PNG", val.errorMessage);
+            return;
+        }
+        const auto modelChoice = QMessageBox::question(
+            this, "Select Official Skin Geometry & Confirm Upload",
+            QString("Upload '%1' to Mojang's official Minecraft Services API for '%2'?\n\n"
+                    "Click Yes for Classic (4px arms) or No for Slim (3px arms), or Cancel to abort.")
+                .arg(QFileInfo(pngPath).fileName(), acc->username),
+            QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel, QMessageBox::Cancel);
+        if (modelChoice == QMessageBox::Cancel) return;
+        const SkinModel chosenModel = (modelChoice == QMessageBox::No) ? SkinModel::Slim : SkinModel::Classic;
+        QString err;
+        if (!m_state->microsoftAuthService().uploadOfficialSkin(id, val.normalizedPng64x64, chosenModel, &err)) {
+            QMessageBox::warning(this, "Official Skin Upload Failed", err);
+        } else {
+            QMessageBox::information(this, "Official Skin Upload Started",
+                                     "Uploading your official skin to Minecraft Services. Your profile metadata will update once complete.");
+        }
     });
     connect(removeBtn, &QPushButton::clicked, this, [this, selectedAccId]() {
         const QString id = selectedAccId();
@@ -823,16 +901,18 @@ QWidget* SettingsPage::buildAccountsPage() {
         if (!acc) return;
 
         const QStringList refProfiles = m_state->profileRepository().profileNamesReferencingAccount(id);
-        QString prompt = QString("Delete local account '%1' from hikoLauncher?").arg(acc->username);
+        QString prompt = (acc->type == AccountType::Microsoft)
+                             ? QString("Sign out and remove Microsoft account '%1' (and clear all stored session tokens)?").arg(acc->username)
+                             : QString("Delete local account '%1' from hikoLauncher?").arg(acc->username);
         if (!refProfiles.isEmpty()) {
             prompt += QString("\n\nThis account is set as a per-profile override on %1 profile(s): %2.\n"
                               "Those profiles will safely revert to using the Global Active Account.")
                           .arg(refProfiles.size()).arg(refProfiles.join(", "));
         }
-        if (QMessageBox::question(this, "Delete Account", prompt) == QMessageBox::Yes) {
+        if (QMessageBox::question(this, "Remove Account", prompt) == QMessageBox::Yes) {
             QString err;
             if (!m_state->removeAccount(id, &err)) {
-                QMessageBox::warning(this, "Delete Account Failed", err);
+                QMessageBox::warning(this, "Remove Account Failed", err);
             }
         }
     });
@@ -889,7 +969,17 @@ void SettingsPage::rebuildAccountsList() {
 
         if (a.id == m_state->activeAccountId()) hl->addWidget(new Badge("Active", BadgeTone::Green, row));
         if (a.isDefault) hl->addWidget(new Badge("Default", BadgeTone::Pink, row));
-        hl->addWidget(new Badge(a.type == AccountType::Local ? "Local" : "Microsoft",
+        if (a.type == AccountType::Microsoft) {
+            const BadgeTone stTone =
+                (a.authState == MicrosoftAccountAuthState::Authenticated) ? BadgeTone::Green :
+                (a.authState == MicrosoftAccountAuthState::SessionOnly)   ? BadgeTone::Info :
+                                                                            BadgeTone::Warning;
+            hl->addWidget(new Badge(microsoftAuthStateName(a.authState), stTone, row));
+            if (!a.officialCapeAlias.isEmpty()) {
+                hl->addWidget(new Badge(QStringLiteral("Cape: ") + a.officialCapeAlias, BadgeTone::Neutral, row));
+            }
+        }
+        hl->addWidget(new Badge(a.type == AccountType::Local ? "Local Offline" : "Microsoft",
                                 a.type == AccountType::Local ? BadgeTone::Neutral : BadgeTone::Info, row));
 
         item->setSizeHint(QSize(0, 52));
@@ -2001,7 +2091,7 @@ QWidget* SettingsPage::buildAboutPage() {
     info->setSpacing(6);
     auto* name = new QLabel("hikoLauncher", hero);
     name->setObjectName("HeroTitle");
-    auto* ver = new QLabel("Version 0.5.4 — Stability, Network Resilience & Security Hardening", hero);
+    auto* ver = new QLabel("Version 0.6.0 — Microsoft Auth, ZeroTier Cosmetics & Universal Linux", hero);
     ver->setObjectName("SecondaryText");
     auto* desc = new QLabel(
         "Lightweight, native, Linux-first Minecraft launcher built with C++20 and Qt 6 Widgets.\n"

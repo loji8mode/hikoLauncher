@@ -20,7 +20,7 @@ int NetworkRetryPolicy::parseRetryAfterMs(const QByteArray& rawHeader) {
     // IMF-fixdate (RFC 9110): e.g. "Sun, 06 Nov 1994 08:49:37 GMT"
     const QDateTime dt = QLocale::c().toDateTime(s, QStringLiteral("ddd, dd MMM yyyy HH:mm:ss 'GMT'"));
     if (dt.isValid()) {
-        const QDateTime utcDt(dt.date(), dt.time(), QTimeZone::utc());
+        const QDateTime utcDt(dt.date(), dt.time(), QTimeZone(0));
         const qint64 deltaMs = QDateTime::currentDateTimeUtc().msecsTo(utcDt);
         return static_cast<int>(qBound<qint64>(0, deltaMs, 300000LL));
     }
@@ -237,18 +237,23 @@ void RetryingHttpGet::onReplyFinished() {
         return;
     }
 
-    const QByteArray tail = reply->readAll();
+    const QByteArray tail = reply->isOpen() ? reply->readAll() : QByteArray();
     if (!m_exceededLimit && (m_buffer.size() + tail.size() <= m_maxResponseBytes)) {
         m_buffer.append(tail);
     } else if (!tail.isEmpty()) {
         m_exceededLimit = true;
     }
 
-    const auto netErr = reply->error();
+    auto netErr = reply->error();
     const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     const QByteArray retryAfter = reply->rawHeader("Retry-After");
     const QString errStr = reply->errorString();
     reply->deleteLater();
+
+    // Qt 6.4 reports transfer timeouts as OperationCanceledError; when neither cancelled nor size-limited, treat as TimeoutError.
+    if (netErr == QNetworkReply::OperationCanceledError && !m_cancelled && !m_exceededLimit && m_config.transferTimeoutMs > 0) {
+        netErr = QNetworkReply::TimeoutError;
+    }
 
     if (m_exceededLimit) {
         m_active = false;

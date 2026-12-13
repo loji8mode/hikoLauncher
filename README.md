@@ -4,7 +4,24 @@
 
 Its goal is to combine streamlined Minecraft launching with unified profile management, real Fabric/Forge/NeoForge mod loader support, real local installed-content management, simultaneous multi-source online content browsing, deterministic automatic dependency resolution, safe compatible updates, modpack & preset management, accurate 3D Minecraft skin rendering with **multiplayer local-account skin synchronization**, native Linux system tray integration, local dedicated Minecraft server hosting with evidence-based mod classification, real-time Linux resource monitoring, persistent headless background supervision, optional ZeroTier networking, native verified backups & recovery, secure Ed25519 automatic updates, and native Linux packaging — without ads, news feeds, Electron wrappers, web views, or AI assistants.
 
-## Current Release — Stability, Network Resilience & Security Hardening (`v0.5.4`, Milestone 5.4)
+## Current Release — Microsoft Authentication, ZeroTier Skin Sync & Universal Linux Support (`v0.6.0`, Milestone 6.0)
+
+Building on `v0.5.4` (`milestone-5.4-stability-hotfix`), `v0.5.3` (`milestone-5.3-experimental-vanilla-skins`), and sealed `v0.5.2` (`milestone-5.2-release-stable`), `v0.6.0` delivers three major objectives:
+
+1. **Genuine Microsoft / Minecraft Java Edition Authentication & Secure Linux Keyring (`MicrosoftAuthService`, `SecretStore`, `MicrosoftAuthDialog`, `SettingsPage`):**
+   - Full official flow using RFC 7636 OAuth 2.0 Authorization Code + PKCE (`S256`) over an ephemeral `127.0.0.1:0` loopback callback in the real system browser → Xbox Live → XSTS (explicit `XErr` codes) → Minecraft Services (explicit HTTP `403` app-approval handling) → Java Edition entitlement check → Official Profile/UUID/skin/cape → Automatic silent refresh → Official skin upload (Classic & Slim, with confirmation).
+   - **Zero plaintext disk tokens:** Stores refresh/access credentials exclusively in Linux Secret Service (`libsecret-1`), KDE KWallet (`Qt6::DBus`), or explicit in-memory `SessionOnly` mode (`OPENSSL_cleanse` wiping). Official launches use `userType=msa`, enforce verified Java entitlement, and unconditionally strip `-Dminecraft.api.*` local overrides.
+   - Complete owner registration guide in [`docs/MICROSOFT_APP_REGISTRATION.md`](docs/MICROSOFT_APP_REGISTRATION.md). *(End-to-end authentication code is verified against controlled loopback fixtures in Suite 187; genuine live Microsoft login & `online-mode=true` multiplayer remain pending owner Entra Client ID + Mojang Game Service API review.)*
+2. **ZeroTier Encrypted TLS Cosmetic Skin Sync & `Vanilla + hiko Cosmetic Support` (`ServerSkinSyncService`, `CosmeticSyncBridge`, `hiko-cosmetic-agent.jar`):**
+   - Upgraded `ServerSkinSyncService` to `QSslServer` TLS 1.2/1.3 with persisted ECDSA P-256 certificates, strict constant-time SHA-256 fingerprint pinning, wildcard bind refusal, and HMAC-SHA256 authenticated UUID cosmetic endpoints.
+   - Added loopback-only `CosmeticSyncBridge` (`X-Hiko-Bridge-Token` + `Host:` validation) and an opt-in 8.7 KB pure-Java cosmetic agent (`Vanilla + hiko Cosmetic Support`) that intercepts only `getPackedTextures`/`unpackTextures` without modifying Minecraft JARs, authentication, or mod loaders.
+   - **Live-verified in 12 visually inspected two-client screenshots across Minecraft `26.4`, `26.3`, and `1.21.4`** over local ZeroTier interface `10.235.134.45` (Classic/Slim mutual visibility, live skin updates, TLS/MC server restart recovery; physical second-machine WAN ZeroTier test remains pending a second host). Existing modded 4-loader CustomSkinLoader support remains 100% intact.
+3. **Universal Linux Compatibility, All 9 Package Formats & Cross-Distro VM Verification ([`docs/LINUX_COMPATIBILITY.md`](docs/LINUX_COMPATIBILITY.md)):**
+   - Audited and removed Arch/X11/KohikoDE assumptions (Flatpak portal-first `DirectoryOpener`, Qt 6.4 compatibility & transfer-timeout normalization, OpenSSL 3.x/4.x portability, Fedora `DEFAULT` crypto-policy `SHA1withRSA` fallback, headless `--version`).
+   - Built and cross-distribution verified native packages in `archives/packages-m6.0/`: **Universal `GLIBC_2.34` AppImage** (Debian 12 baseline with X11 + Wayland plugins, verified on Arch, Debian 12, Ubuntu 24.04 LTS, Fedora 41, and openSUSE), **Portable `.tar.gz`**, **Arch `.pkg.tar.zst`**, **AUR source & binary recipes**, **Debian 12 & Ubuntu 24.04 LTS `.deb`**, **Fedora 41 & openSUSE `.rpm`**, and a least-privilege **Flatpak `.flatpak` bundle** (`org.kde.Platform//6.10`).
+   - **189/189 backend suites + `hiko_gui_test`** passing under both **GCC 16.2.1 ASan+UBSan** and **Clang 23.1.7 ASan+UBSan**, plus **Gitleaks `0` leaks** ([`docs/SECURITY_AUDIT_v0.6.0.md`](docs/SECURITY_AUDIT_v0.6.0.md)).
+
+## Prior Milestone 5.4 Highlights (`v0.5.4` — Stability, Network Resilience & Security Hardening)
 
 Building on `v0.5.3` (`milestone-5.3-experimental-vanilla-skins`) and sealed `v0.5.2` (`milestone-5.2-release-stable`), `v0.5.4` stabilizes core runtime workflows, network reliability, and the Experimental Vanilla Skin service:
 

@@ -1,14 +1,14 @@
 # Maintainer: hikoLauncher Maintainers <https://github.com/loji8mode/hikoLauncher>
 pkgname=hikolauncher-bin
-pkgver=0.5.3
+pkgver=0.6.0
 pkgrel=1
 pkgdesc="Lightweight native C++20/Qt6 Linux Minecraft launcher and local dedicated server manager (prebuilt binary)"
 arch=('x86_64')
 url="https://github.com/loji8mode/hikoLauncher"
 license=('GPL-3.0-only')
-depends=('qt6-base' 'qt6-svg' 'zlib' 'minizip' 'openssl' 'libxml2')
+depends=('qt6-base' 'qt6-svg' 'qt6-wayland' 'zlib' 'minizip' 'openssl' 'libxml2' 'libsecret' 'xdg-utils')
 optdepends=(
-    'zerotier-one: optional private virtual networking for dedicated servers'
+    'zerotier-one: optional private virtual networking for dedicated servers and cosmetic sync'
     'gamemode: optional Linux GameMode performance wrapper'
     'mangohud: optional Vulkan/OpenGL performance overlay'
 )
@@ -16,12 +16,16 @@ provides=('hikolauncher')
 conflicts=('hikolauncher')
 options=('!debug' '!strip')
 source=("hikoLauncher-${pkgver}-linux-x86_64.tar.gz::https://github.com/loji8mode/hikoLauncher/releases/download/v${pkgver}/hikoLauncher-${pkgver}-linux-x86_64.tar.gz")
-sha256sums=('dbd2ced7d1a0ff05ac3d354a0c93f2f9f911c58b7c5149a3a2cf52908542f02e')
+sha256sums=('37ad29e9765a063a1d3aee3f75240ef927bfee684732128c7f4b1098a90dfce6')
 
 package() {
     local root="${srcdir}/hikoLauncher-${pkgver}-linux-x86_64"
     install -Dm755 "${root}/usr/bin/hikoLauncher" "${pkgdir}/usr/bin/hikoLauncher"
     install -Dm755 "${root}/usr/bin/hikoServerSupervisor" "${pkgdir}/usr/bin/hikoServerSupervisor"
+    if [[ -f "${root}/usr/share/hikolauncher/hiko-cosmetic-agent.jar" ]]; then
+        install -Dm644 "${root}/usr/share/hikolauncher/hiko-cosmetic-agent.jar" \
+            "${pkgdir}/usr/share/hikolauncher/hiko-cosmetic-agent.jar"
+    fi
     install -Dm644 "${root}/usr/share/applications/org.hikolauncher.hikoLauncher.desktop" \
         "${pkgdir}/usr/share/applications/org.hikolauncher.hikoLauncher.desktop"
     install -Dm644 "${root}/usr/share/icons/hicolor/scalable/apps/org.hikolauncher.hikoLauncher.svg" \

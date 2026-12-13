@@ -36,6 +36,35 @@ public:
                                const QString& avatarColor = QString(),
                                const QString& avatarPath = QString(),
                                QString* errorOut = nullptr);
+    // Upsert an authenticated Microsoft / Minecraft Java Edition account (non-secret metadata only;
+    // OAuth/Minecraft tokens are strictly stored in SecretStore, NEVER in SQLite!).
+    QString upsertMicrosoftAccount(const QString& minecraftUuid,
+                                   const QString& username,
+                                   const QString& xuid,
+                                   MicrosoftAccountAuthState authState,
+                                   bool ownsMinecraftJava,
+                                   const QString& tokenExpiresAtIso,
+                                   const QString& officialSkinUrl,
+                                   const QString& officialSkinVariant,
+                                   const QString& officialCapeUrl,
+                                   const QString& officialCapeAlias,
+                                   const QString& credentialStorageMode,
+                                   QString* errorOut = nullptr);
+    bool updateMicrosoftAccountSession(const QString& id,
+                                       MicrosoftAccountAuthState authState,
+                                       bool ownsMinecraftJava,
+                                       const QString& tokenExpiresAtIso,
+                                       const QString& username = QString(),
+                                       const QString& credentialStorageMode = QString(),
+                                       QString* errorOut = nullptr);
+    bool updateOfficialSkinMetadata(const QString& id,
+                                    const QString& officialSkinUrl,
+                                    const QString& officialSkinVariant,
+                                    const QString& officialCapeUrl,
+                                    const QString& officialCapeAlias,
+                                    QString* errorOut = nullptr);
+    Account* findByMinecraftUuid(const QString& minecraftUuid);
+    const Account* findByMinecraftUuid(const QString& minecraftUuid) const;
     bool updateLocalAccount(const QString& id,
                             const QString& newUsername,
                             const QString& avatarColor,

@@ -93,12 +93,33 @@ enum class CustomSkinProfileMode {
     Disabled = 2  // Explicitly disabled for this profile
 };
 
+enum class MicrosoftAccountAuthState {
+    NotApplicable = 0,  // Local offline account
+    Authenticated = 1,  // Valid Minecraft Services token & verified Java Edition entitlement
+    Expired = 2,        // Access token expired; automatic refresh or reauthentication required
+    NoEntitlement = 3,  // Signed into Microsoft/Xbox, but account does not own Minecraft: Java Edition
+    NeedsReauth = 4,    // Refresh token revoked/missing; interactive sign-in required
+    SessionOnly = 5     // Authenticated in memory only (no system keyring available; clears on exit)
+};
+
+inline QString microsoftAuthStateName(MicrosoftAccountAuthState s) {
+    switch (s) {
+        case MicrosoftAccountAuthState::NotApplicable: return QStringLiteral("Local Offline");
+        case MicrosoftAccountAuthState::Authenticated: return QStringLiteral("Authenticated");
+        case MicrosoftAccountAuthState::Expired:       return QStringLiteral("Session Expired");
+        case MicrosoftAccountAuthState::NoEntitlement: return QStringLiteral("No Java Edition Entitlement");
+        case MicrosoftAccountAuthState::NeedsReauth:   return QStringLiteral("Reauthentication Required");
+        case MicrosoftAccountAuthState::SessionOnly:   return QStringLiteral("Authenticated (Session-Only)");
+    }
+    return QStringLiteral("Unknown");
+}
+
 struct Account {
-    QString id;               // Stable UUID (never keyed by display name)
+    QString id;               // Stable internal UUID (never keyed by display name)
     QString username;
     AccountType type = AccountType::Local;
     bool isDefault = false;
-    QString statusText;       // e.g. "Local offline account"
+    QString statusText;       // e.g. "Local offline account" or "Microsoft account (Authenticated)"
     QString avatarColor;      // Hex color for avatar emblem
     QString avatarPath;       // Optional managed custom avatar image path
     AccountSkinSource skinSource = AccountSkinSource::AutoDefault;
@@ -111,6 +132,19 @@ struct Account {
     QString updatedAt;        // ISO-8601 UTC
     QString lastUsed;
 
+    // Non-secret Microsoft / Minecraft Java Edition metadata (Schema v13; tokens live ONLY in SecretStore!)
+    QString minecraftUuid;          // Official 32-char lowercase hex Mojang UUID (without dashes)
+    QString xuid;                   // Xbox User ID (public identifier used for --xuid)
+    MicrosoftAccountAuthState authState = MicrosoftAccountAuthState::NotApplicable;
+    bool ownsMinecraftJava = false; // True only after verified entitlements/mcstore check
+    QString tokenExpiresAt;         // ISO-8601 UTC expiry timestamp (never the token itself!)
+    QString officialSkinUrl;        // Official textures.minecraft.net skin URL
+    QString officialSkinVariant;    // "classic" or "slim"
+    QString officialCapeUrl;        // Active official cape texture URL (if any)
+    QString officialCapeAlias;      // Active official cape alias (e.g., "Migrator", "Pan")
+    QString credentialStorageMode;  // "keyring" or "session_only"
+
+    bool isMicrosoft() const { return type == AccountType::Microsoft; }
     bool hasCustomSkin() const {
         return skinSource == AccountSkinSource::Custom && !skinPath.trimmed().isEmpty();
     }
@@ -313,6 +347,14 @@ struct LaunchTarget {
     bool fullscreen = false;
 
     // Nested content (populated from real disk inspection or mock contexts)
+    // Optional ZeroTier / LAN cosmetic-only multiplayer synchronization (v0.6.0, Schema v13).
+    // Explicitly opt-in per profile; when enabled on Vanilla, labels the profile
+    // "Vanilla + hiko Cosmetic Support" and uses the cosmetic-only agent (zero auth modification).
+    bool cosmeticSyncEnabled = false;
+    QString cosmeticSyncServerUrl;   // e.g. "https://10.x.y.z:25665"
+    QString cosmeticSyncCertFp;      // Pinned 64-hex SHA-256 TLS certificate fingerprint
+    QString cosmeticSyncKeyId;       // Scoped per-player keyId (HMAC secret lives ONLY in SecretStore!)
+
     QVector<ModItem> mods;
     QVector<WorldItem> worlds;
     QVector<PackItem> resourcePacks;

@@ -103,6 +103,8 @@ struct DedicatedServerRecord {
     bool skinSyncEnabled = false;
     int skinSyncPort = 0;               // 0 = auto (port + 100 clamped into 1024..65535)
     QString skinSyncToken;              // Local capability token authenticating skin updates (never public)
+    bool skinSyncTlsEnabled = true;     // v0.6.0: Encrypted TLS transport over ZeroTier/LAN with pinned cert fingerprint
+    QString skinSyncCertFp;             // 64-char hex SHA-256 TLS certificate fingerprint for peer pinning
 
     bool eulaAccepted = false;
     QString eulaAcceptedAt;

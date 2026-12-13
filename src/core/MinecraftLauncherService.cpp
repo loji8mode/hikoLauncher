@@ -534,7 +534,7 @@ void MinecraftLauncherService::stepLoadOrFetchVersionJson() {
 
     QNetworkRequest req((QUrl(manifestEntry->url)));
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.4");
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.6.0");
 
     const QString expectedSha1 = manifestEntry->sha1;
     if (m_metaGet) {
@@ -745,7 +745,7 @@ void MinecraftLauncherService::stepLoadOrFetchAssetIndex() {
 
     QNetworkRequest req((QUrl(ai.url)));
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.4");
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.6.0");
 
     if (m_metaGet) {
         m_metaGet->cancel();
@@ -1020,10 +1020,148 @@ void MinecraftLauncherService::stepPrepareAndLaunch() {
     buildIn.quickPlaySingleplayer = m_pendingQuickPlaySingleplayer;
     m_pendingQuickPlaySingleplayer.clear();
 
-    // Experimental Vanilla Skin Support (v0.5.4): local loopback session & texture service.
-    // Runs strictly when opt-in setting is enabled for a Vanilla profile with an explicit local skin.
-    // Zero shared JAR edits, zero mod loaders, zero bytecode injection, zero external uploads.
-    if (m_activeProfileCopy.loader == LoaderType::Vanilla &&
+    // 3a. Official Microsoft / Minecraft Java Edition credentials (§7):
+    // Automatically refreshes an expired session when a refresh_token is stored; never falls back to offline mode!
+    if (m_activeEffectiveConfig.accountType == AccountType::Microsoft && m_accounts) {
+        const Account* effAcc = m_accounts->findById(m_activeEffectiveConfig.accountId);
+        if (!effAcc) effAcc = m_accounts->activeAccount();
+        if (!effAcc || effAcc->type != AccountType::Microsoft) {
+            failWorkflow("Microsoft Account Unavailable",
+                         "The selected Microsoft account could not be found. Select an account in Settings → Accounts.",
+                         ProfileInstallState::Installed);
+            return;
+        }
+        if (!effAcc->ownsMinecraftJava || effAcc->authState == MicrosoftAccountAuthState::NoEntitlement) {
+            failWorkflow("Minecraft: Java Edition Entitlement Required",
+                         "This Microsoft account does not own Minecraft: Java Edition. hikoLauncher does not bypass official entitlement checks.",
+                         ProfileInstallState::Installed);
+            return;
+        }
+        if (!m_msAuthService) {
+            failWorkflow("Authentication Service Unavailable",
+                         "Microsoft authentication service is not initialized.",
+                         ProfileInstallState::Installed);
+            return;
+        }
+        QByteArray accessTok;
+        bool needsRefresh = false;
+        QString tokErr;
+        if (!m_msAuthService->loadValidMinecraftAccessToken(effAcc->id, &accessTok, &needsRefresh, &tokErr)) {
+            if (needsRefresh && !m_waitingForMsRefresh && m_msAuthService->hasRefreshToken(effAcc->id)) {
+                m_waitingForMsRefresh = true;
+                setPhase(LaunchWorkflowPhase::Preparing,
+                         QString("Refreshing Microsoft session for '%1'…").arg(effAcc->username), 92);
+                const QString accId = effAcc->id;
+                auto conn = std::make_shared<QMetaObject::Connection>();
+                *conn = connect(m_msAuthService, &MicrosoftAuthService::authenticationFinished, this,
+                                [this, accId, conn](const MicrosoftAuthResult& r) {
+                                    QObject::disconnect(*conn);
+                                    m_waitingForMsRefresh = false;
+                                    if (m_cancelled) return;
+                                    if (!r.ok || r.existingAccountId != accId) {
+                                        failWorkflow("Microsoft Session Expired",
+                                                     r.errorMessage.isEmpty()
+                                                         ? QStringLiteral("Microsoft session refresh failed. Please sign in again in Settings → Accounts.")
+                                                         : r.errorMessage,
+                                                     ProfileInstallState::Installed);
+                                        return;
+                                    }
+                                    stepPrepareAndLaunch();
+                                });
+                QString refErr;
+                if (!m_msAuthService->startSilentRefresh(accId, &refErr)) {
+                    QObject::disconnect(*conn);
+                    m_waitingForMsRefresh = false;
+                    failWorkflow("Microsoft Reauthentication Required",
+                                 refErr.isEmpty()
+                                     ? QStringLiteral("Please reauthenticate your Microsoft account in Settings → Accounts.")
+                                     : refErr,
+                                 ProfileInstallState::Installed);
+                }
+                return;
+            }
+            failWorkflow("Microsoft Reauthentication Required",
+                         tokErr.isEmpty()
+                             ? QStringLiteral("Your Microsoft session has expired or was cleared (session-only mode). Please sign in again in Settings → Accounts.")
+                             : tokErr,
+                         ProfileInstallState::Installed);
+            return;
+        }
+        buildIn.microsoftUuid = effAcc->minecraftUuid;
+        buildIn.microsoftXuid = effAcc->xuid;
+        buildIn.microsoftClientId = m_msAuthService->effectiveClientId();
+        buildIn.microsoftAccessToken = accessTok;
+        buildIn.microsoftOwnsJava = effAcc->ownsMinecraftJava;
+        SecretStore::secureZero(accessTok);
+    }
+
+    // 3b. Optional ZeroTier / LAN Cosmetic-Only Synchronization ("Vanilla + hiko Cosmetic Support", §9-§11):
+    // Strictly opt-in; never modifies official JARs, never exposes auth/session endpoints, and works alongside
+    // BOTH official Microsoft authentication and local accounts!
+    CosmeticSyncPeerConfig effectiveCosmeticPeer = m_pendingCosmeticPeer;
+    m_pendingCosmeticPeer = CosmeticSyncPeerConfig{};
+    if (!effectiveCosmeticPeer.enabled && m_activeProfileCopy.cosmeticSyncEnabled &&
+        !m_activeProfileCopy.cosmeticSyncServerUrl.isEmpty() && !m_activeProfileCopy.cosmeticSyncKeyId.isEmpty() &&
+        m_secretStore) {
+        QByteArray secBytes;
+        if (m_secretStore->loadSecret(QStringLiteral("cosmetic_peer_") + m_activeProfileCopy.id,
+                                      QStringLiteral("hmac_secret"), &secBytes) && !secBytes.isEmpty()) {
+            effectiveCosmeticPeer.enabled = true;
+            effectiveCosmeticPeer.serverBaseUrl = m_activeProfileCopy.cosmeticSyncServerUrl;
+            effectiveCosmeticPeer.pinnedCertSha256 = m_activeProfileCopy.cosmeticSyncCertFp;
+            effectiveCosmeticPeer.keyId = m_activeProfileCopy.cosmeticSyncKeyId;
+            effectiveCosmeticPeer.secretKey = QString::fromUtf8(secBytes);
+            SecretStore::secureZero(secBytes);
+        }
+    }
+
+    bool cosmeticSupportActive = false;
+    if (effectiveCosmeticPeer.enabled && m_activeProfileCopy.loader == LoaderType::Vanilla) {
+        const QString agentJar = CosmeticSyncBridge::locateCosmeticAgentJar();
+        if (!agentJar.isEmpty()) {
+            if (!m_cosmeticBridge) {
+                m_cosmeticBridge = new CosmeticSyncBridge(m_paths->cacheDir() + "/cosmetic_sync/textures", this);
+                connect(m_cosmeticBridge, &CosmeticSyncBridge::logMessage, this, &MinecraftLauncherService::logMessage);
+            }
+            QString bridgeErr;
+            if (m_cosmeticBridge->start(effectiveCosmeticPeer, &bridgeErr)) {
+                // Upload local player's explicit skin over pinned-TLS + HMAC-SHA256 when using a local account
+                if (m_activeEffectiveConfig.accountType == AccountType::Local && m_skinService && m_accounts) {
+                    const Account* effAcc = m_accounts->findById(m_activeEffectiveConfig.accountId);
+                    if (!effAcc) effAcc = m_accounts->activeAccount();
+                    if (effAcc && effAcc->hasExplicitSkinSelection()) {
+                        const auto effSkin = m_skinService->resolveEffectiveSkin(*effAcc, m_activeProfileCopy.mcVersion);
+                        QFile pf(effSkin.pngFilePath);
+                        if (effSkin.hasTextureFile && pf.open(QIODevice::ReadOnly)) {
+                            const QString uuid = MinecraftLaunchBuilder::offlineUuidForUsername(effAcc->username);
+                            CosmeticSyncBridge::syncLocalSkinToPeer(
+                                effectiveCosmeticPeer, effAcc->username, uuid, pf.readAll(), effSkin.model);
+                        }
+                    }
+                }
+                buildIn.extraJvmArguments.append(CosmeticSyncBridge::buildAgentJvmArguments(
+                    agentJar, m_cosmeticBridge->port(), m_cosmeticBridge->bridgeToken()));
+                cosmeticSupportActive = true;
+                emit logMessage(LogSeverity::Info, "CosmeticSync",
+                                QString("Vanilla + hiko Cosmetic Support active (agent=%1, bridge=127.0.0.1:%2, peer=%3).")
+                                    .arg(QFileInfo(agentJar).fileName())
+                                    .arg(m_cosmeticBridge->port())
+                                    .arg(effectiveCosmeticPeer.serverBaseUrl));
+            } else {
+                emit logMessage(LogSeverity::Warning, "CosmeticSync",
+                                QString("Cosmetic sync bridge could not start: %1").arg(bridgeErr));
+            }
+        } else {
+            emit logMessage(LogSeverity::Warning, "CosmeticSync",
+                            QStringLiteral("Vanilla + hiko Cosmetic Support enabled, but hiko-cosmetic-agent.jar was not found."));
+        }
+    }
+
+    // 3c. Experimental Vanilla Skin Support (singleplayer local loopback authlib session — v0.5.3/v0.5.4):
+    // Runs strictly when opt-in setting is enabled for a Local Vanilla profile WITHOUT Cosmetic Sync Agent.
+    // Official Microsoft accounts NEVER touch VanillaSkinSessionService!
+    if (!cosmeticSupportActive &&
+        m_activeProfileCopy.loader == LoaderType::Vanilla &&
         m_activeEffectiveConfig.accountType == AccountType::Local &&
         m_settings && m_settings->experimentalVanillaSkins &&
         m_activeProfileCopy.customSkinMode != CustomSkinProfileMode::Disabled &&
@@ -1067,13 +1205,14 @@ void MinecraftLauncherService::stepPrepareAndLaunch() {
     }
 
     const BuiltLaunchCommand built = MinecraftLaunchBuilder::buildCommand(buildIn);
+    SecretStore::secureZero(buildIn.microsoftAccessToken);
     if (!built.ok) {
         failWorkflow("Launch Configuration Error", built.errorMessage, ProfileInstallState::Installed);
         return;
     }
 
-    // Sync local custom skin into CustomSkinLoader LocalSkin (100% offline, never blocks launch fatally) (§18-§20)
-    if (m_skinService && m_accounts && m_settings) {
+    // Sync local custom skin into CustomSkinLoader LocalSkin (local accounts ONLY — official Microsoft accounts stay isolated! §8)
+    if (m_skinService && m_accounts && m_settings && m_activeEffectiveConfig.accountType == AccountType::Local) {
         const Account* effAcc = m_accounts->findById(m_activeEffectiveConfig.accountId);
         if (!effAcc) effAcc = m_accounts->activeAccount();
         QVector<InstalledContentItem> mods;

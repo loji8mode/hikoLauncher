@@ -280,8 +280,20 @@ OpenDirectoryResult DirectoryOpener::openDirectory(const QString& path, bool cre
     const QString absPath = fi.canonicalFilePath().isEmpty() ? fi.absoluteFilePath() : fi.canonicalFilePath();
     QStringList attemptedErrors;
 
+    // Tier 0 (Flatpak sandbox): xdg-open delegates cleanly to org.freedesktop.portal.OpenURI
+    if (QFileInfo::exists(QStringLiteral("/.flatpak-info")) || !qEnvironmentVariable("FLATPAK_ID").isEmpty()) {
+        const QString xdgOpen = QStandardPaths::findExecutable("xdg-open");
+        if (!xdgOpen.isEmpty()) {
+            qint64 pid = 0;
+            if (launchDetachedWithDisplayEnv(xdgOpen, {absPath}, &pid)) {
+                return {true, QStringLiteral("Flatpak portal (xdg-open)"), {}};
+            }
+            attemptedErrors << QStringLiteral("Flatpak xdg-open failed");
+        }
+    }
+
     // Tier 1: Respect user's configured default inode/directory handler (.desktop), launched directly
-    // with hikoLauncher's DISPLAY/WAYLAND_DISPLAY environment (fixes KohikoDE portal lack of DISPLAY).
+    // with hikoLauncher's DISPLAY/WAYLAND_DISPLAY environment (works on KDE/GNOME/XFCE/KohikoDE).
     const QString desktopId = queryDefaultDirectoryDesktopId();
     if (!desktopId.isEmpty()) {
         const QString desktopFile = findDesktopFile(desktopId);
@@ -302,9 +314,19 @@ OpenDirectoryResult DirectoryOpener::openDirectory(const QString& path, bool cre
         }
     }
 
-    // Tier 2: Reliable direct Linux file manager fallback (prioritizes PCManFM and major Linux FMs)
+    // Tier 2: Standard Linux xdg-open before direct file-manager probing on GNOME/KDE/XFCE
+    const QString xdgOpenPrimary = QStandardPaths::findExecutable("xdg-open");
+    if (!xdgOpenPrimary.isEmpty() && !qEnvironmentVariable("XDG_CURRENT_DESKTOP").contains("kohiko", Qt::CaseInsensitive)) {
+        qint64 pid = 0;
+        if (launchDetachedWithDisplayEnv(xdgOpenPrimary, {absPath}, &pid)) {
+            return {true, QStringLiteral("xdg-open"), {}};
+        }
+        attemptedErrors << QStringLiteral("Failed to start xdg-open");
+    }
+
+    // Tier 3: Reliable direct Linux file manager fallback across KDE/GNOME/XFCE/Cinnamon/MATE/LXQt/KohikoDE
     const QStringList fallbackFms = {
-        "pcmanfm", "pcmanfm-qt", "thunar", "dolphin", "nautilus", "nemo", "caja", "spacefm", "krusader"
+        "dolphin", "nautilus", "thunar", "nemo", "pcmanfm-qt", "pcmanfm", "caja", "spacefm", "krusader"
     };
     for (const QString& fm : fallbackFms) {
         const QString exe = QStandardPaths::findExecutable(fm);
@@ -317,11 +339,10 @@ OpenDirectoryResult DirectoryOpener::openDirectory(const QString& path, bool cre
         }
     }
 
-    // Tier 3: Standard xdg-open fallback (launched inheriting our DISPLAY environment)
-    const QString xdgOpen = QStandardPaths::findExecutable("xdg-open");
-    if (!xdgOpen.isEmpty()) {
+    // Tier 4: Final xdg-open fallback
+    if (!xdgOpenPrimary.isEmpty()) {
         qint64 pid = 0;
-        if (launchDetachedWithDisplayEnv(xdgOpen, {absPath}, &pid)) {
+        if (launchDetachedWithDisplayEnv(xdgOpenPrimary, {absPath}, &pid)) {
             return {true, "xdg-open", {}};
         }
         attemptedErrors << "Failed to start xdg-open";
@@ -330,6 +351,28 @@ OpenDirectoryResult DirectoryOpener::openDirectory(const QString& path, bool cre
     return {false, {},
             QString("Unable to open directory '%1'. No supported file manager could be launched.\nDetails: %2")
                 .arg(absPath, attemptedErrors.isEmpty() ? "No file manager executable found in PATH." : attemptedErrors.join("; "))};
+}
+
+bool DirectoryOpener::openExternalUrl(const QUrl& url, QString* errorOut) {
+    if (!url.isValid() || (url.scheme() != QStringLiteral("https") && url.scheme() != QStringLiteral("http"))) {
+        if (errorOut) *errorOut = QStringLiteral("Refusing to open non-HTTP(S) external URL.");
+        return false;
+    }
+    const QString urlStr = url.toString(QUrl::FullyEncoded);
+    const QStringList openers = {QStringLiteral("xdg-open"), QStringLiteral("gio"), QStringLiteral("kde-open")};
+    for (const QString& opener : openers) {
+        const QString exe = QStandardPaths::findExecutable(opener);
+        if (exe.isEmpty()) continue;
+        const QStringList args = (opener == QStringLiteral("gio"))
+                                     ? QStringList{QStringLiteral("open"), urlStr}
+                                     : QStringList{urlStr};
+        qint64 pid = 0;
+        if (launchDetachedWithDisplayEnv(exe, args, &pid)) {
+            return true;
+        }
+    }
+    if (errorOut) *errorOut = QStringLiteral("No Linux URL opener (xdg-open/gio/kde-open) was found in PATH.");
+    return false;
 }
 
 } // namespace hiko

@@ -16,9 +16,15 @@ ThemePalette ThemeManager::buildPalette(ThemeMode mode, AccentPreset accent) {
     if (mode == ThemeMode::Light) {
         dark = false;
     } else if (mode == ThemeMode::System) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
         if (auto* hints = QGuiApplication::styleHints()) {
             dark = (hints->colorScheme() != Qt::ColorScheme::Light);
         }
+#else
+        if (auto* app = qobject_cast<QGuiApplication*>(QCoreApplication::instance())) {
+            dark = (app->palette().color(QPalette::Window).lightness() < 128);
+        }
+#endif
     }
 
     ThemePalette p;

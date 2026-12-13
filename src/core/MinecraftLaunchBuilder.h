@@ -22,6 +22,12 @@ struct LaunchBuildInput {
     QString quickPlayMultiplayer;   // Optional "host:port" for Mojang --quickPlayMultiplayer (MC 1.20+)
     QString quickPlaySingleplayer;  // Optional world folder name for Mojang --quickPlaySingleplayer (MC 1.20+)
     QStringList extraJvmArguments;  // Optional launcher-managed JVM properties (e.g., Experimental Vanilla skin session)
+    // Official Microsoft / Minecraft Java Edition credentials (in-memory only for AccountType::Microsoft; NEVER logged!)
+    QString microsoftUuid;          // 32-char lowercase hex Mojang UUID
+    QString microsoftXuid;          // Xbox User ID
+    QString microsoftClientId;      // Public OAuth Client ID (not a secret)
+    QByteArray microsoftAccessToken;// Ephemeral Minecraft Services access token (never stored in SQLite/logs)
+    bool microsoftOwnsJava = false; // Must be true for Microsoft account launch; never bypassed!
     PlatformRuleContext platform = PlatformRuleContext::currentLinux();
 };
 

@@ -1,8 +1,40 @@
-# Multiplayer Local-Account Skin Synchronization (v0.5.1)
+# Multiplayer Skin Synchronization & `Vanilla + hiko Cosmetic Support` (v0.6.0)
 
-hikoLauncher provides mutual custom skin visibility (Classic 4px, Slim 3px, and full 3D outer jacket/hat/sleeve/pants layers) for local accounts on local and private multiplayer servers.
+hikoLauncher provides mutual custom skin visibility (Classic 4px, Slim 3px, and full 3D outer jacket/hat/sleeve/pants layers) over private LAN and ZeroTier networks while keeping **cosmetic distribution strictly isolated from Minecraft authentication**.
 
-## Verified Mod Loaders (Live Two-Client F2 Verification)
+## 1. ZeroTier Encrypted TLS Cosmetic Sync & `Vanilla + hiko Cosmetic Support` (New in v0.6.0)
+
+### Technical Review: Unmodified Vanilla vs. Optional Cosmetic Component
+Unmodified Vanilla Minecraft clients hardcode Mojang's RSA signature check and `*.minecraft.net` domain allowlists inside `authlib`. The only way to render custom multiplayer skins on completely unmodified Vanilla clients is either:
+- Uploading skins to a third-party Mojang-account relay, OR
+- Pointing all clients and the server at a custom `authlib` session server (`online-mode=true`), which conflates cosmetic skin serving with authentication and would require exposing `VanillaSkinSessionService` over ZeroTier.
+
+hikoLauncher **explicitly refuses** both compromises. Instead, v0.6.0 introduces:
+1. **Encrypted Cosmetic-Only Server (`ServerSkinSyncService` upgraded to TLS 1.2/1.3):**
+   - Uses Qt `QSslServer` with a persisted per-server **ECDSA P-256 X.509 certificate** (`0600` private key in `<serverRoot>/skin_sync/tls-key.pem`) and strict constant-time **SHA-256 certificate fingerprint pinning** (fails closed on mismatch).
+   - Refuses wildcard `0.0.0.0` / `::` binds (must bind to an explicit Localhost, LAN, or private ZeroTier IP).
+   - Serves authenticated UUID & username cosmetic lookup endpoints (`/hiko/v1/cosmetics/by-uuid/{uuid}`, `/by-name/{username}`, `/textures/{sha256}`, `/list`) plus `PUT /hiko/v1/skins/{username}` (with optional `X-Hiko-Player-Uuid`).
+   - Requires scoped per-player **HMAC-SHA256** credentials (`X-Hiko-Key-Id`, `X-Hiko-Timestamp` ±120 s, `X-Hiko-Nonce` replay cache, `X-Hiko-Signature`) on **both** writes and cosmetic reads — ZeroTier network membership alone is never treated as proof of authorization.
+2. **Loopback Cosmetic Bridge (`CosmeticSyncBridge`):**
+   - Runs strictly on `127.0.0.1:0` (ephemeral loopback port) inside the launcher process, gated by a per-launch random `X-Hiko-Bridge-Token` and loopback `Host:` validation (`403` on mismatch).
+   - Connects upstream over pinned TLS + HMAC-SHA256, verifies downloaded PNGs against their content-addressed SHA-256 hash, and caches textures locally.
+3. **Lightweight Optional Pure-Java Cosmetic Agent (`hiko-cosmetic-agent.jar`, 8.7 KB, GPL-3.0-only):**
+   - Loaded **ONLY** when the user explicitly opts into cosmetic sync on a Vanilla profile (clearly labeled **`Vanilla + hiko Cosmetic Support`**, never claiming completely unmodified Vanilla).
+   - Zero external Java dependencies, zero mod loader conversion, zero official Minecraft JAR modification on disk.
+   - Intercepts **ONLY** `getPackedTextures` and `unpackTextures` on `MinecraftServicesSessionService` (MC `26.x+`) and `YggdrasilMinecraftSessionService` (MC `1.20`–`1.21.x`), preserving official capes/elytras and leaving `joinServer`, `hasJoinedServer`, `fetchProfile`, and Microsoft tokens 100% untouched.
+
+### Live Two-Client Verification Across All 3 Target Versions (`archives/screenshots-m6.0/`)
+Verified with two independent Minecraft clients (`PlayerA` Classic 4px vs `PlayerB` Slim 3px) connected to an unmodified `online-mode=false` Vanilla server + TLS `ServerSkinSyncService` bound explicitly to local ZeroTier interface `10.235.134.45` (including live skin updates and full TLS/Minecraft server restart recovery):
+
+| Minecraft Version | Profile Label | Verified Scenarios | Archived Screenshots |
+|---|---|---|---|
+| **Minecraft `26.4`** | `Vanilla + hiko Cosmetic Support` | Client A sees B (Classic), Client B sees A (Slim), live skin update propagation, TLS + MC server restart recovery | `v060_cosmetic_264_*.png` (4 screenshots, visually inspected) |
+| **Minecraft `26.3`** | `Vanilla + hiko Cosmetic Support` | Client A sees B (Classic), Client B sees A (Slim), live skin update propagation, TLS + MC server restart recovery | `v060_cosmetic_263_*.png` (4 screenshots, visually inspected) |
+| **Minecraft `1.21.4`** | `Vanilla + hiko Cosmetic Support` | Client A sees B (Classic), Client B sees A (Slim), live skin update propagation, TLS + MC server restart recovery | `v060_cosmetic_1214_*.png` (4 native F2 screenshots, visually inspected) |
+
+> **Honest Network Scope Note:** All 12 screenshots were captured over the host's real ZeroTier interface (`10.235.134.45`) with two independent clients and two independent `CosmeticSyncBridge` instances. Verification across two physically separate computers over WAN ZeroTier remains pending availability of an authorized second peer machine.
+
+## 2. Verified Mod Loaders (CustomSkinLoader — Preserved from v0.5.1)
 
 All four target modded Minecraft environments were live-verified in Milestone 5.1B using **two independent Minecraft clients** (`HikoSkinA` Classic Magenta/Gold + `HikoSkinB` Slim Cyan/Lime) joining a background `hikoServerSupervisor`-hosted dedicated server, including live skin updates (`Red/White`), GUI-exit supervisor survival, and full server-restart persistence:
 

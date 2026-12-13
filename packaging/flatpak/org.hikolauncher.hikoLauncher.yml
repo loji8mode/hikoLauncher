@@ -1,21 +1,27 @@
 app-id: org.hikolauncher.hikoLauncher
 runtime: org.kde.Platform
-runtime-version: '6.8'
+runtime-version: '6.10'
 sdk: org.kde.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.openjdk21
 command: hikoLauncher
+build-options:
+  append-path: /usr/lib/sdk/openjdk21/bin
 finish-args:
-  # Least-privilege desktop & graphics access for Qt 6 Widgets + Minecraft OpenGL/Vulkan
+  # Least-privilege Wayland-first + X11 fallback desktop & GPU access for Qt 6 Widgets + Minecraft OpenGL/Vulkan
   - --share=ipc
-  - --socket=x11
   - --socket=wayland
+  - --socket=fallback-x11
   - --device=dri
   - --socket=pulseaudio
   - --share=network
-  # Native Linux system tray (StatusNotifierItem) & Freedesktop portals
+  # Native Linux system tray (StatusNotifierItem), Freedesktop portals, and Secret Service for OAuth token storage
   - --talk-name=org.kde.StatusNotifierWatcher
   - --talk-name=org.freedesktop.portal.Desktop
   - --talk-name=org.freedesktop.portal.FileChooser
   - --talk-name=org.freedesktop.portal.OpenURI
+  - --talk-name=org.freedesktop.portal.Secret
+  - --talk-name=org.freedesktop.secrets
   # Optional GameMode integration
   - --talk-name=com.feralinteractive.GameMode
   # Strictly NO --filesystem=host; mutable launcher data lives inside XDG sandbox data root
@@ -24,7 +30,7 @@ modules:
   - name: minizip
     buildsystem: simple
     build-commands:
-      - mkdir -p build && cd build && cmake .. -G Ninja -DCMAKE_INSTALL_PREFIX=/app -DMZ_COMPAT=ON -DMZ_ZLIB=ON -DMZ_BZIP2=OFF -DMZ_LZMA=OFF -DMZ_ZSTD=OFF -DMZ_OPENSSL=OFF -DBUILD_SHARED_LIBS=ON
+      - mkdir -p build && cd build && cmake .. -G Ninja -DCMAKE_INSTALL_PREFIX=/app -DCMAKE_INSTALL_LIBDIR=lib -DMZ_COMPAT=ON -DMZ_ZLIB=ON -DMZ_BZIP2=OFF -DMZ_LZMA=OFF -DMZ_ZSTD=OFF -DMZ_OPENSSL=OFF -DBUILD_SHARED_LIBS=ON
       - cmake --build build
       - cmake --install build
     sources:

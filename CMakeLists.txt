@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(hikoLauncher VERSION 0.5.4 LANGUAGES CXX)
+project(hikoLauncher VERSION 0.6.0 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 
@@ -11,12 +11,17 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
+# Optional owner-provided Microsoft Entra public native Client ID (never defaults to third-party IDs! §4)
+set(HIKO_MS_CLIENT_ID "" CACHE STRING "Optional hikoLauncher Microsoft OAuth 2.0 public Client ID (UUID)")
+
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Svg Sql Network Test)
+find_package(Qt6 QUIET COMPONENTS DBus)
 find_package(OpenSSL REQUIRED)
 find_package(ZLIB REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(MINIZIP REQUIRED IMPORTED_TARGET minizip)
 pkg_check_modules(LIBXML2 REQUIRED IMPORTED_TARGET libxml-2.0)
+pkg_check_modules(LIBSECRET QUIET IMPORTED_TARGET libsecret-1)
 
 set(HIKO_CORE_SOURCES
     src/core/Models.h
@@ -34,6 +39,12 @@ set(HIKO_CORE_SOURCES
     src/core/Database.cpp
     src/core/AccountRepository.h
     src/core/AccountRepository.cpp
+    src/core/SecretStore.h
+    src/core/SecretStore.cpp
+    src/core/MicrosoftAuthService.h
+    src/core/MicrosoftAuthService.cpp
+    src/core/CosmeticSyncBridge.h
+    src/core/CosmeticSyncBridge.cpp
     src/core/MinecraftVersionService.h
     src/core/MinecraftVersionService.cpp
     src/core/MinecraftMetadata.h
@@ -165,6 +176,8 @@ set(HIKO_GUI_SOURCES
     src/dialogs/SystemDialogs.cpp
     src/dialogs/AccountSkinDialog.h
     src/dialogs/AccountSkinDialog.cpp
+    src/dialogs/MicrosoftAuthDialog.h
+    src/dialogs/MicrosoftAuthDialog.cpp
     src/dialogs/SecondaryManagerDialogs.h
     src/dialogs/SecondaryManagerDialogs.cpp
     src/dialogs/CreateInstanceDialog.h
@@ -210,8 +223,46 @@ set(HIKO_GUI_SOURCES
 
 add_library(hiko_core STATIC ${HIKO_CORE_SOURCES})
 target_link_libraries(hiko_core PUBLIC Qt6::Core Qt6::Sql Qt6::Network OpenSSL::Crypto ZLIB::ZLIB PkgConfig::MINIZIP PkgConfig::LIBXML2)
+if(LIBSECRET_FOUND)
+    target_link_libraries(hiko_core PUBLIC PkgConfig::LIBSECRET)
+    target_compile_definitions(hiko_core PUBLIC HIKO_HAS_LIBSECRET=1)
+endif()
+if(Qt6DBus_FOUND)
+    target_link_libraries(hiko_core PUBLIC Qt6::DBus)
+    target_compile_definitions(hiko_core PUBLIC HIKO_HAS_QTDBUS=1)
+endif()
+if(NOT "${HIKO_MS_CLIENT_ID}" STREQUAL "")
+    target_compile_definitions(hiko_core PRIVATE HIKO_MS_CLIENT_ID="${HIKO_MS_CLIENT_ID}")
+endif()
 target_include_directories(hiko_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_options(hiko_core PRIVATE -Wall -Wextra)
+
+# Optional lightweight cosmetic-only JVM agent for "Vanilla + hiko Cosmetic Support" (§9-§11)
+find_program(HIKO_JAVAC_EXECUTABLE javac)
+find_program(HIKO_JAR_EXECUTABLE jar)
+set(HIKO_COSMETIC_AGENT_JAR "${CMAKE_CURRENT_BINARY_DIR}/hiko-cosmetic-agent.jar")
+if(HIKO_JAVAC_EXECUTABLE AND HIKO_JAR_EXECUTABLE)
+    set(HIKO_AGENT_CLASSES_DIR "${CMAKE_CURRENT_BINARY_DIR}/cosmetic-agent-classes")
+    add_custom_command(
+        OUTPUT "${HIKO_COSMETIC_AGENT_JAR}"
+        COMMAND ${CMAKE_COMMAND} -E remove_directory "${HIKO_AGENT_CLASSES_DIR}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${HIKO_AGENT_CLASSES_DIR}"
+        COMMAND "${HIKO_JAVAC_EXECUTABLE}" --release 17 -Xlint:all -d "${HIKO_AGENT_CLASSES_DIR}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/java/cosmetic-agent/org/hikolauncher/cosmetic/HikoCosmeticHook.java"
+                "${CMAKE_CURRENT_SOURCE_DIR}/java/cosmetic-agent/org/hikolauncher/cosmetic/HikoCosmeticAgent.java"
+        COMMAND "${HIKO_JAR_EXECUTABLE}" cfm "${HIKO_COSMETIC_AGENT_JAR}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/java/cosmetic-agent/MANIFEST.MF"
+                -C "${HIKO_AGENT_CLASSES_DIR}" org
+        DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/java/cosmetic-agent/org/hikolauncher/cosmetic/HikoCosmeticHook.java"
+            "${CMAKE_CURRENT_SOURCE_DIR}/java/cosmetic-agent/org/hikolauncher/cosmetic/HikoCosmeticAgent.java"
+            "${CMAKE_CURRENT_SOURCE_DIR}/java/cosmetic-agent/MANIFEST.MF"
+        COMMENT "Building lightweight hiko-cosmetic-agent.jar (Java 17+)"
+    )
+    add_custom_target(hiko_cosmetic_agent ALL DEPENDS "${HIKO_COSMETIC_AGENT_JAR}")
+    install(FILES "${HIKO_COSMETIC_AGENT_JAR}"
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/hikolauncher")
+endif()
 
 add_executable(hikoLauncher
     src/main.cpp

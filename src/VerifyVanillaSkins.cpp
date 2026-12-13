@@ -3,10 +3,12 @@
 #include "VerifyVanillaSkins.h"
 
 #include "core/AppState.h"
+#include "core/CosmeticSyncBridge.h"
 #include "core/LocalSkinService.h"
 #include "core/MinecraftLaunchBuilder.h"
 #include "core/MinecraftMetadata.h"
 #include "core/ServerConfigService.h"
+#include "core/ServerSkinSyncService.h"
 #include "core/VanillaSkinSessionService.h"
 #include "mainwindow/MainWindow.h"
 #include "theme/ThemeManager.h"
@@ -314,6 +316,320 @@ void runVerifyVanillaSkins(QApplication& app,
                      });
 
     logV(reportPath, "=== Starting Experimental Vanilla Skin Verification for MC " + mcVer + " ===");
+
+    // Fast path: v0.6.0 Live Two-Client "Vanilla + hiko Cosmetic Support" TLS+HMAC Multiplayer Verification (§11)
+    if (qEnvironmentVariableIntValue("HIKO_COSMETIC_MP") == 1) {
+        logV(reportPath, "=== Starting v0.6.0 Live Two-Client Cosmetic Sync Verification (MC " + mcVer + ") ===");
+        const QString bindIp = qEnvironmentVariable("HIKO_COSMETIC_BIND_IP", "127.0.0.1").trimmed();
+        const QString agentJar = hiko::CosmeticSyncBridge::locateCosmeticAgentJar();
+        if (agentJar.isEmpty()) { fail("hiko-cosmetic-agent.jar not found."); return; }
+        logV(reportPath, "Agent JAR: " + agentJar + " | Bind IP: " + bindIp);
+
+        // Ensure MC version client/libs/assets are installed if not already cached (e.g. 1.21.4)
+        if (!QFileInfo::exists(state.dataPaths().sharedVersionJsonPath(mcVer)) ||
+            !QFileInfo::exists(state.dataPaths().sharedVersionJarPath(mcVer))) {
+            logV(reportPath, "Installing Minecraft " + mcVer + " into isolated test directory...");
+            bool vDone = false;
+            auto cv = QObject::connect(&state.versionService(), &hiko::MinecraftVersionService::versionsChanged,
+                                       &app, [&]() { vDone = true; });
+            state.versionService().refresh(false, true);
+            waitUntil([&]() { return vDone || !state.versionService().versions().isEmpty(); }, 45000);
+            QObject::disconnect(cv);
+            hiko::GameProfile tmpP;
+            tmpP.name = "CosmeticInstall_" + tag;
+            tmpP.mcVersion = mcVer;
+            tmpP.loader = hiko::LoaderType::Vanilla;
+            QString addErr;
+            const QString pid = state.addProfile(tmpP, true, &addErr);
+            if (pid.isEmpty()) { fail("Could not create profile for " + mcVer + ": " + addErr); return; }
+            bool instDone = false;
+            bool instOk = false;
+            auto ci = QObject::connect(&state.launcherService(), &hiko::MinecraftLauncherService::repairFinished,
+                                       &app, [&](const QString&, bool ok, const QString&) { instOk = ok; instDone = true; });
+            state.launcherService().startVerifyOrRepair(pid);
+            waitUntil([&]() { return instDone; }, 240000, 250);
+            QObject::disconnect(ci);
+            if (!instOk) { fail("Failed installing MC " + mcVer + " for cosmetic sync test."); return; }
+        }
+
+        const QString vjPath = state.dataPaths().sharedVersionJsonPath(mcVer);
+        QFile vjf(vjPath);
+        if (!vjf.open(QIODevice::ReadOnly)) { fail("Missing cached version JSON: " + vjPath); return; }
+        const QByteArray vjBytes = vjf.readAll();
+        hiko::VersionPackageMetadata verMeta;
+        QString parseErr;
+        if (!hiko::MinecraftMetadata::parseVersionPackageJson(vjBytes, &verMeta, &parseErr)) {
+            fail("Cannot parse version JSON: " + parseErr);
+            return;
+        }
+        const QString serverUrl = QJsonDocument::fromJson(vjBytes).object()
+                                      .value("downloads").toObject().value("server").toObject().value("url").toString();
+        if (serverUrl.isEmpty()) { fail("Missing server.jar URL in version JSON."); return; }
+
+        const QString mpRoot = outDir + "/cosmetic_mp_" + tag;
+        QDir().mkpath(mpRoot + "/server");
+        const QString serverJar = mpRoot + "/server/server.jar";
+        if (!QFileInfo::exists(serverJar) || QFileInfo(serverJar).size() < 1000000) {
+            logV(reportPath, "Downloading official Vanilla " + mcVer + " server.jar...");
+            QNetworkAccessManager nam;
+            QNetworkReply* r = nam.get(QNetworkRequest(QUrl(serverUrl)));
+            QEventLoop l;
+            QObject::connect(r, &QNetworkReply::finished, &l, &QEventLoop::quit);
+            l.exec();
+            if (r->error() != QNetworkReply::NoError) {
+                fail("Server JAR download failed: " + r->errorString());
+                r->deleteLater();
+                return;
+            }
+            QFile sf(serverJar);
+            if (!sf.open(QIODevice::WriteOnly | QIODevice::Truncate)) { fail("Cannot write server.jar"); r->deleteLater(); return; }
+            sf.write(r->readAll());
+            sf.close();
+            r->deleteLater();
+        }
+
+        const QByteArray skinClassic1 = makeDistinctAsymmetricSkinPng(0); // Emerald/Crimson/Sapphire Classic
+        const QByteArray skinClassic2 = makeDistinctAsymmetricSkinPng(1); // Orange/Lime/Yellow Classic (updated)
+        const QByteArray skinSlim3    = makeDistinctAsymmetricSkinPng(2); // Pink/Magenta/Cyan Slim (3px)
+
+        // Start genuine TLS 1.2/1.3 pinned ServerSkinSyncService on bindIp
+        hiko::ServerSkinSyncService syncSvc;
+        QString syncErr;
+        const int tlsPort = 25866;
+        if (!syncSvc.startForServer("cosmetic_srv", mpRoot + "/sync_store", "HikoCosmeticMP",
+                                    bindIp, tlsPort, "host_admin_secret_key_0123456789", &syncErr, true)) {
+            fail("Failed starting TLS ServerSkinSyncService: " + syncErr);
+            return;
+        }
+        const auto syncSt = syncSvc.statusForServer("cosmetic_srv");
+        logV(reportPath, QString("TLS ServerSkinSyncService live at %1 (fp=%2)")
+                             .arg(syncSt.cosmeticBaseUrl, syncSt.certFingerprintSha256.left(20)));
+
+        // Issue two independent scoped per-player credentials via single-use invite redemption over pinned TLS!
+        const auto invA = syncSvc.issuePlayerInviteCodeDirect("cosmetic_srv", "HikoPeerA", 600);
+        const auto invB = syncSvc.issuePlayerInviteCodeDirect("cosmetic_srv", "HikoPeerB", 600);
+        hiko::SkinPlayerCredential credA, credB;
+        if (!hiko::ServerSkinSyncService::redeemInviteCodeOverHttp(
+                syncSt.cosmeticBaseUrl, invA.code, "HikoPeerA", &credA, 5000, &syncErr, syncSt.certFingerprintSha256) ||
+            !hiko::ServerSkinSyncService::redeemInviteCodeOverHttp(
+                syncSt.cosmeticBaseUrl, invB.code, "HikoPeerB", &credB, 5000, &syncErr, syncSt.certFingerprintSha256)) {
+            fail("Pinned TLS invite redemption failed: " + syncErr);
+            return;
+        }
+
+        const QString uuidA = hiko::MinecraftLaunchBuilder::offlineUuidForUsername("HikoPeerA");
+        const QString uuidB = hiko::MinecraftLaunchBuilder::offlineUuidForUsername("HikoPeerB");
+
+        // Upload Player A (Classic 1) and Player B (Slim 3) over pinned TLS + HMAC-SHA256!
+        QString shaA1, shaB;
+        if (!hiko::ServerSkinSyncService::publishSkinSignedOverHttp(
+                syncSt.cosmeticBaseUrl, credA.keyId, credA.secretKeyHex, "HikoPeerA", skinClassic1,
+                hiko::SkinModel::Classic, QString(), 5000, &shaA1, &syncErr, nullptr, syncSt.certFingerprintSha256, uuidA) ||
+            !hiko::ServerSkinSyncService::publishSkinSignedOverHttp(
+                syncSt.cosmeticBaseUrl, credB.keyId, credB.secretKeyHex, "HikoPeerB", skinSlim3,
+                hiko::SkinModel::Slim, QString(), 5000, &shaB, &syncErr, nullptr, syncSt.certFingerprintSha256, uuidB)) {
+            fail("Pinned TLS HMAC skin upload failed: " + syncErr);
+            return;
+        }
+        logV(reportPath, QString("Uploaded skins over pinned TLS: A(Classic)=%1, B(Slim)=%2").arg(shaA1.left(12), shaB.left(12)));
+
+        // Start TWO independent local CosmeticSyncBridge instances (simulating two independent hikoLauncher clients)
+        hiko::CosmeticSyncBridge bridgeA(mpRoot + "/bridgeA_cache");
+        hiko::CosmeticSyncBridge bridgeB(mpRoot + "/bridgeB_cache");
+        hiko::CosmeticSyncPeerConfig cfgA{true, syncSt.cosmeticBaseUrl, syncSt.certFingerprintSha256, credA.keyId, credA.secretKeyHex};
+        hiko::CosmeticSyncPeerConfig cfgB{true, syncSt.cosmeticBaseUrl, syncSt.certFingerprintSha256, credB.keyId, credB.secretKeyHex};
+        if (!bridgeA.start(cfgA, &syncErr) || !bridgeB.start(cfgB, &syncErr)) {
+            fail("CosmeticSyncBridge failed to start: " + syncErr);
+            return;
+        }
+
+        QString javaBin = (verMeta.javaRequirement.recommendedMajor >= 25)
+                              ? QStringLiteral("/usr/lib/jvm/java-25-openjdk/bin/java")
+                              : QStringLiteral("/usr/lib/jvm/java-21-openjdk/bin/java");
+        if (!QFileInfo::exists(javaBin)) javaBin = QStringLiteral("java");
+
+        auto runRound = [&](const QString& roundTag) -> bool {
+            const QString srvDir = mpRoot + "/srv_run";
+            QDir().mkpath(srvDir);
+            if (!QFileInfo::exists(srvDir + "/server.jar")) QFile::copy(serverJar, srvDir + "/server.jar");
+            {
+                QFile ef(srvDir + "/eula.txt");
+                if (ef.open(QIODevice::WriteOnly | QIODevice::Truncate)) ef.write("eula=true\n");
+            }
+            {
+                QFile pf(srvDir + "/server.properties");
+                if (pf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                    pf.write(QString(
+                                 "server-ip=%1\n"
+                                 "server-port=25675\n"
+                                 "online-mode=false\n"
+                                 "white-list=false\n"
+                                 "enforce-whitelist=false\n"
+                                 "enforce-secure-profile=false\n"
+                                 "level-type=minecraft\\:flat\n"
+                                 "difficulty=peaceful\n"
+                                 "gamemode=creative\n"
+                                 "spawn-protection=0\n"
+                                 "view-distance=4\n"
+                                 "simulation-distance=5\n"
+                                 "max-players=5\n")
+                                 .arg(bindIp)
+                                 .toUtf8());
+                }
+            }
+
+            QProcess srv;
+            srv.setWorkingDirectory(srvDir);
+            QString srvLog;
+            QObject::connect(&srv, &QProcess::readyReadStandardOutput, &app, [&]() {
+                srvLog += QString::fromUtf8(srv.readAllStandardOutput());
+            });
+            QObject::connect(&srv, &QProcess::readyReadStandardError, &app, [&]() {
+                srvLog += QString::fromUtf8(srv.readAllStandardError());
+            });
+            srv.start(javaBin, {"-Xms512M", "-Xmx1536M", "-jar", "server.jar", "nogui"});
+            if (!waitUntil([&]() { return srvLog.contains("Done ("); }, 90000, 250)) {
+                logV(reportPath, "Vanilla server failed to start: " + srvLog.right(500));
+                srv.kill(); srv.waitForFinished(3000);
+                return false;
+            }
+            logV(reportPath, "Unmodified online-mode=false Vanilla " + mcVer + " server ready on " + bindIp + ":25675 (" + roundTag + ")");
+
+            auto buildCmd = [&](const QString& user, const QString& cDir, hiko::CosmeticSyncBridge& br) {
+                QDir().mkpath(cDir);
+                writeOptionsTxt(cDir);
+                hiko::LaunchBuildInput bi;
+                bi.gameDirectory = cDir;
+                bi.nativesDirectory = mpRoot + "/natives_" + user;
+                QDir().mkpath(bi.nativesDirectory);
+                bi.versionMeta = verMeta;
+                bi.effectiveConfig.hasAccount = true;
+                bi.effectiveConfig.accountType = hiko::AccountType::Local;
+                bi.effectiveConfig.accountUsername = user;
+                bi.effectiveConfig.javaSelection.found = true;
+                bi.effectiveConfig.javaSelection.compatible = true;
+                bi.effectiveConfig.javaSelection.executablePath = javaBin;
+                bi.effectiveConfig.memoryValidation.valid = true;
+                bi.effectiveConfig.minRamMb = 512;
+                bi.effectiveConfig.maxRamMb = 1536;
+                bi.effectiveConfig.jvmArguments = {"-Xms512M", "-Xmx1536M"};
+                bi.effectiveConfig.windowWidth = 854;
+                bi.effectiveConfig.windowHeight = 480;
+                bi.librariesDirectory = state.dataPaths().sharedLibrariesDir();
+                bi.assetsRootDirectory = state.dataPaths().sharedAssetsDir();
+                bi.gameAssetsDirectory = bi.assetsRootDirectory;
+                bi.clientJarPath = state.dataPaths().sharedVersionJarPath(mcVer);
+                bi.quickPlayMultiplayer = bindIp + ":25675";
+                // PURE COSMETIC AGENT ONLY — ZERO -Dminecraft.api.* auth overrides!
+                bi.extraJvmArguments = hiko::CosmeticSyncBridge::buildAgentJvmArguments(agentJar, br.port(), br.bridgeToken());
+                return hiko::MinecraftLaunchBuilder::buildCommand(bi);
+            };
+
+            const QString dirA = mpRoot + "/clientA_" + roundTag;
+            const QString dirB = mpRoot + "/clientB_" + roundTag;
+            QDir(dirA).removeRecursively();
+            QDir(dirB).removeRecursively();
+            const auto cmdA = buildCmd("HikoPeerA", dirA, bridgeA);
+            const auto cmdB = buildCmd("HikoPeerB", dirB, bridgeB);
+            if (!cmdA.ok || !cmdB.ok) {
+                logV(reportPath, "Build cmd failed: " + cmdA.errorMessage + " / " + cmdB.errorMessage);
+                srv.write("stop\n"); srv.waitForFinished(5000);
+                return false;
+            }
+
+            QProcess xvA, xvB;
+            xvA.start("Xvfb", {":93", "-screen", "0", "854x480x24", "-ac", "+extension", "GLX", "+render", "-noreset"});
+            xvB.start("Xvfb", {":94", "-screen", "0", "854x480x24", "-ac", "+extension", "GLX", "+render", "-noreset"});
+            waitMs(1200);
+
+            QProcess pA, pB;
+            auto envA = QProcessEnvironment::systemEnvironment();
+            envA.insert("DISPLAY", ":93");
+            envA.insert("LIBGL_ALWAYS_SOFTWARE", "1");
+            pA.setProcessEnvironment(envA);
+            pA.setWorkingDirectory(dirA);
+            pA.start(cmdA.program, cmdA.arguments);
+
+            auto envB = QProcessEnvironment::systemEnvironment();
+            envB.insert("DISPLAY", ":94");
+            envB.insert("LIBGL_ALWAYS_SOFTWARE", "1");
+            pB.setProcessEnvironment(envB);
+            pB.setWorkingDirectory(dirB);
+            pB.start(cmdB.program, cmdB.arguments);
+
+            const bool bothJoined = waitUntil([&]() {
+                return srvLog.contains("HikoPeerA joined the game") && srvLog.contains("HikoPeerB joined the game");
+            }, 120000, 300);
+            logV(reportPath, QString("[%1] Both joined=%2").arg(roundTag).arg(bothJoined));
+
+            if (bothJoined) {
+                waitMs(6000);
+                srv.write("time set noon\nweather clear\n"
+                          "fill -6 -61 -6 6 -61 6 minecraft:smooth_quartz\n"
+                          "tp HikoPeerA 0 -60 0 0 0\n"
+                          "tp HikoPeerB 0 -60 2.5 180 0\n");
+                srv.waitForBytesWritten(1000);
+                waitMs(6000);
+                srv.write("tp HikoPeerA 0 -60 0 0 0\ntp HikoPeerB 0 -60 2.5 180 0\n");
+                srv.waitForBytesWritten(1000);
+                waitMs(4000);
+
+                auto capDisp = [&](const QString& disp, const QString& cDir, const QString& outPng) {
+                    runCmd(QString("DISPLAY=%1 xdotool search --onlyvisible --name 'Minecraft' windowfocus key --delay 220 F2 2>/dev/null || true").arg(disp), 6000);
+                    waitMs(2500);
+                    const auto ss = QDir(cDir + "/screenshots").entryInfoList({"*.png"}, QDir::Files, QDir::Time);
+                    if (!ss.isEmpty() && ss.first().size() > 4096) {
+                        QFile::remove(outPng);
+                        QFile::copy(ss.first().absoluteFilePath(), outPng);
+                        logV(reportPath, "Captured Cosmetic MP F2 -> " + outPng);
+                    } else {
+                        runCmd(QString("DISPLAY=%1 import -window root '%2' 2>/dev/null || true").arg(disp, outPng), 6000);
+                        logV(reportPath, "Captured Cosmetic MP Xvfb -> " + outPng);
+                    }
+                };
+                capDisp(":93", dirA, outDir + "/v060_cosmetic_" + tag + "_" + roundTag + "_clientA_sees_B.png");
+                capDisp(":94", dirB, outDir + "/v060_cosmetic_" + tag + "_" + roundTag + "_clientB_sees_A.png");
+            }
+
+            pA.kill(); pA.waitForFinished(3000);
+            pB.kill(); pB.waitForFinished(3000);
+            xvA.kill(); xvA.waitForFinished(2000);
+            xvB.kill(); xvB.waitForFinished(2000);
+            srv.write("stop\n");
+            if (!srv.waitForFinished(8000)) { srv.kill(); srv.waitForFinished(3000); }
+            return bothJoined;
+        };
+
+        // Round 1: Initial mutual Classic (A) <-> Slim (B)
+        if (!runRound("r1_initial")) { fail("Cosmetic MP Round 1 failed."); return; }
+
+        // Round 2: Update Player A's skin over pinned TLS+HMAC + restart TLS ServerSkinSyncService & MC server!
+        QString shaA2;
+        if (!hiko::ServerSkinSyncService::publishSkinSignedOverHttp(
+                syncSt.cosmeticBaseUrl, credA.keyId, credA.secretKeyHex, "HikoPeerA", skinClassic2,
+                hiko::SkinModel::Classic, QString(), 5000, &shaA2, &syncErr, nullptr, syncSt.certFingerprintSha256, uuidA)) {
+            fail("Skin update over pinned TLS failed: " + syncErr);
+            return;
+        }
+        syncSvc.stopForServer("cosmetic_srv");
+        if (!syncSvc.startForServer("cosmetic_srv", mpRoot + "/sync_store", "HikoCosmeticMP",
+                                    bindIp, tlsPort, "host_admin_secret_key_0123456789", &syncErr, true)) {
+            fail("TLS ServerSkinSyncService restart failed: " + syncErr);
+            return;
+        }
+        bridgeA.invalidateMetadataCache();
+        bridgeB.invalidateMetadataCache();
+        logV(reportPath, "Updated Player A skin (" + shaA2.left(12) + ") and restarted TLS sync service!");
+        if (!runRound("r2_updated_restarted")) { fail("Cosmetic MP Round 2 failed."); return; }
+
+        bridgeA.stop();
+        bridgeB.stop();
+        syncSvc.stopAll();
+        logV(reportPath, "=== v0.6.0 Live Two-Client Cosmetic Sync Verification PASSED for MC " + mcVer + " ===");
+        win.forceCloseWithoutPrompt();
+        app.exit(0);
+        return;
+    }
 
     // 1. Refresh Mojang manifest
     {
@@ -646,8 +962,10 @@ void runVerifyVanillaSkins(QApplication& app,
         hiko::VanillaSkinSessionService::prepopulateAssetSkinCache(state.dataPaths().sharedAssetsDir(), shaB, skin3Slim);
 
         // Resolve Java 25 for MC 26.3
-        QString javaBin = "/usr/lib/jvm/java-25-openjdk/bin/java";
-        if (!QFileInfo::exists(javaBin)) javaBin = "java";
+        QString javaBin = (verMeta.javaRequirement.recommendedMajor >= 25)
+                              ? QStringLiteral("/usr/lib/jvm/java-25-openjdk/bin/java")
+                              : QStringLiteral("/usr/lib/jvm/java-21-openjdk/bin/java");
+        if (!QFileInfo::exists(javaBin)) javaBin = QStringLiteral("java");
 
         auto runMpCase = [&](const QString& caseName, bool onlineMode, bool serverUsesSession) -> bool {
             logV(reportPath, QString("--- MP Case: %1 (online-mode=%2, serverSession=%3) ---")

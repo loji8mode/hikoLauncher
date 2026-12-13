@@ -17,6 +17,7 @@
 #include <QUrl>
 #include <QUrlQuery>
 
+#include <openssl/crypto.h>
 #include <openssl/evp.h>
 #include <openssl/rsa.h>
 #include <openssl/x509.h>
@@ -316,9 +317,11 @@ bool VanillaSkinSessionService::prepopulateAssetSkinCache(const QString& assetsR
     return true;
 }
 
-// Security note (v0.5.4 audit): SHA1withRSA (EVP_sha1) is mandated strictly by Mojang's legacy
-// authlib profile-property wire format (MinecraftServicesKeyInfo / YggdrasilMinecraftSessionService).
-// It is NEVER used for modern security boundaries (updates use Ed25519+SHA-256; skin sync uses HMAC-SHA256).
+// Security note (v0.5.4 / v0.6.0 audit): SHA1withRSA is mandated strictly by Mojang's legacy
+// local-only authlib profile-property wire format (MinecraftServicesKeyInfo / YggdrasilMinecraftSessionService).
+// It is NEVER used for modern security boundaries (updates use Ed25519+SHA-256; skin sync uses TLS+HMAC-SHA256).
+// On Fedora/RHEL (where DEFAULT crypto-policies disable EVP_sha1 signatures), falls back cleanly to
+// standard RFC 8017 §9.2 PKCS#1 v1.5 DigestInfo signing over RSA_PKCS1_PADDING without modifying system policies.
 QByteArray VanillaSkinSessionService::signBase64PropertySha1Rsa(const QByteArray& base64Value) const {
     if (!m_rsaKey) return {};
     EVP_MD_CTX* ctx = EVP_MD_CTX_new();
@@ -336,6 +339,38 @@ QByteArray VanillaSkinSessionService::signBase64PropertySha1Rsa(const QByteArray
         }
     }
     EVP_MD_CTX_free(ctx);
+    if (!sigOut.isEmpty()) return sigOut;
+
+    // RFC 8017 §9.2 ASN.1 DER DigestInfo prefix for id-sha1 (1.3.14.3.2.26)
+    static const unsigned char kSha1DigestInfoPrefix[15] = {
+        0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e,
+        0x03, 0x02, 0x1a, 0x05, 0x00, 0x04, 0x14
+    };
+    const QByteArray sha1Hash = QCryptographicHash::hash(base64Value, QCryptographicHash::Sha1);
+    if (sha1Hash.size() != 20) return {};
+    QByteArray digestInfo;
+    digestInfo.reserve(35);
+    digestInfo.append(reinterpret_cast<const char*>(kSha1DigestInfoPrefix), 15);
+    digestInfo.append(sha1Hash);
+
+    EVP_PKEY_CTX* pctx = EVP_PKEY_CTX_new(m_rsaKey, nullptr);
+    if (!pctx) return {};
+    size_t outLen = 0;
+    if (EVP_PKEY_sign_init(pctx) == 1 &&
+        EVP_PKEY_CTX_set_rsa_padding(pctx, RSA_PKCS1_PADDING) == 1 &&
+        EVP_PKEY_sign(pctx, nullptr, &outLen,
+                      reinterpret_cast<const unsigned char*>(digestInfo.constData()),
+                      static_cast<size_t>(digestInfo.size())) == 1 &&
+        outLen > 0) {
+        QByteArray rawSig(static_cast<int>(outLen), '\0');
+        if (EVP_PKEY_sign(pctx, reinterpret_cast<unsigned char*>(rawSig.data()), &outLen,
+                          reinterpret_cast<const unsigned char*>(digestInfo.constData()),
+                          static_cast<size_t>(digestInfo.size())) == 1) {
+            rawSig.resize(static_cast<int>(outLen));
+            sigOut = rawSig.toBase64();
+        }
+    }
+    EVP_PKEY_CTX_free(pctx);
     return sigOut;
 }
 
@@ -347,13 +382,48 @@ bool VanillaSkinSessionService::verifyBase64PropertySha1Rsa(const QByteArray& ba
 
     EVP_MD_CTX* ctx = EVP_MD_CTX_new();
     if (!ctx) return false;
-    const bool ok =
-        EVP_DigestVerifyInit(ctx, nullptr, EVP_sha1(), nullptr, m_rsaKey) == 1 &&
-        EVP_DigestVerifyUpdate(ctx, base64Value.constData(), static_cast<size_t>(base64Value.size())) == 1 &&
-        EVP_DigestVerifyFinal(ctx,
-                              reinterpret_cast<const unsigned char*>(rawSig.constData()),
-                              static_cast<size_t>(rawSig.size())) == 1;
+    const bool evpInitOk = (EVP_DigestVerifyInit(ctx, nullptr, EVP_sha1(), nullptr, m_rsaKey) == 1);
+    bool ok = false;
+    if (evpInitOk) {
+        ok = EVP_DigestVerifyUpdate(ctx, base64Value.constData(), static_cast<size_t>(base64Value.size())) == 1 &&
+             EVP_DigestVerifyFinal(ctx,
+                                   reinterpret_cast<const unsigned char*>(rawSig.constData()),
+                                   static_cast<size_t>(rawSig.size())) == 1;
+    }
     EVP_MD_CTX_free(ctx);
+    if (ok) return true;
+
+    // Fedora/RHEL crypto-policy fallback: verify recovered PKCS#1 v1.5 DigestInfo in constant time
+    // (on Red Hat OpenSSL 3.x, EVP_DigestVerifyInit can succeed while EVP_DigestVerifyFinal rejects SHA-1).
+    static const unsigned char kSha1DigestInfoPrefix[15] = {
+        0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e,
+        0x03, 0x02, 0x1a, 0x05, 0x00, 0x04, 0x14
+    };
+    const QByteArray sha1Hash = QCryptographicHash::hash(base64Value, QCryptographicHash::Sha1);
+    if (sha1Hash.size() != 20) return false;
+    QByteArray expectedDigestInfo;
+    expectedDigestInfo.reserve(35);
+    expectedDigestInfo.append(reinterpret_cast<const char*>(kSha1DigestInfoPrefix), 15);
+    expectedDigestInfo.append(sha1Hash);
+
+    EVP_PKEY_CTX* pctx = EVP_PKEY_CTX_new(m_rsaKey, nullptr);
+    if (!pctx) return false;
+    size_t recLen = 0;
+    if (EVP_PKEY_verify_recover_init(pctx) == 1 &&
+        EVP_PKEY_CTX_set_rsa_padding(pctx, RSA_PKCS1_PADDING) == 1 &&
+        EVP_PKEY_verify_recover(pctx, nullptr, &recLen,
+                                reinterpret_cast<const unsigned char*>(rawSig.constData()),
+                                static_cast<size_t>(rawSig.size())) == 1 &&
+        recLen >= static_cast<size_t>(expectedDigestInfo.size())) {
+        QByteArray recovered(static_cast<int>(recLen), '\0');
+        if (EVP_PKEY_verify_recover(pctx, reinterpret_cast<unsigned char*>(recovered.data()), &recLen,
+                                    reinterpret_cast<const unsigned char*>(rawSig.constData()),
+                                    static_cast<size_t>(rawSig.size())) == 1 &&
+            recLen == static_cast<size_t>(expectedDigestInfo.size())) {
+            ok = (CRYPTO_memcmp(recovered.constData(), expectedDigestInfo.constData(), recLen) == 0);
+        }
+    }
+    EVP_PKEY_CTX_free(pctx);
     return ok;
 }
 

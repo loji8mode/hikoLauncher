@@ -27,6 +27,51 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
       m_taskManager(this) {
     m_systemInfo = SystemProbe::probeReadOnly();
 
+    // Initialize Linux SecretStore (libsecret -> KWallet -> explicit SessionOnly).
+    // Isolated test data roots avoid touching the desktop user's real system keyring.
+    m_secretStore = std::make_unique<LinuxSecretStore>(!m_useIsolatedSettingsFile);
+    m_msAuthService = std::make_unique<MicrosoftAuthService>(m_secretStore.get(), this);
+    m_launcherService.setMicrosoftAuthIntegration(m_msAuthService.get(), m_secretStore.get());
+    connect(m_msAuthService.get(), &MicrosoftAuthService::logMessage, this, &AppState::addLog);
+    connect(m_msAuthService.get(), &MicrosoftAuthService::authenticationFinished, this,
+            [this](const MicrosoftAuthResult& res) {
+                if (res.ok) {
+                    QString err;
+                    const QString accId = m_accountRepo.upsertMicrosoftAccount(
+                        res.minecraftUuid, res.username, res.xuid,
+                        res.authState, res.ownsMinecraftJava, res.tokenExpiresAtIso,
+                        res.officialSkinUrl, res.officialSkinVariant,
+                        res.officialCapeUrl, res.officialCapeAlias,
+                        res.credentialStorageMode, &err);
+                    if (!accId.isEmpty()) {
+                        QString tokErr;
+                        if (!m_msAuthService->persistAccountTokens(accId, res, &tokErr)) {
+                            addLog(LogSeverity::Warning, QStringLiteral("Auth"),
+                                   QStringLiteral("Authenticated '%1', but failed persisting tokens: %2").arg(res.username, tokErr));
+                        }
+                    } else if (!err.isEmpty()) {
+                        addLog(LogSeverity::Warning, QStringLiteral("Auth"),
+                               QStringLiteral("Failed saving Microsoft account metadata: %1").arg(err));
+                    }
+                } else if (!res.existingAccountId.isEmpty()) {
+                    if (res.errorKind == MicrosoftAuthErrorKind::TokenExpiredOrRevoked) {
+                        m_accountRepo.updateMicrosoftAccountSession(
+                            res.existingAccountId, MicrosoftAccountAuthState::NeedsReauth, true, QString());
+                    } else if (res.errorKind == MicrosoftAuthErrorKind::NoMinecraftEntitlement) {
+                        m_accountRepo.updateMicrosoftAccountSession(
+                            res.existingAccountId, MicrosoftAccountAuthState::NoEntitlement, false, QString());
+                    }
+                }
+            });
+    connect(m_msAuthService.get(), &MicrosoftAuthService::officialSkinUploadFinished, this,
+            [this](const QString& accountId, const OfficialSkinUploadResult& res) {
+                if (res.ok && !res.officialSkinUrl.isEmpty()) {
+                    m_accountRepo.updateOfficialSkinMetadata(
+                        accountId, res.officialSkinUrl, res.officialSkinVariant,
+                        res.officialCapeUrl, res.officialCapeAlias);
+                }
+            });
+
     connect(&m_taskManager, &TaskManager::tasksChanged, this, &AppState::tasksChanged);
 
     // Populate real resolved XDG storage paths & safe memory defaults from actual system RAM
@@ -1029,12 +1074,16 @@ int AppState::syncAccountSkinToRunningServers(const QString& accountId, const QS
 }
 
 bool AppState::removeAccount(const QString& id, QString* errorOut) {
-    const int cleared = m_profileRepo.clearAccountOverrideReferences(id);
+    const QString accountId = id; // Defensive copy in case caller passes a ref into m_accountRepo
+    if (m_msAuthService) {
+        m_msAuthService->clearAccountSecrets(accountId);
+    }
+    const int cleared = m_profileRepo.clearAccountOverrideReferences(accountId);
     if (cleared > 0) {
         addLog(LogSeverity::Info, "Accounts",
                QString("Cleared deleted account override from %1 profile(s).").arg(cleared));
     }
-    return m_accountRepo.deleteAccount(id, errorOut);
+    return m_accountRepo.deleteAccount(accountId, errorOut);
 }
 
 bool AppState::setDefaultAccount(const QString& id, QString* errorOut) {

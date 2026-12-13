@@ -11,12 +11,14 @@
 #include "LaunchConfig.h"
 #include "LoaderMetadataService.h"
 #include "LocalSkinService.h"
+#include "MicrosoftAuthService.h"
 #include "MinecraftLauncherService.h"
 #include "MinecraftVersionService.h"
 #include "Models.h"
 #include "ModpackService.h"
 #include "PresetService.h"
 #include "ProfileRepository.h"
+#include "SecretStore.h"
 #include "ServerConfigService.h"
 #include "ServerCompatibilityService.h"
 #include "ServerInstallerService.h"
@@ -68,6 +70,12 @@ public:
 
     AccountRepository& accountRepository() { return m_accountRepo; }
     const AccountRepository& accountRepository() const { return m_accountRepo; }
+
+    SecretStore& secretStore() { return *m_secretStore; }
+    const SecretStore& secretStore() const { return *m_secretStore; }
+
+    MicrosoftAuthService& microsoftAuthService() { return *m_msAuthService; }
+    const MicrosoftAuthService& microsoftAuthService() const { return *m_msAuthService; }
 
     MinecraftVersionService& versionService() { return m_versionService; }
     const MinecraftVersionService& versionService() const { return m_versionService; }
@@ -266,6 +274,8 @@ private:
     QString m_databaseError;
     ProfileRepository m_profileRepo;
     AccountRepository m_accountRepo;
+    std::unique_ptr<LinuxSecretStore> m_secretStore;
+    std::unique_ptr<MicrosoftAuthService> m_msAuthService;
     MinecraftVersionService m_versionService;
     LoaderMetadataService m_loaderMetaService;
     JavaRuntimeService m_javaService;
