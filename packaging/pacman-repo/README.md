@@ -8,7 +8,7 @@ This directory contains the tooling to publish and verify an official GPG-signed
 2. Generate and GPG-sign the repository database and package using your release signing key:
    ```bash
    ./packaging/pacman-repo/build-pacman-repo.sh \
-       --pkg archives/packages-m5.2/hikolauncher-0.5.2-1-x86_64.pkg.tar.zst \
+       --pkg archives/packages-m5.3/hikolauncher-0.5.3-1-x86_64.pkg.tar.zst \
        --out-dir /path/to/published/repo/x86_64 \
        --gpg-key "<RELEASE_GPG_KEY_FINGERPRINT>"
    ```

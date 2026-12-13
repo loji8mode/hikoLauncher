@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.5.3] — 2026-12-13 — Milestone 5.3: Experimental Vanilla Skin Support
+
+### Added & Verified
+- **Real Local Experimental Vanilla Skin Support (`VanillaSkinSessionService.h/.cpp`, `MinecraftLaunchBuilder.*`, `MinecraftLauncherService.*`, `LocalSkinService.*`, `SettingsPage.cpp`):**
+  - Replaced the previously nonfunctional Settings toggle with a genuine, widget-free loopback-only (`127.0.0.1`, ephemeral port) local `authlib` session & texture service inside `hiko_core`.
+  - Generates an ephemeral in-memory **RSA-2048** keypair per launcher session (`EVP_RSA_gen(2048)`), exports X.509 SPKI DER Base64 on `GET /publickeys`, and signs Base64 `textures` properties with `SHA1withRSA` (`EVP_sha1()`) — never forging Mojang keys, never patching official shared Minecraft JARs, never converting profiles to Fabric/Forge/NeoForge, and never uploading skins externally.
+  - **Dual-protocol Vanilla support:**
+    - **Minecraft `26.x+` (`authlib 10+`):** Launches with `-Dminecraft.api.discovery.host=http://127.0.0.1:<port>/discovery` serving `/discovery` (with loopback `validUris` and `SESSION/verify`), `/publickeys`, `/session/minecraft/profile/{profileId}`, and `/textures/{sha256}`.
+    - **Minecraft `1.20`–`1.21.x` (`authlib 6.x`):** Launches with `-Dminecraft.api.env=custom` + loopback host properties and pre-populates `<assetsDir>/skins/<guavaSha1[0..2]>/<guavaSha1>` (exact Guava UTF-16LE SHA-1 hash used by `SkinManager$TextureCache`) so `SkinTextureDownloader` loads the local custom PNG directly from disk with zero external Mojang requests.
+  - **Live In-Game F5/F2 Verification:** Visually verified in genuine native Minecraft F2 screenshots across **both Vanilla `26.3` and Vanilla `1.21.4`** for Classic (4px arms), updated Classic skin on relaunch, Slim (3px arms), transparent 3D outer Hat/Jacket/Sleeve/Pants layers, and clean restoration to native default Vanilla skins when disabled.
+  - **Vanilla Multiplayer Investigation:** Empirically tested two independent unmodified Vanilla `26.3` clients against both a standard `online-mode=false` Vanilla server (server sends empty `GameProfile` properties → default skins) and a shared-session `online-mode=true` Vanilla server pointed at `VanillaSkinSessionService` (mutual Classic & Slim rendering proven with zero mods!). Documented exact multiplayer boundaries honestly in `docs/MULTIPLAYER_SKINS.md` and `Settings → Accounts` (keeping feature clearly labeled **Experimental**).
+  - **Modded Skin Preservation:** Existing Fabric, Forge, and NeoForge CustomSkinLoader + `ServerSkinSyncService` behavior remains 100% untouched.
+  - **Tests:** Expanded automated suite from 182 to **183 suites** (Suite 183 covering `VanillaSkinSessionService` RSA-2048 sign/verify, live loopback HTTP endpoints, protocol selection, Guava UTF-16LE cache, and `LocalSkinService::evaluateProfileSkinSupport`).
+
 ## [0.5.2] — 2026-12-07 — Milestone 5.2: Release Cleanup, Stability & Real Download Queue
 
 ### Removed & Cleaned Up

@@ -1,6 +1,6 @@
 pkgbase = hikolauncher-bin
 	pkgdesc = Lightweight native C++20/Qt6 Linux Minecraft launcher and local dedicated server manager (prebuilt binary)
-	pkgver = 0.5.2
+	pkgver = 0.5.3
 	pkgrel = 1
 	url = https://github.com/loji8mode/hikoLauncher
 	arch = x86_64
@@ -18,7 +18,7 @@ pkgbase = hikolauncher-bin
 	conflicts = hikolauncher
 	options = !debug
 	options = !strip
-	source = hikoLauncher-0.5.2-linux-x86_64.tar.gz::https://github.com/loji8mode/hikoLauncher/releases/download/v0.5.2/hikoLauncher-0.5.2-linux-x86_64.tar.gz
+	source = hikoLauncher-0.5.3-linux-x86_64.tar.gz::https://github.com/loji8mode/hikoLauncher/releases/download/v0.5.3/hikoLauncher-0.5.3-linux-x86_64.tar.gz
 	sha256sums = dbd2ced7d1a0ff05ac3d354a0c93f2f9f911c58b7c5149a3a2cf52908542f02e
 
 pkgname = hikolauncher-bin

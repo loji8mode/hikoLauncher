@@ -20,6 +20,8 @@ struct LaunchBuildInput {
     QString clientJarPath;
     QString logConfigFilePath;      // Optional resolved path to log4j XML
     QString quickPlayMultiplayer;   // Optional "host:port" for Mojang --quickPlayMultiplayer (MC 1.20+)
+    QString quickPlaySingleplayer;  // Optional world folder name for Mojang --quickPlaySingleplayer (MC 1.20+)
+    QStringList extraJvmArguments;  // Optional launcher-managed JVM properties (e.g., Experimental Vanilla skin session)
     PlatformRuleContext platform = PlatformRuleContext::currentLinux();
 };
 

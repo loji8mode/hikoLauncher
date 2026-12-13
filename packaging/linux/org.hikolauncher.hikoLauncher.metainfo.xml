@@ -25,6 +25,11 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.5.3" date="2026-12-13">
+      <description>
+        <p>v0.5.3 Experimental Vanilla Skin Support: Implemented real local Vanilla custom skin rendering via a loopback-only (127.0.0.1) ephemeral RSA-2048 authlib session &amp; texture service (supporting authlib 10+ discovery on Minecraft 26.x+ and authlib 6 custom-environment + local Guava UTF-16LE SHA-1 asset skin caching on Minecraft 1.20–1.21.x). Verified in-game via genuine F5/F2 screenshots on pure Vanilla 26.3 and 1.21.4 for Classic (4px), updated Classic, Slim (3px), transparent 3D outer layers, and clean disable-revert without modifying shared Minecraft JARs, installing mod loaders, or uploading skins externally.</p>
+      </description>
+    </release>
     <release version="0.5.2" date="2026-12-07">
       <description>
         <p>v0.5.2 Release Cleanup &amp; Stability: Removed CurseForge scraping and API-key UI clutter in favor of a focused Modrinth catalog plus a compact CurseForge website button, fixed indefinite Browse loading with strict search generation tracking and bounded timeouts, silenced routine hide-to-tray notifications on Minecraft launch, enabled direct one-click compatible mod installation with automatic required dependency resolution, removed all remaining prototype/mock elements, and shipped a real application-wide Download &amp; Task Queue.</p>

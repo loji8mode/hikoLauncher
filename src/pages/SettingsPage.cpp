@@ -759,14 +759,15 @@ QWidget* SettingsPage::buildAccountsPage() {
         m_state->notifySettingsChanged();
     });
     sec->addRow("Experimental Vanilla Skin Support",
-                "Experimental: Skin visibility may not work on all Minecraft versions or servers. "
-                "Unmodified Vanilla clients verify Mojang RSA signatures and cannot render unsigned local PNGs on pure Vanilla servers; "
-                "Vanilla profiles are never silently converted to Fabric, and personal skins are never uploaded externally without explicit consent.",
+                "Experimental (opt-in): Starts a local loopback-only (127.0.0.1) ephemeral RSA-2048 authlib session service when launching Vanilla profiles "
+                "so you see your selected custom skin (Classic/Slim + 3D outer layers) locally in Vanilla singleplayer (verified on MC 1.21.4 & 26.3). "
+                "Zero shared JAR edits, zero mod loaders, and zero external skin uploads.",
                 expVanillaChk);
 
     auto* expWarnLbl = new QLabel(
-        "Warning — Experimental: Skin visibility may not work on all Minecraft versions or servers. "
-        "For reliable mutual multiplayer skin visibility without external skin uploads, use Fabric, Forge, or NeoForge with CustomSkinLoader.",
+        "Experimental Limitation: Works locally in Vanilla singleplayer without modifying Minecraft JARs. "
+        "Standard offline-mode (online-mode=false) Vanilla servers and unmodified Vanilla peers still render default skins. "
+        "For reliable mutual multiplayer skin visibility across players without external uploads, use Fabric, Forge, or NeoForge with CustomSkinLoader.",
         sec);
     expWarnLbl->setWordWrap(true);
     expWarnLbl->setStyleSheet(
@@ -1995,7 +1996,7 @@ QWidget* SettingsPage::buildAboutPage() {
     info->setSpacing(6);
     auto* name = new QLabel("hikoLauncher", hero);
     name->setObjectName("HeroTitle");
-    auto* ver = new QLabel("Version 0.5.2 — Release Cleanup, Stability & Real Download Queue", hero);
+    auto* ver = new QLabel("Version 0.5.3 — Experimental Vanilla Skin Support & Stable Core", hero);
     ver->setObjectName("SecondaryText");
     auto* desc = new QLabel(
         "Lightweight, native, Linux-first Minecraft launcher built with C++20 and Qt 6 Widgets.\n"

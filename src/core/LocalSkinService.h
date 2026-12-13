@@ -50,12 +50,13 @@ struct SkinValidationResult {
 };
 
 enum class SkinIntegrationStatus {
-    SupportedReady = 0,       // Fabric/Forge/NeoForge + CustomSkinLoader installed & enabled
-    SupportedNeedsMod = 1,    // Fabric/Forge/NeoForge, compatible, CustomSkinLoader not yet installed
-    UnsupportedVanilla = 2,   // Vanilla profile (no mod loader — cannot render local custom skins)
-    DisabledGlobally = 3,     // Disabled in Settings -> Accounts
-    DisabledForProfile = 4,   // Disabled in Profile Editor
-    NoCustomSkin = 5          // Active account uses Default skin
+    SupportedReady = 0,          // Fabric/Forge/NeoForge + CustomSkinLoader installed & enabled
+    SupportedNeedsMod = 1,       // Fabric/Forge/NeoForge, compatible, CustomSkinLoader not yet installed
+    UnsupportedVanilla = 2,      // Vanilla profile with Experimental Vanilla Skin Support disabled
+    DisabledGlobally = 3,        // Disabled in Settings -> Accounts
+    DisabledForProfile = 4,      // Disabled in Profile Editor
+    NoCustomSkin = 5,            // Active account uses Default skin
+    ExperimentalVanillaReady = 6 // Vanilla profile with opt-in Experimental local loopback authlib session
 };
 
 struct ProfileSkinSupportReport {
@@ -149,11 +150,12 @@ public:
     void cancelUrlFetch();
     bool isUrlFetchActive() const { return m_urlReply != nullptr; }
 
-    // Evaluate whether a given profile + account can render custom skins in-game (§18-§19)
+    // Evaluate whether a given profile + account can render custom skins in-game (§18-§19, v0.5.3)
     static ProfileSkinSupportReport evaluateProfileSkinSupport(const GameProfile& profile,
                                                                const Account* account,
                                                                const QVector<InstalledContentItem>& installedMods,
-                                                               bool globalEnabled);
+                                                               bool globalEnabled,
+                                                               bool experimentalVanillaEnabled = false);
 
     // Synchronize CustomSkinLoader local skin files & optional multiplayer CustomSkinAPI sync URL
     // right before Minecraft launch (never blocks launch fatally).

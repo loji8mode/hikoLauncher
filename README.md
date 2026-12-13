@@ -4,7 +4,17 @@
 
 Its goal is to combine streamlined Minecraft launching with unified profile management, real Fabric/Forge/NeoForge mod loader support, real local installed-content management, simultaneous multi-source online content browsing, deterministic automatic dependency resolution, safe compatible updates, modpack & preset management, accurate 3D Minecraft skin rendering with **multiplayer local-account skin synchronization**, native Linux system tray integration, local dedicated Minecraft server hosting with evidence-based mod classification, real-time Linux resource monitoring, persistent headless background supervision, optional ZeroTier networking, native verified backups & recovery, secure Ed25519 automatic updates, and native Linux packaging — without ads, news feeds, Electron wrappers, web views, or AI assistants.
 
-## Current Release — Release Cleanup, Stability & Real Download Queue (`v0.5.2`, Milestone 5.2)
+## Current Release — Experimental Vanilla Skin Support (`v0.5.3`, Milestone 5.3)
+
+Building directly on the sealed `v0.5.2` stable release (`milestone-5.2-release-stable`), `v0.5.3` implements working opt-in **Experimental Vanilla Skin Support**:
+
+- **Real Local Vanilla Custom Skin Rendering (`VanillaSkinSessionService`):**
+  - When **Settings → Accounts → Experimental Vanilla Skin Support** is enabled for a Vanilla profile, hikoLauncher starts a loopback-only (`127.0.0.1`, ephemeral port) local `authlib` session & texture service with an ephemeral in-memory **RSA-2048** keypair (`SHA1withRSA` signed `textures` properties).
+  - Supports **Minecraft `26.x+`** (`authlib 10+` via `-Dminecraft.api.discovery.host`) AND **Minecraft `1.20`–`1.21.x`** (`authlib 6.x` via `-Dminecraft.api.env=custom` + local Guava UTF-16LE SHA-1 asset skin caching).
+  - **Live-verified in genuine Minecraft F5/F2 screenshots on both Vanilla `26.3` and Vanilla `1.21.4`** for Classic (4px arms), updated Classic skin on relaunch, Slim (3px arms), transparent 3D outer layers, and clean disable-revert — with zero shared JAR edits, zero mod loaders, zero Mojang signature forgery, and zero external skin uploads.
+  - **Honest Experimental Scope:** Works locally in Vanilla singleplayer; standard `online-mode=false` Vanilla servers and unmodified Vanilla peers still render default skins (see [`docs/MULTIPLAYER_SKINS.md`](docs/MULTIPLAYER_SKINS.md) for full two-client multiplayer investigation results). Existing Fabric/Forge/NeoForge CustomSkinLoader skin support is 100% preserved.
+
+## Prior Milestone 5.2 Highlights (`v0.5.2` — Stable Release Checkpoint)
 
 `v0.5.2` focuses on usability, reliability, and removing every remaining prototype/mock element ahead of public release while preserving all 18 security remediations from `v0.5.1` and every verified client & dedicated server feature:
 

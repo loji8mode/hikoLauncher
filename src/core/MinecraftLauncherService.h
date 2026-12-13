@@ -13,6 +13,7 @@
 #include "MinecraftVersionService.h"
 #include "Models.h"
 #include "ProfileRepository.h"
+#include "VanillaSkinSessionService.h"
 
 #include <QElapsedTimer>
 #include <QFile>
@@ -93,6 +94,9 @@ public:
     void setOfflineMode(bool offline) { m_offlineMode = offline; }
     bool isOfflineMode() const { return m_offlineMode; }
     void setPendingQuickPlayMultiplayer(const QString& hostPort) { m_pendingQuickPlayMultiplayer = hostPort.trimmed(); }
+    void setPendingQuickPlaySingleplayer(const QString& worldFolder) { m_pendingQuickPlaySingleplayer = worldFolder.trimmed(); }
+    VanillaSkinSessionService& vanillaSkinSessionService() { return m_vanillaSkinSession; }
+    const VanillaSkinSessionService& vanillaSkinSessionService() const { return m_vanillaSkinSession; }
     void setPendingMultiplayerSkinSync(const QString& cslRootUrl, const QString& uploadToken = QString()) {
         m_pendingSkinSyncUrl = cslRootUrl.trimmed();
         m_pendingSkinSyncToken = uploadToken.trimmed();
@@ -175,9 +179,11 @@ private:
     QPointer<QNetworkReply> m_metaReply;
     DownloadManager m_downloader;
     ForgeInstallerProcessor m_forgeProcessor;
+    VanillaSkinSessionService m_vanillaSkinSession;
 
     bool m_offlineMode = false;
     QString m_pendingQuickPlayMultiplayer;
+    QString m_pendingQuickPlaySingleplayer;
     QString m_pendingSkinSyncUrl;
     QString m_pendingSkinSyncToken;
     bool m_launchAfterInstall = true;

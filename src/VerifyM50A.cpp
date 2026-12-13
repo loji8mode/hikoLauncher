@@ -158,7 +158,7 @@ bool downloadCustomSkinLoaderToProfile(const QString& modsDir,
     QNetworkAccessManager nam;
     auto fetchWithTimeout = [&](const QUrl& u, int ms, QByteArray* out) -> bool {
         QNetworkRequest req(u);
-        req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.2 (https://github.com/loji8mode/hikoLauncher)");
+        req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.3 (https://github.com/loji8mode/hikoLauncher)");
         req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
         QNetworkReply* r = nam.get(req);
         QEventLoop l;
@@ -1028,7 +1028,7 @@ void runCaptureV051Screenshots(QApplication& app,
     win.navigateToSettingsCategory(hiko::SettingsPage::CatBackups);
     snap("v052_10_settings_backups.png");
 
-    // 9. Settings — About v0.5.2 (Light theme)
+    // 9. Settings — About v0.5.3 (Light theme)
     state.settings().themeMode = hiko::ThemeMode::Light;
     state.saveSettings();
     themeManager.applyTheme(&app, state.settings());

@@ -29,7 +29,7 @@ int main(int argc, char* argv[]) {
 
     QCoreApplication app(argc, argv);
     app.setApplicationName("hikoServerSupervisor");
-    app.setApplicationVersion("0.5.2");
+    app.setApplicationVersion("0.5.3");
     app.setOrganizationName("hikoLauncher");
 
     QCommandLineParser parser;

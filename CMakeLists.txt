@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(hikoLauncher VERSION 0.5.2 LANGUAGES CXX)
+project(hikoLauncher VERSION 0.5.3 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 
@@ -90,6 +90,8 @@ set(HIKO_CORE_SOURCES
     src/core/PresetService.cpp
     src/core/LocalSkinService.h
     src/core/LocalSkinService.cpp
+    src/core/VanillaSkinSessionService.h
+    src/core/VanillaSkinSessionService.cpp
     src/core/SkinModelGeometry.h
     src/core/MinecraftLaunchBuilder.h
     src/core/MinecraftLaunchBuilder.cpp
@@ -219,6 +221,7 @@ add_executable(hikoLauncher
     src/VerifyM41.cpp
     src/VerifyM42.cpp
     src/VerifyM50A.cpp
+    src/VerifyVanillaSkins.cpp
     ${HIKO_GUI_SOURCES}
 )
 target_link_libraries(hikoLauncher PRIVATE hiko_core Qt6::Widgets Qt6::Gui Qt6::Svg)

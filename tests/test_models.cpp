@@ -28,6 +28,7 @@
 #include "core/LaunchConfig.h"
 #include "core/LoaderMetadataService.h"
 #include "core/LocalSkinService.h"
+#include "core/VanillaSkinSessionService.h"
 #include "core/SkinModelGeometry.h"
 #include "core/MinecraftLaunchBuilder.h"
 #include "core/MinecraftLauncherService.h"
@@ -9668,6 +9669,182 @@ versionRange="*"
         }
     }
 
-    std::cout << "hiko_models_test PASSED (all 182 Milestone 2.0–5.2 suites verified)\n";
+    // 183. v0.5.3 Experimental Vanilla Skin Support (VanillaSkinSessionService, RSA-2048 signing, authlib discovery/custom-env, Guava cache, launch builder & support evaluation)
+    {
+        hiko::VanillaSkinSessionService svc;
+        QString startErr;
+        CHECK(svc.ensureStarted(&startErr), "VanillaSkinSessionService starts on loopback 127.0.0.1 ephemeral port");
+        CHECK(svc.isRunning() && svc.port() > 0, "VanillaSkinSessionService reports running state and nonzero port");
+        CHECK(svc.baseUrl().startsWith("http://127.0.0.1:"), "VanillaSkinSessionService binds strictly to 127.0.0.1 loopback");
+        CHECK(!svc.publicKeySpkiBase64().isEmpty(), "Ephemeral RSA-2048 X.509 SPKI public key generated in memory");
+
+        // Verify SHA1withRSA signing & verification (and tamper rejection)
+        const QByteArray samplePayload = QByteArray("{\"textures\":{\"SKIN\":{\"url\":\"http://127.0.0.1/t\"}}}").toBase64();
+        const QByteArray sig = svc.signBase64PropertySha1Rsa(samplePayload);
+        CHECK(!sig.isEmpty(), "SHA1withRSA signature generated for Base64 texture property");
+        CHECK(svc.verifyBase64PropertySha1Rsa(samplePayload, sig), "SHA1withRSA signature verifies against generated RSA-2048 key");
+        QByteArray tampered = samplePayload;
+        tampered[0] = (tampered[0] == 'A') ? 'B' : 'A';
+        CHECK(!svc.verifyBase64PropertySha1Rsa(tampered, sig), "Tampered texture payload MUST fail RSA verification");
+
+        // Build valid 64x64 RGBA skin PNG bytes
+        QByteArray rgba1(64 * 64 * 4, static_cast<char>(0xFF));
+        const QByteArray pngClassic = hiko::LocalSkinService::encodeRgbaPng(rgba1, 64, 64);
+        QByteArray rgba2(64 * 64 * 4, static_cast<char>(0x88));
+        const QByteArray pngSlim = hiko::LocalSkinService::encodeRgbaPng(rgba2, 64, 64);
+
+        const QString uuidC = hiko::MinecraftLaunchBuilder::offlineUuidForUsername("VanClassicUser");
+        const QString uuidS = hiko::MinecraftLaunchBuilder::offlineUuidForUsername("VanSlimUser");
+        const QString shaC = svc.registerPlayerSkin(uuidC, "VanClassicUser", pngClassic, hiko::SkinModel::Classic, true);
+        const QString shaS = svc.registerPlayerSkin(uuidS, "VanSlimUser", pngSlim, hiko::SkinModel::Slim, false);
+        CHECK(shaC.size() == 64 && shaS.size() == 64 && shaC != shaS, "Registered distinct Classic & Slim skins");
+
+        // Live loopback HTTP endpoint checks
+        QNetworkAccessManager nam;
+        auto httpReq = [&](const QString& method, const QString& path, const QByteArray& body = {}) -> QPair<int, QByteArray> {
+            QNetworkRequest req(QUrl(svc.baseUrl() + path));
+            if (!body.isEmpty()) req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+            QNetworkReply* r = (method == "POST") ? nam.post(req, body) : nam.get(req);
+            QElapsedTimer t;
+            t.start();
+            while (!r->isFinished() && t.elapsed() < 5000) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            }
+            const int status = r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            const QByteArray data = r->readAll();
+            r->deleteLater();
+            return {status, data};
+        };
+
+        // GET /discovery
+        const auto discRes = httpReq("GET", "/discovery");
+        CHECK(discRes.first == 200, "GET /discovery returns 200 OK");
+        const QJsonObject discRoot = QJsonDocument::fromJson(discRes.second).object().value("discovery").toObject();
+        const QJsonObject sessEps = discRoot.value("session").toObject().value("endpoints").toObject();
+        CHECK(sessEps.value("getProfileById").toObject().value("uri").toString().contains("/session/minecraft/profile/{profileId}"),
+              "Discovery advertises getProfileById endpoint");
+        CHECK(sessEps.value("verify").toObject().value("uri").toString().contains("/session/minecraft/hasJoined"),
+              "Discovery advertises SESSION/verify endpoint for authlib 10+");
+        const QJsonArray validUris = discRoot.value("profiles").toObject().value("endpoints").toObject()
+                                         .value("getTexture").toObject().value("validUris").toArray();
+        bool hasLoopbackUri = false;
+        for (const auto& v : validUris) {
+            if (v.toString().startsWith("http://127.0.0.1:")) hasLoopbackUri = true;
+        }
+        CHECK(hasLoopbackUri, "Discovery validUris allows local loopback texture URL");
+
+        // GET /publickeys
+        const auto pkRes = httpReq("GET", "/publickeys");
+        CHECK(pkRes.first == 200, "GET /publickeys returns 200 OK");
+        const QString servedPk = QJsonDocument::fromJson(pkRes.second).object()
+                                     .value("profilePropertyKeys").toArray().at(0).toObject()
+                                     .value("publicKey").toString();
+        CHECK(servedPk == svc.publicKeySpkiBase64(), "Served public key matches ephemeral RSA-2048 SPKI Base64");
+
+        // GET /session/minecraft/profile/<uuid> (Classic vs Slim + RSA signature)
+        const auto profC = httpReq("GET", "/session/minecraft/profile/" + hiko::VanillaSkinSessionService::normalizeUndashedUuid(uuidC));
+        CHECK(profC.first == 200, "Registered Classic player profile returns 200 OK");
+        const QJsonObject propC = QJsonDocument::fromJson(profC.second).object().value("properties").toArray().at(0).toObject();
+        const QByteArray valC = propC.value("value").toString().toLatin1();
+        const QByteArray sigC = propC.value("signature").toString().toLatin1();
+        CHECK(svc.verifyBase64PropertySha1Rsa(valC, sigC), "Served Classic profile textures signature verifies");
+        const QJsonObject skinJsonC = QJsonDocument::fromJson(QByteArray::fromBase64(valC)).object()
+                                          .value("textures").toObject().value("SKIN").toObject();
+        CHECK(skinJsonC.value("url").toString() == svc.baseUrl() + "/textures/" + shaC, "Discovery mode uses local texture URL");
+        CHECK(!skinJsonC.contains("metadata"), "Classic skin omits slim metadata");
+
+        const auto profS = httpReq("GET", "/session/minecraft/profile/" + hiko::VanillaSkinSessionService::normalizeUndashedUuid(uuidS));
+        CHECK(profS.first == 200, "Registered Slim player profile returns 200 OK");
+        const QJsonObject propS = QJsonDocument::fromJson(profS.second).object().value("properties").toArray().at(0).toObject();
+        const QJsonObject skinJsonS = QJsonDocument::fromJson(QByteArray::fromBase64(propS.value("value").toString().toLatin1())).object()
+                                          .value("textures").toObject().value("SKIN").toObject();
+        CHECK(skinJsonS.value("metadata").toObject().value("model").toString() == "slim", "Slim skin declares metadata.model=slim");
+        CHECK(skinJsonS.value("url").toString() == "http://textures.minecraft.net/texture/" + shaS,
+              "Legacy authlib 6 custom-env mode uses allowlisted textures.minecraft.net URL backed by local asset cache");
+
+        // Unknown profile returns 204
+        CHECK(httpReq("GET", "/session/minecraft/profile/00000000000000000000000000000000").first == 204,
+              "Unregistered player UUID returns 204 No Content");
+
+        // GET /textures/<sha256>
+        const auto texRes = httpReq("GET", "/textures/" + shaC);
+        CHECK(texRes.first == 200 && texRes.second == pngClassic, "GET /textures/<sha256> serves exact PNG bytes");
+        CHECK(httpReq("GET", "/textures/deadbeef").first == 404, "Unknown texture returns 404");
+
+        // POST /session/minecraft/join + GET /session/minecraft/hasJoined
+        const QByteArray joinBody = QJsonDocument(QJsonObject{
+            {"accessToken", "0"},
+            {"selectedProfile", hiko::VanillaSkinSessionService::normalizeUndashedUuid(uuidC)},
+            {"serverId", "testServerHash123"}
+        }).toJson(QJsonDocument::Compact);
+        CHECK(httpReq("POST", "/session/minecraft/join", joinBody).first == 204, "POST /session/minecraft/join returns 204");
+        CHECK(httpReq("GET", "/session/minecraft/hasJoined?username=VanClassicUser&serverId=testServerHash123").first == 200,
+              "Matching join/hasJoined returns signed profile 200");
+        CHECK(httpReq("GET", "/session/minecraft/hasJoined?username=VanClassicUser&serverId=wrongHash").first == 204,
+              "Mismatched serverId returns 204");
+
+        // Authlib protocol detection & JVM args
+        hiko::VersionPackageMetadata meta263;
+        meta263.id = "26.3";
+        decltype(meta263.libraries)::value_type auth10; auth10.name = "com.mojang:authlib:10.0.77";
+        meta263.libraries.push_back(auth10);
+        CHECK(hiko::VanillaSkinSessionService::usesAuthlibDiscoveryProtocol(meta263), "authlib 10.0.77 uses discovery protocol");
+
+        hiko::VersionPackageMetadata meta1214;
+        meta1214.id = "1.21.4";
+        decltype(meta1214.libraries)::value_type auth6; auth6.name = "com.mojang:authlib:6.0.57";
+        meta1214.libraries.push_back(auth6);
+        CHECK(!hiko::VanillaSkinSessionService::usesAuthlibDiscoveryProtocol(meta1214), "authlib 6.0.57 uses custom-env protocol");
+
+        const QStringList argsDisc = hiko::VanillaSkinSessionService::buildJvmArguments(12345, true);
+        CHECK(argsDisc.size() == 1 && argsDisc[0] == "-Dminecraft.api.discovery.host=http://127.0.0.1:12345/discovery",
+              "Discovery JVM args exact");
+        const QStringList argsCust = hiko::VanillaSkinSessionService::buildJvmArguments(12345, false);
+        CHECK(argsCust.contains("-Dminecraft.api.env=custom") &&
+              argsCust.contains("-Dminecraft.api.session.host=http://127.0.0.1:12345"),
+              "Custom-env JVM args exact");
+
+        // Guava Hashing.sha1().hashUnencodedChars + asset skin cache prepopulation
+        QTemporaryDir assetTmp;
+        QString writtenCachePath;
+        CHECK(hiko::VanillaSkinSessionService::prepopulateAssetSkinCache(
+                  assetTmp.path(), shaS, pngSlim, &writtenCachePath),
+              "Prepopulate asset skin cache succeeds");
+        const QString expectedKey = hiko::VanillaSkinSessionService::guavaSha1UnencodedChars(shaS);
+        CHECK(expectedKey.size() == 40 && writtenCachePath.endsWith("/skins/" + expectedKey.left(2) + "/" + expectedKey),
+              "Asset skin cache path matches exact Minecraft SkinManager Guava UTF-16LE SHA-1 layout");
+        QFile cf(writtenCachePath);
+        CHECK(cf.open(QIODevice::ReadOnly) && cf.readAll() == pngSlim, "Cached skin file bytes match source PNG");
+
+        // Evaluate profile skin support (Experimental Vanilla enabled vs disabled vs Modded untouched)
+        hiko::GameProfile pVan;
+        pVan.loader = hiko::LoaderType::Vanilla;
+        pVan.mcVersion = "26.3";
+        hiko::Account localAcc;
+        localAcc.type = hiko::AccountType::Local;
+        localAcc.username = "VanClassicUser";
+        localAcc.skinSource = hiko::AccountSkinSource::Custom;
+        localAcc.skinPath = "/tmp/fake.png";
+        localAcc.skinModel = hiko::SkinModel::Classic;
+
+        CHECK(hiko::LocalSkinService::evaluateProfileSkinSupport(pVan, &localAcc, {}, true, false).status
+                  == hiko::SkinIntegrationStatus::UnsupportedVanilla,
+              "Vanilla profile reports UnsupportedVanilla when experimentalVanillaSkins is OFF");
+        CHECK(hiko::LocalSkinService::evaluateProfileSkinSupport(pVan, &localAcc, {}, true, true).status
+                  == hiko::SkinIntegrationStatus::ExperimentalVanillaReady,
+              "Vanilla profile reports ExperimentalVanillaReady when experimentalVanillaSkins is ON");
+
+        hiko::GameProfile pFab;
+        pFab.loader = hiko::LoaderType::Fabric;
+        pFab.mcVersion = "26.3";
+        CHECK(hiko::LocalSkinService::evaluateProfileSkinSupport(pFab, &localAcc, {}, true, true).status
+                  == hiko::SkinIntegrationStatus::SupportedNeedsMod,
+              "Enabling experimentalVanillaSkins does NOT alter modded Fabric/Forge/NeoForge CustomSkinLoader behavior");
+
+        svc.stop();
+        CHECK(!svc.isRunning(), "VanillaSkinSessionService stops cleanly");
+    }
+
+    std::cout << "hiko_models_test PASSED (all 183 Milestone 2.0–5.3 suites verified)\n";
     return 0;
 }

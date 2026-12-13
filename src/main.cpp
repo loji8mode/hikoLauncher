@@ -25,6 +25,7 @@
 #include "VerifyM41.h"
 #include "VerifyM42.h"
 #include "VerifyM50A.h"
+#include "VerifyVanillaSkins.h"
 #include "widgets/ProfileMediaManager.h"
 
 #include <QApplication>
@@ -59,12 +60,12 @@ int main(int argc, char* argv[]) {
 
     QApplication app(argc, argv);
     app.setApplicationName("hikoLauncher");
-    app.setApplicationVersion("0.5.2");
+    app.setApplicationVersion("0.5.3");
     app.setOrganizationName("hikoLauncher");
     app.setDesktopFileName("org.hikolauncher.hikoLauncher");
 
     QCommandLineParser parser;
-    parser.setApplicationDescription("hikoLauncher — Native Linux-first Minecraft Launcher (v0.5.2)");
+    parser.setApplicationDescription("hikoLauncher — Native Linux-first Minecraft Launcher (v0.5.3)");
     parser.addHelpOption();
     parser.addVersionOption();
 
@@ -135,8 +136,11 @@ int main(int argc, char* argv[]) {
                                      "Run Stage 5.0F live Minecraft world backup/restore verification & v0.5.0 GUI screenshot capture.",
                                      "dir");
     QCommandLineOption captureV051Opt("capture-v051",
-                                      "Capture clean high-resolution v0.5.2 GUI screenshots into <dir>.",
+                                      "Capture clean high-resolution v0.5.3 GUI screenshots into <dir>.",
                                       "dir");
+    QCommandLineOption verifyVanillaSkinsOpt("verify-vanilla-skins",
+                                             "Run v0.5.3 Experimental Vanilla Skin Support live in-game verification (MC 26.3 / 1.21.4).",
+                                             "dir");
     QCommandLineOption benchStartupOpt("benchmark-startup",
                                        "Measure cold/warm AppState & MainWindow startup latency and VmRSS then exit cleanly.");
     QCommandLineOption verifySigchldOpt("verify-sigchld",
@@ -157,6 +161,7 @@ int main(int argc, char* argv[]) {
     parser.addOption(verifyM50AP2Opt);
     parser.addOption(verifyM50FOpt);
     parser.addOption(captureV051Opt);
+    parser.addOption(verifyVanillaSkinsOpt);
     parser.addOption(benchStartupOpt);
     parser.addOption(verifySigchldOpt);
     parser.addOption(testManagedJava25Opt);
@@ -4238,6 +4243,12 @@ int main(int argc, char* argv[]) {
         const QString outDir51 = parser.value(captureV051Opt);
         QDir().mkpath(outDir51);
         QTimer::singleShot(450, [&, outDir51]() { runCaptureV051Screenshots(app, state, win, themeManager, outDir51); });
+    }
+
+    if (parser.isSet(verifyVanillaSkinsOpt)) {
+        const QString outDirVS = parser.value(verifyVanillaSkinsOpt);
+        QDir().mkpath(outDirVS);
+        QTimer::singleShot(450, [&, outDirVS]() { runVerifyVanillaSkins(app, state, win, themeManager, outDirVS); });
     }
 
     return app.exec();

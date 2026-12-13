@@ -89,6 +89,9 @@ MinecraftLauncherService::MinecraftLauncherService(const DataPaths* paths,
         stepFinalizeInstallAndMaybeLaunch(summary);
     });
 
+    connect(&m_vanillaSkinSession, &VanillaSkinSessionService::logMessage,
+            this, &MinecraftLauncherService::logMessage);
+
     connect(&m_downloader, &DownloadManager::progressUpdated, this, [this](const DownloadBatchProgress& bp) {
         if (m_phase != LaunchWorkflowPhase::Downloading && m_phase != LaunchWorkflowPhase::Verifying) return;
         int pct = 0;
@@ -531,7 +534,7 @@ void MinecraftLauncherService::stepLoadOrFetchVersionJson() {
     QNetworkRequest req((QUrl(manifestEntry->url)));
     req.setTransferTimeout(20000);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.2");
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.3");
 
     const QString expectedSha1 = manifestEntry->sha1;
     m_metaReply = m_nam.get(req);
@@ -735,7 +738,7 @@ void MinecraftLauncherService::stepLoadOrFetchAssetIndex() {
     QNetworkRequest req((QUrl(ai.url)));
     req.setTransferTimeout(20000);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.2");
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.3");
 
     m_metaReply = m_nam.get(req);
     connect(m_metaReply, &QNetworkReply::finished, this, [this, ai, indexPath]() {
@@ -999,6 +1002,53 @@ void MinecraftLauncherService::stepPrepareAndLaunch() {
     buildIn.platform = platformCtx;
     buildIn.quickPlayMultiplayer = m_pendingQuickPlayMultiplayer;
     m_pendingQuickPlayMultiplayer.clear();
+    buildIn.quickPlaySingleplayer = m_pendingQuickPlaySingleplayer;
+    m_pendingQuickPlaySingleplayer.clear();
+
+    // Experimental Vanilla Skin Support (v0.5.3): local loopback session & texture service.
+    // Runs strictly when opt-in setting is enabled for a Vanilla profile with an explicit local skin.
+    // Zero shared JAR edits, zero mod loaders, zero bytecode injection, zero external uploads.
+    if (m_activeProfileCopy.loader == LoaderType::Vanilla &&
+        m_settings && m_settings->experimentalVanillaSkins &&
+        m_activeProfileCopy.customSkinMode != CustomSkinProfileMode::Disabled &&
+        m_skinService && m_accounts) {
+        const Account* effAcc = m_accounts->findById(m_activeEffectiveConfig.accountId);
+        if (!effAcc) effAcc = m_accounts->activeAccount();
+        if (effAcc && effAcc->type == AccountType::Local && effAcc->hasExplicitSkinSelection()) {
+            auto effSkin = m_skinService->resolveEffectiveSkin(*effAcc, m_activeProfileCopy.mcVersion);
+            if (!effSkin.hasTextureFile && effAcc->skinSource == AccountSkinSource::StandardDefault) {
+                m_skinService->ensureDefaultSkinsCachedFromLocalJars();
+                effSkin = m_skinService->resolveEffectiveSkin(*effAcc, m_activeProfileCopy.mcVersion);
+            }
+            QFile pf(effSkin.pngFilePath);
+            if (effSkin.hasTextureFile && pf.open(QIODevice::ReadOnly)) {
+                const QByteArray pngBytes = pf.readAll();
+                QString sessErr;
+                if (m_vanillaSkinSession.ensureStarted(&sessErr)) {
+                    const bool useDiscovery = VanillaSkinSessionService::usesAuthlibDiscoveryProtocol(m_activeVersionMeta);
+                    const QString offlineUuid = MinecraftLaunchBuilder::offlineUuidForUsername(effAcc->username);
+                    const QString sha256 = m_vanillaSkinSession.registerPlayerSkin(
+                        offlineUuid, effAcc->username, pngBytes, effSkin.model, useDiscovery);
+                    if (!sha256.isEmpty()) {
+                        QString cacheErr;
+                        VanillaSkinSessionService::prepopulateAssetSkinCache(
+                            buildIn.assetsRootDirectory, sha256, pngBytes, nullptr, &cacheErr);
+                        buildIn.extraJvmArguments = VanillaSkinSessionService::buildJvmArguments(
+                            m_vanillaSkinSession.port(), useDiscovery);
+                        emit logMessage(LogSeverity::Info, "VanillaSkins",
+                                        QString("Experimental Vanilla skin session active on 127.0.0.1:%1 for '%2' (%3, %4).")
+                                            .arg(m_vanillaSkinSession.port())
+                                            .arg(effAcc->username,
+                                                 skinModelName(effSkin.model),
+                                                 useDiscovery ? QStringLiteral("authlib-discovery") : QStringLiteral("authlib-custom")));
+                    }
+                } else {
+                    emit logMessage(LogSeverity::Warning, "VanillaSkins",
+                                    QString("Experimental Vanilla skin session unavailable: %1").arg(sessErr));
+                }
+            }
+        }
+    }
 
     const BuiltLaunchCommand built = MinecraftLaunchBuilder::buildCommand(buildIn);
     if (!built.ok) {

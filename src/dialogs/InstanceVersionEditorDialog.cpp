@@ -1957,7 +1957,8 @@ void InstanceVersionEditorDialog::refreshEffectiveConfigPreview() {
         if (!effAcc) effAcc = m_state->activeAccount();
         const auto snap = m_state->installedContentService().snapshot(m_working.id);
         const auto rep = LocalSkinService::evaluateProfileSkinSupport(
-            preview, effAcc, snap.mods, m_state->settings().enableCustomLocalSkins);
+            preview, effAcc, snap.mods, m_state->settings().enableCustomLocalSkins,
+            m_state->settings().experimentalVanillaSkins);
         m_customSkinStatusLbl->setText(rep.summary + " — " + rep.explanation);
         m_installSkinModBtn->setVisible(preview.loader != LoaderType::Vanilla && !rep.customSkinLoaderInstalled);
         m_installSkinModBtn->setEnabled(!m_state->isOfflineMode() && preview.customSkinMode != CustomSkinProfileMode::Disabled);

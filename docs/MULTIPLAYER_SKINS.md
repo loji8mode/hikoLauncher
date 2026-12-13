@@ -25,10 +25,21 @@ All four target modded Minecraft environments were live-verified in Milestone 5.
   5. **Secret-Free Server Invitations:** Server invitation cards never embed tokens or secrets.
 - **Offline-Mode Identity Honesty:** For offline-mode servers (`online-mode=false`), cosmetic skin registration is explicitly distinguished from Mojang/Microsoft authentication — an offline username does not cryptographically prove a player's Minecraft account identity.
 
-## Experimental Vanilla Skin Support
+## Experimental Vanilla Skin Support (v0.5.3)
 
-Unmodified Vanilla Minecraft clients enforce Mojang's `YggdrasilMinecraftSessionService` RSA-SHA1 signature check (against Mojang's bundled public key) and `.minecraft.net` / `.mojang.com` texture domain allowlist. Without a client mod (like CustomSkinLoader) or an external JVM authlib agent, unmodified Vanilla clients cannot load arbitrary local PNG skin URLs.
+Starting in **v0.5.3**, the opt-in **Settings → Accounts → Experimental Vanilla Skin Support** toggle (default **Off**) is backed by a real loopback-only (`127.0.0.1`, ephemeral port) local `authlib` session & texture service ([`VanillaSkinSessionService`](../src/core/VanillaSkinSessionService.h)):
 
-- hikoLauncher includes an opt-in **Settings → Accounts → Experimental Vanilla Skins** toggle (default **Off**) displaying the warning:
-  > *Experimental: Skin visibility may not work on all Minecraft versions or servers.*
-- hikoLauncher never injects unverified closed-source binaries or falsifies Mojang signatures. For reliable multiplayer custom skins, use **Fabric, Forge, or NeoForge** with CustomSkinLoader.
+- **How it works (zero JAR edits, zero mod loaders, zero external uploads):**
+  - Generates an ephemeral in-memory **RSA-2048** keypair (`EVP_RSA_gen(2048)`) served via `GET /publickeys` and signs Base64 `textures` properties with `SHA1withRSA`.
+  - **Minecraft `26.x+` (`authlib 10+`):** Passes `-Dminecraft.api.discovery.host=http://127.0.0.1:<port>/discovery` using Mojang's built-in `MinecraftServicesDiscoveryService` (with loopback `validUris`).
+  - **Minecraft `1.20`–`1.21.x` (`authlib 6.x`):** Passes `-Dminecraft.api.env=custom` + loopback host properties and pre-populates `<assetsDir>/skins/<guavaSha1[0..2]>/<guavaSha1>` (Guava `Hashing.sha1().hashUnencodedChars`, UTF-16LE SHA-1) so Vanilla's `SkinTextureDownloader` reads the local PNG directly from disk without contacting Mojang servers.
+- **Verified In-Game Matrix (Genuine Minecraft F2 Screenshots):**
+
+| Scenario | Verified Result | Notes |
+|---|---|---|
+| **Local player in Vanilla Singleplayer (`26.3` & `1.21.4`)** | **Works (Classic 4px, Slim 3px, 3D outer layers, skin updates, disable-revert)** | Verified in native F5/F2 screenshots (`archives/screenshots-m5.3/`). Zero JAR edits, zero mods, keeps accounts/profiles/resource packs independent. |
+| **Local player on a standard `online-mode=false` Vanilla multiplayer server** | **Default skins shown** | Unmodified offline-mode Vanilla servers send empty `GameProfile` properties for every player, overriding local client profile properties on join. |
+| **Two hikoLauncher Vanilla clients on a shared-session `online-mode=true` Vanilla server** | **Works mutually (Classic & Slim verified on `26.3`)** | Requires both clients and the dedicated server to share the same `VanillaSkinSessionService` via `join`/`hasJoined` (`SESSION/verify`). Because hikoLauncher binds `VanillaSkinSessionService` strictly to `127.0.0.1` loopback by default for security, this is not enabled across LAN/ZeroTier automatically. |
+| **Unmodified Vanilla peer (not using hikoLauncher / custom authlib session)** | **Cannot see local custom skins** | Unmodified Vanilla clients trust only Mojang's hardcoded RSA public keys and `textures.minecraft.net`; hikoLauncher never forges Mojang signatures or uploads skins externally without consent. |
+
+- **Recommendation for Multiplayer:** For reliable, authenticated mutual multiplayer skin visibility across LAN/ZeroTier without external skin uploads, continue using **Fabric, Forge, or NeoForge** with **CustomSkinLoader** and hikoLauncher's hardened **`ServerSkinSyncService`**.

@@ -166,7 +166,7 @@ BuiltLaunchCommand MinecraftLaunchBuilder::buildCommand(const LaunchBuildInput& 
     QMap<QString, QString> vars;
     vars.insert("natives_directory", input.nativesDirectory);
     vars.insert("launcher_name", "hikoLauncher");
-    vars.insert("launcher_version", "0.5.2");
+    vars.insert("launcher_version", "0.5.3");
     vars.insert("classpath", classpathStr);
     vars.insert("classpath_separator", ":");
     vars.insert("library_directory", input.librariesDirectory);
@@ -192,6 +192,9 @@ BuiltLaunchCommand MinecraftLaunchBuilder::buildCommand(const LaunchBuildInput& 
     QStringList javaArgs;
     // User & effective memory/JVM arguments (-Xms, -Xmx, global/profile extra JVM args)
     for (const QString& a : cfg.jvmArguments) {
+        if (!a.isEmpty()) javaArgs.push_back(a);
+    }
+    for (const QString& a : input.extraJvmArguments) {
         if (!a.isEmpty()) javaArgs.push_back(a);
     }
 
@@ -271,6 +274,10 @@ BuiltLaunchCommand MinecraftLaunchBuilder::buildCommand(const LaunchBuildInput& 
     if (!input.quickPlayMultiplayer.trimmed().isEmpty()) {
         javaArgs.push_back("--quickPlayMultiplayer");
         javaArgs.push_back(input.quickPlayMultiplayer.trimmed());
+    }
+    if (!input.quickPlaySingleplayer.trimmed().isEmpty()) {
+        javaArgs.push_back("--quickPlaySingleplayer");
+        javaArgs.push_back(input.quickPlaySingleplayer.trimmed());
     }
 
     // Reject any unresolved ${...} placeholders

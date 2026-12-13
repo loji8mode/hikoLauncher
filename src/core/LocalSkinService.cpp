@@ -453,7 +453,7 @@ bool LocalSkinService::acquireDefaultSkinsFromOfficialMinecraft(MinecraftVersion
     QNetworkRequest req{QUrl(metaUrl)};
     req.setTransferTimeout(20000);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.2");
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.3");
 
     QNetworkReply* reply = m_nam.get(req);
     m_defaultMetaReply = reply;
@@ -1076,7 +1076,7 @@ bool LocalSkinService::fetchAndValidateSkinFromHttpsUrl(const QString& rawUrl, b
     QNetworkRequest req(url);
     req.setTransferTimeout(15000);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.2");
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.3");
 
     QNetworkReply* reply = m_nam.get(req);
     m_urlReply = reply;
@@ -1140,7 +1140,8 @@ void LocalSkinService::cancelUrlFetch() {
 ProfileSkinSupportReport LocalSkinService::evaluateProfileSkinSupport(const GameProfile& profile,
                                                                       const Account* account,
                                                                       const QVector<InstalledContentItem>& installedMods,
-                                                                      bool globalEnabled) {
+                                                                      bool globalEnabled,
+                                                                      bool experimentalVanillaEnabled) {
     ProfileSkinSupportReport rep;
     for (const auto& m : installedMods) {
         if (isCustomSkinLoaderItem(m)) {
@@ -1168,10 +1169,31 @@ ProfileSkinSupportReport LocalSkinService::evaluateProfileSkinSupport(const Game
         return rep;
     }
     if (profile.loader == LoaderType::Vanilla) {
+        if (experimentalVanillaEnabled) {
+            if (!account || account->type != AccountType::Local || !account->hasExplicitSkinSelection()) {
+                rep.status = SkinIntegrationStatus::NoCustomSkin;
+                rep.summary = "Experimental Vanilla Skin Support enabled (Automatic default skin)";
+                rep.explanation = "Select a custom 64×64 PNG skin or standard default character in Settings → Accounts to render it in Vanilla singleplayer.";
+                return rep;
+            }
+            rep.status = SkinIntegrationStatus::ExperimentalVanillaReady;
+            rep.summary = "Experimental Vanilla Skin Support (Local Singleplayer)";
+            const QString desc = account->hasCustomSkin()
+                                     ? QString("custom skin (%1)").arg(skinModelName(account->skinModel))
+                                     : QString("selected default skin '%1' (%2)")
+                                           .arg(defaultCharacterDisplayName(account->defaultSkinId),
+                                                skinModelName(account->skinModel));
+            rep.explanation = QString("Uses a local loopback-only (127.0.0.1) ephemeral RSA-2048 authlib session for '%1' using %2 in Vanilla singleplayer "
+                                      "(Classic/Slim models & 3D outer layers, zero JAR edits, zero external uploads). "
+                                      "Standard offline Vanilla servers and unmodified Vanilla peers still display default skins.")
+                                  .arg(account->username, desc);
+            return rep;
+        }
         rep.status = SkinIntegrationStatus::UnsupportedVanilla;
-        rep.summary = "Not supported on Vanilla profiles";
-        rep.explanation = "Vanilla Minecraft cannot load local offline custom skin PNGs natively. "
-                          "Create or use a Fabric, Forge, or NeoForge profile with CustomSkinLoader for real in-game local skin rendering.";
+        rep.summary = "Not enabled for Vanilla profiles";
+        rep.explanation = "Vanilla Minecraft does not load local offline custom PNGs by default. "
+                          "Enable Experimental Vanilla Skin Support in Settings → Accounts for local Vanilla singleplayer rendering, "
+                          "or use a Fabric, Forge, or NeoForge profile with CustomSkinLoader for reliable singleplayer and multiplayer skins.";
         return rep;
     }
     if (!account || account->type != AccountType::Local || !account->hasExplicitSkinSelection()) {

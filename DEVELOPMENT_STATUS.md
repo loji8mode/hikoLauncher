@@ -1,8 +1,8 @@
 # hikoLauncher — Development Status (`DEVELOPMENT_STATUS.md`)
 
-**Date:** 2026-12-07  
-**Current Milestone:** Milestone 5.2 — Release Cleanup, Stability & Real Download Queue (`v0.5.2` Stable Release)  
-**Status:** Complete, Security-Hardened (all 18 `v0.5.1` remediations preserved), Automated-Tested (**182/182 Suites Passing** under **GCC 16.2.1** [0 warnings] AND **Clang 23.1.5 ASan+UBSan** [`halt_on_error=1`, 0 errors], including **120 rapid Browse stress sequences** + live 5-category Modrinth verification), Zero Prototype/Mock Remnants, Real Application-Wide `TaskManager` Download Queue, Silent Hide-to-Tray, One-Click Mod Installation, Visually Inspected `v0.5.2` Screenshots (`archives/screenshots-m5.2/`), Packaged (`archives/packages-m5.2/`), Independent Clean-Archive Build Verified & Full-History Gitleaks Clean (`0` leaks) — Ready for Public Release
+**Date:** 2026-12-13  
+**Current Milestone:** Milestone 5.3 — Experimental Vanilla Skin Support (`v0.5.3`, built atop sealed `v0.5.2` `milestone-5.2-release-stable`)  
+**Status:** Complete, Security-Hardened (all 18 `v0.5.1` remediations preserved), Automated-Tested (**183/183 Suites Passing** under **GCC 16.2.1** [0 warnings] AND **Clang 23.1.5 ASan+UBSan** [`halt_on_error=1`, 0 errors]), Live In-Game F5/F2 Vanilla Skin Verification Passed on **MC `26.3` Vanilla** AND **MC `1.21.4` Vanilla** (Classic 4px, updated Classic, Slim 3px, 3D outer layers, disable-revert + 2-client Vanilla `26.3` multiplayer investigation archived in `archives/screenshots-m5.3/`), Packaged (`archives/packages-m5.3/`), Independent Clean-Archive Build Verified & Full-History Gitleaks Clean (`0` leaks) — `v0.5.2` stable artifacts preserved intact
 
 ---
 
@@ -11,9 +11,10 @@
 - **Environment:** Arch Linux, X11 (KohikoDE), AMD Ryzen 3 3200G (4 cores / 4 threads, Radeon Vega 8 iGPU), 16 GB RAM (`13.9 GB` usable after iGPU reservation)
 - **Toolchain:** GCC 16.2.1 (`-std=c++20 -Wall -Wextra`), Clang 23.1.5 (`-fsanitize=address,undefined`), CMake, Ninja, Qt 6.12.1 (`Core`, `Gui`, `Widgets`, `Svg`, `Sql`, `Network` + OpenSSL TLS), `OpenSSL::Crypto`, `zlib`, `minizip`, `libxml2 2.15.4`
 - **Executables Built:**
-  - `build/hikoLauncher` — Native Qt 6 Widgets desktop launcher (`v0.5.2`)
+  - `build/hikoLauncher` — Native Qt 6 Widgets desktop launcher (`v0.5.3`)
   - `build/hikoServerSupervisor` — Headless native C++20 background server supervisor (`ldd` verified: **zero** `Qt6Widgets`, `Qt6Gui`, `libX11`, or Wayland dependencies)
-- **Test Results:** **182/182 automated suites passed** (0 errors, 0 warnings in GCC; 0 ASan/UBSan errors under Clang `halt_on_error=1`):
+- **Test Results:** **183/183 automated suites passed** (0 errors, 0 warnings in GCC; 0 ASan/UBSan errors under Clang `halt_on_error=1`):
+  - Suite 183 (**Milestone 5.3 Experimental Vanilla Skin Support**): `VanillaSkinSessionService` ephemeral RSA-2048 keygen & `SHA1withRSA` sign/verify + tamper rejection, live loopback HTTP `/discovery`, `/publickeys`, `/session/minecraft/profile/<uuid>` (Classic + Slim), `/textures/<sha256>`, `join`/`hasJoined`, `authlib` 10+ vs 6.x protocol detection, JVM argument generation, Guava UTF-16LE SHA-1 asset skin cache prepopulation, and `LocalSkinService::evaluateProfileSkinSupport` (Experimental Vanilla enabled/disabled + modded untouched).
   - Suites 1–177: All Milestone 2.0–5.1 suites retained and passing (updated Suite 45/51/172/174 for Modrinth-only catalog, `HtmlSanitizer`, and queued async Browse completion).
   - Suites 178–182 (**Milestone 5.2 Release Cleanup & Stability**):
     - Suite 178: Real `TaskManager` lifecycle, zero mock tasks on fresh `AppState`, measurable bytes/indeterminate `-1`, computed-only ETA, `QPointer`-guarded cancel/retry callbacks, and non-destructive `clearCompleted()`.
