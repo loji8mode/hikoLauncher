@@ -284,25 +284,24 @@ void MinecraftVersionService::refresh(bool offlineMode, bool force) {
     emit stateChanged(m_state);
 
     QNetworkRequest req{QUrl(m_manifestUrl)};
-    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.2.0 (Linux; Qt6)");
-    req.setTransferTimeout(12000);
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.4 (Linux; Qt6)");
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
 
-    QNetworkReply* reply = m_nam.get(req);
-    m_activeReply = reply;
+    auto* getter = new RetryingHttpGet(&m_nam, this);
+    m_manifestGet = getter;
 
-    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
-        const bool wasCurrent = (m_activeReply == reply);
-        if (wasCurrent) m_activeReply = nullptr;
+    connect(getter, &RetryingHttpGet::retryScheduled, this, [this](int, int, int, const QString& status) {
+        emit logMessage(LogSeverity::Warning, "Metadata", status);
+    });
+    connect(getter, &RetryingHttpGet::finished, this,
+            [this, getter](bool ok, const QByteArray& payload, int, QNetworkReply::NetworkError netErr, const QString& errStr) {
+        if (m_manifestGet == getter) m_manifestGet = nullptr;
+        getter->deleteLater();
 
-        if (reply->error() == QNetworkReply::OperationCanceledError) {
-            reply->deleteLater();
+        if (netErr == QNetworkReply::OperationCanceledError) {
             return;
         }
-
-        if (reply->error() != QNetworkReply::NoError) {
-            const QString errStr = reply->errorString();
-            reply->deleteLater();
+        if (!ok) {
             m_lastError = errStr;
             m_state = m_versions.isEmpty() ? MetadataFetchState::ErrorNoCache : MetadataFetchState::ErrorWithCache;
             emit logMessage(LogSeverity::Warning, "Metadata",
@@ -312,18 +311,20 @@ void MinecraftVersionService::refresh(bool offlineMode, bool force) {
             return;
         }
 
-        const QByteArray payload = reply->readAll();
-        reply->deleteLater();
         ingestManifestJson(payload, "Mojang version_manifest_v2");
     });
+
+    NetworkRetryConfig cfg = m_retryConfig;
+    cfg.transferTimeoutMs = 12000;
+    getter->start(req, QStringLiteral("Mojang version manifest"), cfg);
 }
 
 void MinecraftVersionService::cancelActiveFetch() {
-    if (m_activeReply) {
-        QNetworkReply* r = m_activeReply;
-        m_activeReply = nullptr;
-        r->abort();
-        r->deleteLater();
+    if (m_manifestGet) {
+        RetryingHttpGet* g = m_manifestGet;
+        m_manifestGet = nullptr;
+        g->cancel();
+        g->deleteLater();
     }
 }
 

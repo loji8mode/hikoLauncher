@@ -4,6 +4,7 @@
 #include "ArchiveExtractor.h"
 #include "DataPaths.h"
 #include "DownloadManager.h"
+#include "NetworkRetryPolicy.h"
 #include "ForgeInstallerProcessor.h"
 #include "JavaRuntimeService.h"
 #include "LaunchConfig.h"
@@ -176,7 +177,7 @@ private:
     InstalledContentService* m_contentService = nullptr;
 
     QNetworkAccessManager m_nam;
-    QPointer<QNetworkReply> m_metaReply;
+    QPointer<RetryingHttpGet> m_metaGet;
     DownloadManager m_downloader;
     ForgeInstallerProcessor m_forgeProcessor;
     VanillaSkinSessionService m_vanillaSkinSession;

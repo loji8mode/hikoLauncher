@@ -199,7 +199,7 @@ void DownloadManager::startTransfer(const DownloadRequest& req, int attempt) {
     QNetworkRequest netReq((QUrl(req.url)));
     netReq.setTransferTimeout(30000);
     netReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    netReq.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.3 (Linux; Qt6)");
+    netReq.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.4 (Linux; Qt6)");
     for (const auto& hdr : req.customHeaders) {
         if (!hdr.first.isEmpty()) netReq.setRawHeader(hdr.first, hdr.second);
     }
@@ -257,6 +257,8 @@ void DownloadManager::handleTransferFinished(ActiveTransfer* transfer) {
     }
 
     const QNetworkReply::NetworkError netErr = reply ? reply->error() : QNetworkReply::UnknownNetworkError;
+    const int httpStatus = reply ? reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() : 0;
+    const QByteArray retryAfterHdr = reply ? reply->rawHeader("Retry-After") : QByteArray();
     const QString netErrStr = reply ? reply->errorString() : QString("Unknown transfer error");
     if (reply) reply->deleteLater();
 
@@ -268,13 +270,15 @@ void DownloadManager::handleTransferFinished(ActiveTransfer* transfer) {
     }
 
     bool ok = (netErr == QNetworkReply::NoError);
+    bool integrityFailed = false;
     QString failReason = ok ? QString() : netErrStr;
 
-    // Validate downloaded temp file size & SHA-1 BEFORE touching final destination
+    // Validate downloaded temp file size & SHA-1/SHA-512 BEFORE touching final destination
     if (ok && transfer->req.expectedSize >= 0) {
         const qint64 actualSize = QFileInfo(transfer->tempPath).size();
         if (actualSize != transfer->req.expectedSize) {
             ok = false;
+            integrityFailed = true;
             failReason = QString("Size mismatch (expected %1 bytes, got %2 bytes)")
                              .arg(transfer->req.expectedSize).arg(actualSize);
         }
@@ -284,6 +288,7 @@ void DownloadManager::handleTransferFinished(ActiveTransfer* transfer) {
         const QString actualSha512 = computeFileSha512(transfer->tempPath, &shaErr);
         if (actualSha512.isEmpty() || actualSha512.compare(transfer->req.expectedSha512.trimmed(), Qt::CaseInsensitive) != 0) {
             ok = false;
+            integrityFailed = true;
             failReason = actualSha512.isEmpty()
                              ? shaErr
                              : QString("SHA-512 mismatch (expected %1, got %2)")
@@ -295,6 +300,7 @@ void DownloadManager::handleTransferFinished(ActiveTransfer* transfer) {
         const QString actualSha = computeFileSha1(transfer->tempPath, &shaErr);
         if (actualSha.isEmpty() || actualSha.compare(transfer->req.expectedSha1.trimmed(), Qt::CaseInsensitive) != 0) {
             ok = false;
+            integrityFailed = true;
             failReason = actualSha.isEmpty()
                              ? shaErr
                              : QString("SHA-1 mismatch (expected %1, got %2)")
@@ -320,17 +326,43 @@ void DownloadManager::handleTransferFinished(ActiveTransfer* transfer) {
     }
 
     if (!ok) {
-        if (transfer->attempt < transfer->req.maxRetries) {
+        const RetryDecision decision = integrityFailed
+                                           ? RetryDecision{true, -1, QStringLiteral("Corrupted/incomplete transfer")}
+                                           : NetworkRetryPolicy::classify(netErr, httpStatus, retryAfterHdr, netErrStr);
+        const int maxAtt = qMax(0, transfer->req.maxRetries);
+        const QString label = transfer->req.label.isEmpty() ? QFileInfo(transfer->req.destPath).fileName() : transfer->req.label;
+        if (decision.shouldRetry && transfer->attempt < maxAtt) {
             const DownloadRequest retryReq = transfer->req;
             const int nextAttempt = transfer->attempt + 1;
+            const int delayMs = NetworkRetryPolicy::computeDelayMs(nextAttempt, m_retryConfig, decision.retryAfterMs);
+            const QString retryMsg = NetworkRetryPolicy::formatRetryStatus(
+                label, QUrl(retryReq.url), nextAttempt, maxAtt, delayMs, decision.shortReason);
             delete transfer;
-            startTransfer(retryReq, nextAttempt);
+
+            m_progress.currentLabel = retryMsg;
+            emit logMessage(LogSeverity::Warning, "Downloader", retryMsg);
+            emitProgress(true);
+
+            auto* timer = new QTimer(this);
+            timer->setSingleShot(true);
+            m_retryTimers.push_back(timer);
+            connect(timer, &QTimer::timeout, this, [this, timer, retryReq, nextAttempt]() {
+                m_retryTimers.removeOne(timer);
+                timer->deleteLater();
+                if (m_cancelled || !m_running) {
+                    finishIfDone();
+                    return;
+                }
+                startTransfer(retryReq, nextAttempt);
+            });
+            timer->start(delayMs);
             return;
         }
         m_progress.failedFiles++;
-        const QString label = transfer->req.label.isEmpty() ? transfer->req.destPath : transfer->req.label;
+        const QString cleanUrl = NetworkRetryPolicy::sanitizeUrlForLog(QUrl(transfer->req.url));
         m_errors << QString("%1: %2").arg(label, failReason);
-        emit logMessage(LogSeverity::Warning, "Downloader", QString("Download failed (%1): %2").arg(label, failReason));
+        emit logMessage(LogSeverity::Warning, "Downloader",
+                        QString("Download failed (%1, %2): %3").arg(label, cleanUrl, failReason));
         delete transfer;
         emitProgress(true);
         pumpQueue();
@@ -345,9 +377,18 @@ void DownloadManager::handleTransferFinished(ActiveTransfer* transfer) {
 }
 
 void DownloadManager::cancel() {
-    if (!m_running && m_active.isEmpty() && m_pending.isEmpty()) return;
+    if (!m_running && m_active.isEmpty() && m_pending.isEmpty() && m_retryTimers.isEmpty()) return;
     m_cancelled = true;
     m_pending.clear();
+
+    const auto timersCopy = m_retryTimers;
+    m_retryTimers.clear();
+    for (QTimer* tm : timersCopy) {
+        if (tm) {
+            tm->stop();
+            tm->deleteLater();
+        }
+    }
 
     const auto activeCopy = m_active;
     for (auto* tr : activeCopy) {
@@ -389,7 +430,7 @@ void DownloadManager::emitProgress(bool force) {
 
 void DownloadManager::finishIfDone() {
     if (!m_running) return;
-    if (!m_pending.isEmpty() || !m_active.isEmpty()) return;
+    if (!m_pending.isEmpty() || !m_active.isEmpty() || !m_retryTimers.isEmpty()) return;
 
     m_running = false;
     emitProgress(true);

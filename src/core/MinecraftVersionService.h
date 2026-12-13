@@ -3,6 +3,7 @@
 #include "DataPaths.h"
 #include "Database.h"
 #include "Models.h"
+#include "NetworkRetryPolicy.h"
 
 #include <QHash>
 #include <QNetworkAccessManager>
@@ -49,8 +50,9 @@ public:
     void cancelActiveFetch();
     void setOfflineState(bool offlineMode);
 
-    // Override endpoint URL (useful for testing network errors/timeouts cleanly)
+    // Override endpoint URL / retry backoff (useful for testing network errors/timeouts cleanly)
     void setManifestUrl(const QString& url) { m_manifestUrl = url; }
+    void setRetryConfig(const NetworkRetryConfig& cfg) { m_retryConfig = cfg; }
     QString manifestUrl() const { return m_manifestUrl; }
 
     const QVector<MinecraftVersionEntry>& versions() const { return m_versions; }
@@ -95,7 +97,8 @@ private:
     Database* m_db = nullptr;
     const DataPaths* m_paths = nullptr;
     QNetworkAccessManager m_nam;
-    QPointer<QNetworkReply> m_activeReply;
+    QPointer<RetryingHttpGet> m_manifestGet;
+    NetworkRetryConfig m_retryConfig;
 
     QString m_manifestUrl = QString::fromLatin1(kMojangManifestUrl);
     QVector<MinecraftVersionEntry> m_versions;

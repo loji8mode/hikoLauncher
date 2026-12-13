@@ -506,7 +506,7 @@ void ModpackInstallDialog::updateSizeAndInstallState() {
 
     if (blockers > 0) {
         m_bannerLbl->setText(QString::fromUtf8("⚠ %1 required file(s) cannot be downloaded automatically. "
-                                               "Download them from their official pages and click 'Locate Downloaded File...', or configure a CurseForge API key.")
+                                               "Download them manually from their official pages and click 'Locate Downloaded File...'.")
                                  .arg(blockers));
         m_bannerLbl->setStyleSheet("color: #f59e0b; font-weight: 600;");
         m_bannerLbl->setVisible(true);

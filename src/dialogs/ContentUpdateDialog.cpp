@@ -4,6 +4,7 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QMessageBox>
+#include <QTimer>
 #include <QSplitter>
 #include <QVBoxLayout>
 
@@ -278,12 +279,20 @@ QVector<ContentUpdateEntry> ContentUpdateDialog::selectedEntries() const {
 }
 
 void ContentUpdateDialog::onItemCheckChanged(QTreeWidgetItem* item, int column) {
-    if (m_rebuilding || !item || column != 0) return;
+    if (m_rebuilding || m_applying || !item || column != 0) return;
     const QString rel = item->data(0, kRoleRelPath).toString();
     if (rel.isEmpty()) return;
     if (item->checkState(0) == Qt::Checked) m_selectedRelPaths.insert(rel);
     else m_selectedRelPaths.remove(rel);
-    recalculateCombinedPlan();
+    m_planResolved = false;
+    if (m_applyBtn) m_applyBtn->setEnabled(false);
+    if (!m_recalcScheduled) {
+        m_recalcScheduled = true;
+        QTimer::singleShot(0, this, [this]() {
+            m_recalcScheduled = false;
+            if (!m_applying) recalculateCombinedPlan();
+        });
+    }
 }
 
 void ContentUpdateDialog::onCurrentItemChanged(QTreeWidgetItem* current, QTreeWidgetItem* /*previous*/) {

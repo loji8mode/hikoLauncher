@@ -2,6 +2,7 @@
 
 #include "DataPaths.h"
 #include "DownloadManager.h"
+#include "NetworkRetryPolicy.h"
 #include "JavaRuntimeService.h"
 #include "LoaderMetadataService.h"
 #include "MinecraftMetadata.h"
@@ -81,7 +82,7 @@ private:
     const GlobalSettings* m_settings = nullptr;
 
     QNetworkAccessManager m_nam;
-    QPointer<QNetworkReply> m_metaReply;
+    QPointer<RetryingHttpGet> m_metaGet;
     DownloadManager m_downloader;
     QPointer<QProcess> m_installerProc;
 

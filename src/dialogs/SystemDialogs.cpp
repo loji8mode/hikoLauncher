@@ -182,7 +182,7 @@ DiagnosticsDialog::DiagnosticsDialog(AppState* state, QWidget* parent) : QDialog
     reportText->setReadOnly(true);
     const auto& sys = state->systemInfo();
     const QString appVer = QCoreApplication::applicationVersion().isEmpty()
-                               ? QStringLiteral("0.5.3")
+                               ? QStringLiteral("0.5.4")
                                : QCoreApplication::applicationVersion();
     reportText->setPlainText(
         QString("hikoLauncher Diagnostic Report (v%1)\n"

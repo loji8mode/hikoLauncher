@@ -98,6 +98,7 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
             if (m_activeMcTaskId.isEmpty() || !m_taskManager.findTask(m_activeMcTaskId) ||
                 m_taskManager.findTask(m_activeMcTaskId)->isFinished()) {
                 const QString profName = info.profileName.isEmpty() ? QStringLiteral("Minecraft") : info.profileName;
+                const QString retryProfId = info.profileId;
                 m_activeMcTaskId = m_taskManager.registerTask(
                     QString("Install / Prepare %1").arg(profName),
                     isLoaderPhase ? AppTaskType::LoaderInstall : AppTaskType::MinecraftInstall,
@@ -105,7 +106,15 @@ AppState::AppState(const QString& customDataRoot, bool autoFetchMetadata, QObjec
                     info.statusText,
                     AppTaskState::Running,
                     &m_launcherService,
-                    [this]() { m_launcherService.cancelActiveOperation(); });
+                    [this]() { m_launcherService.cancelActiveOperation(); },
+                    retryProfId.isEmpty() ? nullptr : &m_launcherService,
+                    retryProfId.isEmpty()
+                        ? std::function<void()>{}
+                        : std::function<void()>([this, retryProfId]() {
+                              if (!m_launcherService.isBusy()) {
+                                  m_launcherService.startInstallAndPlay(retryProfId);
+                              }
+                          }));
             }
             const qint64 rx = info.totalBytes > 0 ? info.downloadedBytes : -1;
             const qint64 tot = info.totalBytes > 0 ? info.totalBytes : -1;

@@ -1155,9 +1155,12 @@ void DependencyResolutionCoordinator::startResolution(const DependencyResolution
 
     if (!m_browser || request.targets.isEmpty()) {
         m_running = false;
+        const quint64 runId = m_runId;
         DependencyResolutionResult emptyRes;
         emptyRes.solved = request.targets.isEmpty();
-        emit resolutionFinished(emptyRes);
+        QMetaObject::invokeMethod(this, [this, runId, emptyRes]() {
+            if (runId == m_runId) emit resolutionFinished(emptyRes);
+        }, Qt::QueuedConnection);
         return;
     }
 
@@ -1307,8 +1310,11 @@ void DependencyResolutionCoordinator::checkDoneAndSolve() {
     }
 
     emit progressMessage("Solving deterministic dependency constraints...");
+    const quint64 runId = m_runId;
     const auto res = DependencyResolver::solve(m_request, m_catalog);
-    emit resolutionFinished(res);
+    QMetaObject::invokeMethod(this, [this, runId, res]() {
+        if (runId == m_runId) emit resolutionFinished(res);
+    }, Qt::QueuedConnection);
 }
 
 } // namespace hiko

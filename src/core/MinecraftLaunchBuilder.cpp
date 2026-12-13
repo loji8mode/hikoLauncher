@@ -166,7 +166,7 @@ BuiltLaunchCommand MinecraftLaunchBuilder::buildCommand(const LaunchBuildInput& 
     QMap<QString, QString> vars;
     vars.insert("natives_directory", input.nativesDirectory);
     vars.insert("launcher_name", "hikoLauncher");
-    vars.insert("launcher_version", "0.5.3");
+    vars.insert("launcher_version", "0.5.4");
     vars.insert("classpath", classpathStr);
     vars.insert("classpath_separator", ":");
     vars.insert("library_directory", input.librariesDirectory);
@@ -195,7 +195,12 @@ BuiltLaunchCommand MinecraftLaunchBuilder::buildCommand(const LaunchBuildInput& 
         if (!a.isEmpty()) javaArgs.push_back(a);
     }
     for (const QString& a : input.extraJvmArguments) {
-        if (!a.isEmpty()) javaArgs.push_back(a);
+        if (a.isEmpty()) continue;
+        // Security invariant (§11): Official Microsoft/Mojang accounts must NEVER receive custom local authlib properties!
+        if (cfg.accountType != AccountType::Local && a.startsWith("-Dminecraft.api.", Qt::CaseInsensitive)) {
+            continue;
+        }
+        javaArgs.push_back(a);
     }
 
     // Logging client XML argument if present and downloaded

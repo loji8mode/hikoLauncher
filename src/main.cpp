@@ -60,12 +60,12 @@ int main(int argc, char* argv[]) {
 
     QApplication app(argc, argv);
     app.setApplicationName("hikoLauncher");
-    app.setApplicationVersion("0.5.3");
+    app.setApplicationVersion("0.5.4");
     app.setOrganizationName("hikoLauncher");
     app.setDesktopFileName("org.hikolauncher.hikoLauncher");
 
     QCommandLineParser parser;
-    parser.setApplicationDescription("hikoLauncher — Native Linux-first Minecraft Launcher (v0.5.3)");
+    parser.setApplicationDescription("hikoLauncher — Native Linux-first Minecraft Launcher (v0.5.4)");
     parser.addHelpOption();
     parser.addVersionOption();
 
@@ -136,10 +136,10 @@ int main(int argc, char* argv[]) {
                                      "Run Stage 5.0F live Minecraft world backup/restore verification & v0.5.0 GUI screenshot capture.",
                                      "dir");
     QCommandLineOption captureV051Opt("capture-v051",
-                                      "Capture clean high-resolution v0.5.3 GUI screenshots into <dir>.",
+                                      "Capture clean high-resolution v0.5.4 GUI screenshots into <dir>.",
                                       "dir");
     QCommandLineOption verifyVanillaSkinsOpt("verify-vanilla-skins",
-                                             "Run v0.5.3 Experimental Vanilla Skin Support live in-game verification (MC 26.3 / 1.21.4).",
+                                             "Run v0.5.3 Experimental Vanilla Skin Support live in-game verification (MC 26.3 / 26.4 / 1.21.4).",
                                              "dir");
     QCommandLineOption benchStartupOpt("benchmark-startup",
                                        "Measure cold/warm AppState & MainWindow startup latency and VmRSS then exit cleanly.");

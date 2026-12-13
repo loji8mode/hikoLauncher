@@ -57,6 +57,10 @@ public:
     bool exportPreset(const QString& presetId, const QString& destZipPath, QString* errorOut = nullptr) const;
     PresetImportResult importPreset(const QString& archivePath);
 
+    // Detect opaque Modrinth/CurseForge project IDs stored as displayName and look up cached human-readable titles (§4)
+    static bool looksLikeOpaqueProjectId(const QString& displayName, const QString& projectId);
+    static QString cachedProjectTitle(const ProviderCache* cache, ProviderId providerId, const QString& projectId);
+
     // Pure deterministic evaluation of a Preset against a target profile using a pre-fetched candidate catalog
     // (used both by live async resolution and deterministic automated tests!)
     static PresetProfilePlan evaluatePresetForProfile(const ContentPreset& preset,
@@ -68,7 +72,8 @@ public:
                                                       const QSet<QString>& excludedEntryIds = {},
                                                       const QSet<QString>& selectedOptionalDepKeys = {},
                                                       bool allowConfigOverwrite = false,
-                                                      ReleaseChannelMask globalDefaultChannels = ReleaseChannelFlag::Release);
+                                                      ReleaseChannelMask globalDefaultChannels = ReleaseChannelFlag::Release,
+                                                      const QHash<QString, QString>& cachedTitlesByKey = {});
 
     // Build a DependencyResolutionRequest for all provider-backed entries of a preset targeting a specific profile.
     static DependencyResolutionRequest buildDependencyRequest(const ContentPreset& preset,
@@ -117,24 +122,27 @@ public:
                                           const DataPaths* paths,
                                           QObject* parent = nullptr);
 
-    void resolveForProfiles(const ContentPreset& preset,
-                            const QStringList& profileIds,
-                            const QSet<QString>& excludedEntryIds = {},
-                            const QSet<QString>& selectedOptionalDepKeys = {},
-                            bool allowConfigOverwrite = false);
+    quint64 resolveForProfiles(const ContentPreset& preset,
+                               const QStringList& profileIds,
+                               const QSet<QString>& excludedEntryIds = {},
+                               const QSet<QString>& selectedOptionalDepKeys = {},
+                               bool allowConfigOverwrite = false);
     void cancel();
     bool isRunning() const { return m_running; }
+    quint64 generation() const { return m_generation; }
 
 signals:
     void resolutionProgress(const QString& statusText);
     void profilePlanReady(const PresetProfilePlan& plan);
     void allPlansFinished(const QVector<PresetProfilePlan>& plans);
+    void allPlansFinishedWithGeneration(quint64 generation, const QVector<PresetProfilePlan>& plans);
 
 private slots:
     void onCurrentProfileDepResolved(const DependencyResolutionResult& depRes);
 
 private:
     void startNextProfile();
+    void absorbCachedAndCatalogTitles(const DependencyCandidateCatalog* catalog);
 
     PresetService* m_presetService = nullptr;
     ProfileRepository* m_profileRepo = nullptr;
@@ -145,6 +153,7 @@ private:
     DependencyResolutionCoordinator* m_depCoord = nullptr;
 
     bool m_running = false;
+    quint64 m_generation = 0;
     ContentPreset m_preset;
     QSet<QString> m_excludedEntryIds;
     QSet<QString> m_selectedOptDepKeys;
@@ -153,6 +162,7 @@ private:
     QStringList m_queue;
     QString m_currentProfileId;
     QVector<PresetProfilePlan> m_completedPlans;
+    QHash<QString, QString> m_resolvedTitlesByKey;
 };
 
 } // namespace hiko

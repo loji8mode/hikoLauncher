@@ -176,9 +176,10 @@ MinecraftLauncherService::MinecraftLauncherService(const DataPaths* paths,
 MinecraftLauncherService::~MinecraftLauncherService() {
     m_cancelled = true;
     m_readinessFallbackTimer.stop();
-    if (m_metaReply) {
-        m_metaReply->abort();
-        m_metaReply = nullptr;
+    if (m_metaGet) {
+        m_metaGet->cancel();
+        m_metaGet->deleteLater();
+        m_metaGet = nullptr;
     }
     if (m_downloader.isRunning()) {
         m_downloader.cancel();
@@ -532,31 +533,35 @@ void MinecraftLauncherService::stepLoadOrFetchVersionJson() {
     setPhase(LaunchWorkflowPhase::Checking, QString("Downloading Minecraft %1 version metadata...").arg(verId), 10);
 
     QNetworkRequest req((QUrl(manifestEntry->url)));
-    req.setTransferTimeout(20000);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.3");
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.4");
 
     const QString expectedSha1 = manifestEntry->sha1;
-    m_metaReply = m_nam.get(req);
-    connect(m_metaReply, &QNetworkReply::finished, this, [this, verId, jsonPath, expectedSha1]() {
-        QNetworkReply* reply = m_metaReply;
-        m_metaReply = nullptr;
-        if (!reply) return;
+    if (m_metaGet) {
+        m_metaGet->cancel();
+        m_metaGet->deleteLater();
+    }
+    auto* getter = new RetryingHttpGet(&m_nam, this);
+    m_metaGet = getter;
+    connect(getter, &RetryingHttpGet::retryScheduled, this, [this](int, int, int, const QString& status) {
+        if (m_cancelled) return;
+        setPhase(LaunchWorkflowPhase::Checking, status, 10);
+        emit logMessage(LogSeverity::Warning, "Metadata", status);
+    });
+    connect(getter, &RetryingHttpGet::finished, this,
+            [this, getter, verId, jsonPath, expectedSha1](bool ok, const QByteArray& payload, int, QNetworkReply::NetworkError netErr, const QString& errStr) {
+        if (m_metaGet == getter) m_metaGet = nullptr;
+        getter->deleteLater();
 
-        if (m_cancelled || reply->error() == QNetworkReply::OperationCanceledError) {
-            reply->deleteLater();
+        if (m_cancelled || netErr == QNetworkReply::OperationCanceledError) {
             setPhase(LaunchWorkflowPhase::Idle, "Cancelled", 0);
             return;
         }
-        if (reply->error() != QNetworkReply::NoError) {
-            const QString err = "Failed to download Minecraft version metadata: " + reply->errorString();
-            reply->deleteLater();
+        if (!ok) {
+            const QString err = "Failed to download Minecraft version metadata: " + errStr;
             failWorkflow("Metadata Download Failed", err, ProfileInstallState::Failed);
             return;
         }
-
-        const QByteArray payload = reply->readAll();
-        reply->deleteLater();
 
         // Verify SHA-1 against version_manifest_v2 if available
         if (!expectedSha1.isEmpty()) {
@@ -597,6 +602,9 @@ void MinecraftLauncherService::stepLoadOrFetchVersionJson() {
 
         stepLoadOrFetchLoaderMetadata();
     });
+    NetworkRetryConfig retryCfg;
+    retryCfg.transferTimeoutMs = 20000;
+    getter->start(req, QString("Minecraft %1 version metadata").arg(verId), retryCfg);
 }
 
 void MinecraftLauncherService::stepLoadOrFetchLoaderMetadata() {
@@ -736,30 +744,34 @@ void MinecraftLauncherService::stepLoadOrFetchAssetIndex() {
     setPhase(LaunchWorkflowPhase::Checking, QString("Downloading asset index %1...").arg(ai.id), 15);
 
     QNetworkRequest req((QUrl(ai.url)));
-    req.setTransferTimeout(20000);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.3");
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.4");
 
-    m_metaReply = m_nam.get(req);
-    connect(m_metaReply, &QNetworkReply::finished, this, [this, ai, indexPath]() {
-        QNetworkReply* reply = m_metaReply;
-        m_metaReply = nullptr;
-        if (!reply) return;
+    if (m_metaGet) {
+        m_metaGet->cancel();
+        m_metaGet->deleteLater();
+    }
+    auto* getter = new RetryingHttpGet(&m_nam, this);
+    m_metaGet = getter;
+    connect(getter, &RetryingHttpGet::retryScheduled, this, [this](int, int, int, const QString& status) {
+        if (m_cancelled) return;
+        setPhase(LaunchWorkflowPhase::Checking, status, 15);
+        emit logMessage(LogSeverity::Warning, "Metadata", status);
+    });
+    connect(getter, &RetryingHttpGet::finished, this,
+            [this, getter, ai, indexPath](bool ok, const QByteArray& payload, int, QNetworkReply::NetworkError netErr, const QString& errStr) {
+        if (m_metaGet == getter) m_metaGet = nullptr;
+        getter->deleteLater();
 
-        if (m_cancelled || reply->error() == QNetworkReply::OperationCanceledError) {
-            reply->deleteLater();
+        if (m_cancelled || netErr == QNetworkReply::OperationCanceledError) {
             setPhase(LaunchWorkflowPhase::Idle, "Cancelled", 0);
             return;
         }
-        if (reply->error() != QNetworkReply::NoError) {
-            const QString err = "Failed to download asset index: " + reply->errorString();
-            reply->deleteLater();
+        if (!ok) {
+            const QString err = "Failed to download asset index: " + errStr;
             failWorkflow("Asset Index Download Failed", err, ProfileInstallState::Failed);
             return;
         }
-
-        const QByteArray payload = reply->readAll();
-        reply->deleteLater();
 
         if (!ai.sha1.isEmpty()) {
             const QString actualSha = QString::fromLatin1(
@@ -789,6 +801,9 @@ void MinecraftLauncherService::stepLoadOrFetchAssetIndex() {
         m_activeAssetIndex = parsedIdx;
         stepVerifyAndDownloadFiles();
     });
+    NetworkRetryConfig retryCfg;
+    retryCfg.transferTimeoutMs = 20000;
+    getter->start(req, QString("Asset index %1").arg(ai.id), retryCfg);
 }
 
 void MinecraftLauncherService::stepVerifyAndDownloadFiles() {
@@ -1005,10 +1020,11 @@ void MinecraftLauncherService::stepPrepareAndLaunch() {
     buildIn.quickPlaySingleplayer = m_pendingQuickPlaySingleplayer;
     m_pendingQuickPlaySingleplayer.clear();
 
-    // Experimental Vanilla Skin Support (v0.5.3): local loopback session & texture service.
+    // Experimental Vanilla Skin Support (v0.5.4): local loopback session & texture service.
     // Runs strictly when opt-in setting is enabled for a Vanilla profile with an explicit local skin.
     // Zero shared JAR edits, zero mod loaders, zero bytecode injection, zero external uploads.
     if (m_activeProfileCopy.loader == LoaderType::Vanilla &&
+        m_activeEffectiveConfig.accountType == AccountType::Local &&
         m_settings && m_settings->experimentalVanillaSkins &&
         m_activeProfileCopy.customSkinMode != CustomSkinProfileMode::Disabled &&
         m_skinService && m_accounts) {
@@ -1346,14 +1362,14 @@ void MinecraftLauncherService::confirmGameReady() {
 }
 
 void MinecraftLauncherService::cancelActiveOperation() {
-    if (!isBusy() && !m_metaReply && !m_downloader.isRunning()) return;
+    if (!isBusy() && !m_metaGet && !m_downloader.isRunning()) return;
     m_cancelled = true;
     m_readinessFallbackTimer.stop();
-    if (m_metaReply) {
-        QNetworkReply* r = m_metaReply;
-        m_metaReply = nullptr;
-        r->abort();
-        r->deleteLater();
+    if (m_metaGet) {
+        RetryingHttpGet* g = m_metaGet;
+        m_metaGet = nullptr;
+        g->cancel();
+        g->deleteLater();
     }
     if (m_loaderMeta) {
         m_loaderMeta->cancelPendingOverlayRequest();

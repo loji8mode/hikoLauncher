@@ -217,11 +217,11 @@ bool ServerInstallerService::startInstall(const QString& serverId,
 void ServerInstallerService::cancelInstall() {
     if (!m_busy) return;
     m_cancelled = true;
-    if (m_metaReply) {
-        QNetworkReply* r = m_metaReply;
-        m_metaReply = nullptr;
-        r->abort();
-        r->deleteLater();
+    if (m_metaGet) {
+        RetryingHttpGet* g = m_metaGet;
+        m_metaGet = nullptr;
+        g->cancel();
+        g->deleteLater();
     }
     if (m_downloader.isRunning()) {
         m_downloader.cancel();
@@ -284,20 +284,29 @@ void ServerInstallerService::stepFetchMojangVersionJson() {
 
     emitProgress(6, "Fetching official Mojang server metadata...");
     QNetworkRequest req{QUrl(entry->url)};
-    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.3");
-    req.setTransferTimeout(25000);
-    m_metaReply = m_nam.get(req);
-    connect(m_metaReply, &QNetworkReply::finished, this, [this, jsonPath, handleJson]() {
-        QNetworkReply* reply = m_metaReply;
-        m_metaReply = nullptr;
-        if (!reply) return;
-        reply->deleteLater();
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.4");
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+
+    if (m_metaGet) {
+        m_metaGet->cancel();
+        m_metaGet->deleteLater();
+    }
+    auto* getter = new RetryingHttpGet(&m_nam, this);
+    m_metaGet = getter;
+    connect(getter, &RetryingHttpGet::retryScheduled, this, [this](int, int, int, const QString& status) {
         if (m_cancelled) return;
-        if (reply->error() != QNetworkReply::NoError) {
-            finalizeFailure("Failed downloading official Mojang version metadata: " + reply->errorString());
+        emitProgress(6, status);
+        emit logMessage(LogSeverity::Warning, "ServerInstall", status);
+    });
+    connect(getter, &RetryingHttpGet::finished, this,
+            [this, getter, jsonPath, handleJson](bool ok, const QByteArray& raw, int, QNetworkReply::NetworkError netErr, const QString& errStr) {
+        if (m_metaGet == getter) m_metaGet = nullptr;
+        getter->deleteLater();
+        if (m_cancelled || netErr == QNetworkReply::OperationCanceledError) return;
+        if (!ok) {
+            finalizeFailure("Failed downloading official Mojang version metadata: " + errStr);
             return;
         }
-        const QByteArray raw = reply->readAll();
         QDir().mkpath(QFileInfo(jsonPath).absolutePath());
         QSaveFile sf(jsonPath);
         if (sf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
@@ -306,6 +315,10 @@ void ServerInstallerService::stepFetchMojangVersionJson() {
         }
         handleJson(raw);
     });
+
+    NetworkRetryConfig retryCfg;
+    retryCfg.transferTimeoutMs = 25000;
+    getter->start(req, QString("Minecraft %1 server metadata").arg(mcVer), retryCfg);
 }
 
 void ServerInstallerService::stepInstallVanilla() {

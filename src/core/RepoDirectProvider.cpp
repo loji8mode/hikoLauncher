@@ -14,7 +14,7 @@ namespace hiko {
 
 namespace {
 
-constexpr const char* kUserAgent = "hikoLauncher/0.5.3 (Linux; Qt6)";
+constexpr const char* kUserAgent = "hikoLauncher/0.5.4 (Linux; Qt6)";
 constexpr qint64 kRepoDetailsTtlMs = 20LL * 60LL * 1000LL;
 constexpr qint64 kRepoReleasesTtlMs = 10LL * 60LL * 1000LL;
 

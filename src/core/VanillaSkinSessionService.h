@@ -53,6 +53,10 @@ public:
     quint16 port() const { return m_server ? m_server->serverPort() : 0; }
     QString baseUrl() const;
 
+    // Security policy: loopback multiplayer join/hasJoined is DISABLED by default (fail-closed §11).
+    void setAllowLoopbackMultiplayerJoin(bool allow) { m_allowLoopbackJoin = allow; }
+    bool allowLoopbackMultiplayerJoin() const { return m_allowLoopbackJoin; }
+
     // Register or update a local player's custom skin (Classic or Slim).
     // Returns the texture SHA-256 hex digest (empty on invalid input).
     QString registerPlayerSkin(const QString& offlineUuid,
@@ -62,11 +66,15 @@ public:
                                bool useLocalTextureUrl);
     void unregisterPlayer(const QString& offlineUuid);
     void clearAllPlayers();
+    int registeredPlayerCount() const { return m_playersByUuid.size(); }
+    int cachedTextureCount() const { return m_texturesBySha256.size(); }
 
     // Pure deterministic helpers (unit-tested directly)
     static bool usesAuthlibDiscoveryProtocol(const VersionPackageMetadata& versionMeta);
     static QStringList buildJvmArguments(quint16 loopbackPort, bool useDiscoveryProtocol);
     static QString normalizeUndashedUuid(const QString& uuid);
+    static bool isStrictSha256Hex(const QString& s);
+    static bool isAllowedLoopbackHostHeader(const QByteArray& hostHeader, quint16 expectedPort);
 
     // Exact Guava Hashing.sha1().hashUnencodedChars(input).toString() (UTF-16LE SHA-1 lowercase hex),
     // matching Minecraft SkinManager$TextureCache filename hashing across 1.20.2–26.3+.
@@ -95,7 +103,13 @@ private slots:
     void onNewConnection();
 
 private:
+    struct PendingJoinRecord {
+        QString serverId;
+        qint64 createdAtMs = 0;
+    };
+
     bool ensureRsaKeypair(QString* errorOut);
+    void pruneOrphanedTextures();
     void handleHttpRequest(QTcpSocket* sock, const QByteArray& rawRequest);
     void sendHttpResponse(QTcpSocket* sock,
                           int statusCode,
@@ -106,11 +120,13 @@ private:
     std::unique_ptr<QTcpServer> m_server;
     evp_pkey_st* m_rsaKey = nullptr;
     QString m_publicKeySpkiBase64;
+    bool m_allowLoopbackJoin = false;
+    int m_activeConnections = 0;
 
     QHash<QString, VanillaSkinRegistration> m_playersByUuid;     // undashed lowercase uuid -> registration
     QHash<QString, QString> m_uuidByLowerUsername;               // lowercase username -> undashed uuid
     QHash<QString, QByteArray> m_texturesBySha256;               // sha256 -> PNG bytes
-    QHash<QString, QString> m_joinedServerByLowerUsername;       // lowercase username -> last serverId
+    QHash<QString, PendingJoinRecord> m_joinedServerByLowerUsername; // single-use expiring loopback join records
 };
 
 } // namespace hiko

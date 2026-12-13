@@ -561,7 +561,7 @@ bool PresetService::exportPreset(const QString& presetId, const QString& destZip
     QJsonObject root;
     root.insert("format", "hikoLauncher.preset");
     root.insert("formatVersion", 1);
-    root.insert("exportedBy", "hikoLauncher/0.5.3");
+    root.insert("exportedBy", "hikoLauncher/0.5.4");
     root.insert("exportedAt", QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
     root.insert("name", p->name);
     root.insert("description", p->description);
@@ -788,6 +788,40 @@ DependencyResolutionRequest PresetService::buildDependencyRequest(const ContentP
     return req;
 }
 
+bool PresetService::looksLikeOpaqueProjectId(const QString& displayName, const QString& projectId) {
+    const QString dn = displayName.trimmed();
+    const QString pid = projectId.trimmed();
+    if (dn.isEmpty()) return true;
+    if (!pid.isEmpty() && dn.compare(pid, Qt::CaseInsensitive) == 0) return true;
+    // Detect unformatted Modrinth 8-char base62 IDs (e.g. AANobbMI, gvQqBUqZ) when displayName has no spaces
+    if (dn.size() == 8 && !dn.contains(' ') && !dn.contains('-') && !dn.contains('_')) {
+        bool hasUpper = false, hasLower = false, allAlnum = true;
+        for (QChar c : dn) {
+            if (!c.isLetterOrNumber()) { allAlnum = false; break; }
+            if (c.isUpper()) hasUpper = true;
+            if (c.isLower()) hasLower = true;
+        }
+        if (allAlnum && hasUpper && hasLower && !pid.isEmpty() && dn == pid) return true;
+    }
+    return false;
+}
+
+QString PresetService::cachedProjectTitle(const ProviderCache* cache, ProviderId providerId, const QString& projectId) {
+    if (!cache || projectId.trimmed().isEmpty()) return {};
+    const QString cleanId = projectId.trimmed();
+    if (providerId == ProviderId::Modrinth) {
+        const auto ce = cache->get("modrinth:project:" + cleanId);
+        if (ce.found && !ce.payload.isEmpty()) {
+            const QJsonObject o = QJsonDocument::fromJson(ce.payload).object();
+            const QString title = o.value("title").toString().trimmed();
+            if (!title.isEmpty() && !looksLikeOpaqueProjectId(title, cleanId)) {
+                return title;
+            }
+        }
+    }
+    return {};
+}
+
 PresetProfilePlan PresetService::evaluatePresetForProfile(const ContentPreset& preset,
                                                           const GameProfile& profile,
                                                           const ProfileContentSnapshot& installedSnapshot,
@@ -797,7 +831,8 @@ PresetProfilePlan PresetService::evaluatePresetForProfile(const ContentPreset& p
                                                           const QSet<QString>& excludedEntryIds,
                                                           const QSet<QString>& selectedOptionalDepKeys,
                                                           bool allowConfigOverwrite,
-                                                          ReleaseChannelMask globalDefaultChannels) {
+                                                          ReleaseChannelMask globalDefaultChannels,
+                                                          const QHash<QString, QString>& cachedTitlesByKey) {
     PresetProfilePlan plan;
     plan.profileId = profile.id;
     plan.profileName = profile.name;
@@ -849,8 +884,58 @@ PresetProfilePlan PresetService::evaluatePresetForProfile(const ContentPreset& p
     // 2. Pre-screen every entry independently so optional unavailable entries never block required ones!
     QSet<QString> solverExcluded = excludedEntryIds;
 
-    for (const auto& e : preset.entries) {
-        if (excludedEntryIds.contains(e.id)) continue;
+    auto resolveEntryTitle = [&](const PresetEntry& rawEntry) -> PresetEntry {
+        PresetEntry resolved = rawEntry;
+        if (!resolved.hasProviderIdentity || resolved.projectId.trimmed().isEmpty()) {
+            if (resolved.displayName.trimmed().isEmpty()) {
+                resolved.displayName = !resolved.fileName.isEmpty() ? resolved.fileName : resolved.configRelativePath;
+            }
+            return resolved;
+        }
+        const QString pKey = resolved.projectKey();
+        QString bestTitle;
+        if (const auto* cat = catalog.findByKey(pKey)) {
+            const QString cn = cat->project.name.trimmed();
+            if (!cn.isEmpty() && !looksLikeOpaqueProjectId(cn, resolved.projectId)) {
+                bestTitle = cn;
+            }
+        }
+        if (bestTitle.isEmpty()) {
+            const QString ct = cachedTitlesByKey.value(pKey).trimmed();
+            if (!ct.isEmpty() && !looksLikeOpaqueProjectId(ct, resolved.projectId)) {
+                bestTitle = ct;
+            }
+        }
+        if (bestTitle.isEmpty() && installedByProjKey.contains(pKey)) {
+            const QString iname = installedByProjKey.value(pKey).displayName.trimmed();
+            if (!iname.isEmpty() && !looksLikeOpaqueProjectId(iname, resolved.projectId)) {
+                bestTitle = iname;
+            }
+        }
+        if (!bestTitle.isEmpty()) {
+            resolved.displayName = bestTitle;
+        } else if (looksLikeOpaqueProjectId(resolved.displayName, resolved.projectId)) {
+            resolved.displayName = QString("%1 Project (%2)")
+                                       .arg(providerDisplayName(resolved.providerId), resolved.projectId);
+        }
+        return resolved;
+    };
+
+    for (const auto& rawEntry : preset.entries) {
+        const PresetEntry e = resolveEntryTitle(rawEntry);
+
+        // Keep user-excluded entries visible in the preview tree so they can be re-checked anytime,
+        // while excluding them from dependency solving & installation (§3, §4).
+        if (excludedEntryIds.contains(e.id)) {
+            PresetResolvedItem ri;
+            ri.entry = e;
+            ri.status = PresetItemPlanStatus::ExcludedByUser;
+            ri.included = false;
+            ri.blocksApplication = false;
+            ri.explanation = "Excluded by user — check this item to include it again.";
+            plan.items.push_back(std::move(ri));
+            continue;
+        }
 
         // 2a. Optional configuration file entry
         if (e.isConfigFile) {
@@ -1176,12 +1261,13 @@ PresetApplicationCoordinator::PresetApplicationCoordinator(PresetService* preset
             this, &PresetApplicationCoordinator::onCurrentProfileDepResolved);
 }
 
-void PresetApplicationCoordinator::resolveForProfiles(const ContentPreset& preset,
-                                                      const QStringList& profileIds,
-                                                      const QSet<QString>& excludedEntryIds,
-                                                      const QSet<QString>& selectedOptionalDepKeys,
-                                                      bool allowConfigOverwrite) {
+quint64 PresetApplicationCoordinator::resolveForProfiles(const ContentPreset& preset,
+                                                         const QStringList& profileIds,
+                                                         const QSet<QString>& excludedEntryIds,
+                                                         const QSet<QString>& selectedOptionalDepKeys,
+                                                         bool allowConfigOverwrite) {
     cancel();
+    ++m_generation;
     m_preset = preset;
     m_excludedEntryIds = excludedEntryIds;
     m_selectedOptDepKeys = selectedOptionalDepKeys;
@@ -1189,21 +1275,55 @@ void PresetApplicationCoordinator::resolveForProfiles(const ContentPreset& prese
     m_queue = profileIds;
     m_completedPlans.clear();
     m_running = true;
+    absorbCachedAndCatalogTitles(nullptr);
     startNextProfile();
+    return m_generation;
 }
 
 void PresetApplicationCoordinator::cancel() {
+    if (m_running) {
+        ++m_generation;
+    }
     m_running = false;
     m_queue.clear();
     m_currentProfileId.clear();
     if (m_depCoord) m_depCoord->cancel();
 }
 
+void PresetApplicationCoordinator::absorbCachedAndCatalogTitles(const DependencyCandidateCatalog* catalog) {
+    if (catalog) {
+        for (auto it = catalog->entries.constBegin(); it != catalog->entries.constEnd(); ++it) {
+            const QString title = it.value().project.name.trimmed();
+            if (!title.isEmpty() && !PresetService::looksLikeOpaqueProjectId(title, it.value().project.projectId)) {
+                m_resolvedTitlesByKey.insert(it.key(), title);
+            }
+        }
+    }
+    if (m_browser) {
+        const ProviderCache& cache = m_browser->cache();
+        for (const auto& e : m_preset.entries) {
+            if (!e.hasProviderIdentity || e.projectId.trimmed().isEmpty()) continue;
+            const QString key = e.projectKey();
+            if (m_resolvedTitlesByKey.contains(key)) continue;
+            const QString cached = PresetService::cachedProjectTitle(&cache, e.providerId, e.projectId);
+            if (!cached.isEmpty()) {
+                m_resolvedTitlesByKey.insert(key, cached);
+            }
+        }
+    }
+}
+
 void PresetApplicationCoordinator::startNextProfile() {
     if (!m_running) return;
     if (m_queue.isEmpty()) {
         m_running = false;
-        emit allPlansFinished(m_completedPlans);
+        const quint64 gen = m_generation;
+        const QVector<PresetProfilePlan> finished = m_completedPlans;
+        QMetaObject::invokeMethod(this, [this, gen, finished]() {
+            if (gen != m_generation) return;
+            emit allPlansFinished(finished);
+            emit allPlansFinishedWithGeneration(gen, finished);
+        }, Qt::QueuedConnection);
         return;
     }
 
@@ -1228,9 +1348,11 @@ void PresetApplicationCoordinator::startNextProfile() {
     if (req.targets.isEmpty()) {
         // No remote provider targets needed -> evaluate locally right away
         DependencyCandidateCatalog emptyCat;
+        absorbCachedAndCatalogTitles(nullptr);
         auto plan = PresetService::evaluatePresetForProfile(
             m_preset, *prof, snap, pins, emptyCat, m_paths,
-            m_excludedEntryIds, m_selectedOptDepKeys, m_allowConfigOverwrite, globalCh);
+            m_excludedEntryIds, m_selectedOptDepKeys, m_allowConfigOverwrite, globalCh,
+            m_resolvedTitlesByKey);
         m_completedPlans.push_back(plan);
         emit profilePlanReady(plan);
         startNextProfile();
@@ -1248,9 +1370,11 @@ void PresetApplicationCoordinator::onCurrentProfileDepResolved(const DependencyR
         const auto pins = m_updateService ? m_updateService->pinsForProfile(m_currentProfileId) : QVector<ContentPinRecord>{};
         const auto globalCh = m_updateService ? m_updateService->defaultAllowedChannels() : ReleaseChannelMask(ReleaseChannelFlag::Release);
 
+        absorbCachedAndCatalogTitles(&m_depCoord->catalog());
         auto plan = PresetService::evaluatePresetForProfile(
             m_preset, *prof, snap, pins, m_depCoord->catalog(), m_paths,
-            m_excludedEntryIds, m_selectedOptDepKeys, m_allowConfigOverwrite, globalCh);
+            m_excludedEntryIds, m_selectedOptDepKeys, m_allowConfigOverwrite, globalCh,
+            m_resolvedTitlesByKey);
         m_completedPlans.push_back(plan);
         emit profilePlanReady(plan);
     }

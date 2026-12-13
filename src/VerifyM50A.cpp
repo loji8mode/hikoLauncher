@@ -158,7 +158,7 @@ bool downloadCustomSkinLoaderToProfile(const QString& modsDir,
     QNetworkAccessManager nam;
     auto fetchWithTimeout = [&](const QUrl& u, int ms, QByteArray* out) -> bool {
         QNetworkRequest req(u);
-        req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.3 (https://github.com/loji8mode/hikoLauncher)");
+        req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.4 (https://github.com/loji8mode/hikoLauncher)");
         req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
         QNetworkReply* r = nam.get(req);
         QEventLoop l;

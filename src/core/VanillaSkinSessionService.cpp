@@ -1,4 +1,5 @@
 #include "VanillaSkinSessionService.h"
+#include "DataPaths.h"
 
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -11,6 +12,7 @@
 #include <QJsonObject>
 #include <QPointer>
 #include <QSaveFile>
+#include <QSet>
 #include <QTimer>
 #include <QUrl>
 #include <QUrlQuery>
@@ -24,10 +26,13 @@ namespace hiko {
 namespace {
 constexpr qint64 kMaxHttpRequestBytes = 16 * 1024;
 constexpr int kMaxPngBytes = 2 * 1024 * 1024;
+constexpr int kMaxConcurrentConnections = 32;
+constexpr int kMaxRegisteredPlayers = 64;
+constexpr qint64 kJoinRecordTtlMs = 30000;
 
 bool isValidPngHeader(const QByteArray& data) {
     static const QByteArray kSig("\x89PNG\r\n\x1a\n", 8);
-    return data.size() >= 24 && data.size() <= kMaxPngBytes && data.startsWith(kSig);
+    return data.size() >= 24 && data.size() <= kMaxPngBytes && data.startsWith(kSig) && data.contains("IEND");
 }
 } // namespace
 
@@ -114,6 +119,45 @@ QString VanillaSkinSessionService::normalizeUndashedUuid(const QString& uuid) {
     return clean;
 }
 
+bool VanillaSkinSessionService::isStrictSha256Hex(const QString& s) {
+    if (s.size() != 64) return false;
+    for (QChar c : s) {
+        const ushort u = c.unicode();
+        const bool isHex = (u >= '0' && u <= '9') || (u >= 'a' && u <= 'f');
+        if (!isHex) return false;
+    }
+    return true;
+}
+
+bool VanillaSkinSessionService::isAllowedLoopbackHostHeader(const QByteArray& hostHeader, quint16 expectedPort) {
+    const QString h = QString::fromLatin1(hostHeader).trimmed().toLower();
+    if (h.isEmpty()) return true; // HTTP/1.0 or unit test direct call
+    if (h == QStringLiteral("127.0.0.1") || h == QStringLiteral("localhost") || h == QStringLiteral("[::1]")) {
+        return true;
+    }
+    if (expectedPort > 0) {
+        const QString p = QString::number(expectedPort);
+        if (h == "127.0.0.1:" + p || h == "localhost:" + p || h == "[::1]:" + p) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void VanillaSkinSessionService::pruneOrphanedTextures() {
+    QSet<QString> referenced;
+    for (auto it = m_playersByUuid.constBegin(); it != m_playersByUuid.constEnd(); ++it) {
+        referenced.insert(it.value().textureSha256);
+    }
+    for (auto it = m_texturesBySha256.begin(); it != m_texturesBySha256.end();) {
+        if (!referenced.contains(it.key())) {
+            it = m_texturesBySha256.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
 QString VanillaSkinSessionService::registerPlayerSkin(const QString& offlineUuid,
                                                       const QString& username,
                                                       const QByteArray& pngBytes,
@@ -121,7 +165,10 @@ QString VanillaSkinSessionService::registerPlayerSkin(const QString& offlineUuid
                                                       bool useLocalTextureUrl) {
     const QString normUuid = normalizeUndashedUuid(offlineUuid);
     const QString cleanUser = username.trimmed();
-    if (normUuid.isEmpty() || cleanUser.isEmpty() || !isValidPngHeader(pngBytes)) {
+    if (normUuid.isEmpty() || cleanUser.isEmpty() || cleanUser.size() > 64 || !isValidPngHeader(pngBytes)) {
+        return {};
+    }
+    if (!m_playersByUuid.contains(normUuid) && m_playersByUuid.size() >= kMaxRegisteredPlayers) {
         return {};
     }
 
@@ -136,9 +183,16 @@ QString VanillaSkinSessionService::registerPlayerSkin(const QString& offlineUuid
     reg.model = model;
     reg.useLocalTextureUrl = useLocalTextureUrl;
 
+    // Clean up old username mapping if the same UUID changed display name
+    const auto existing = m_playersByUuid.constFind(normUuid);
+    if (existing != m_playersByUuid.constEnd()) {
+        m_uuidByLowerUsername.remove(existing->username.toLower());
+    }
+
     m_playersByUuid.insert(normUuid, reg);
     m_uuidByLowerUsername.insert(cleanUser.toLower(), normUuid);
     m_texturesBySha256.insert(sha256, pngBytes);
+    pruneOrphanedTextures();
     return sha256;
 }
 
@@ -150,6 +204,7 @@ void VanillaSkinSessionService::unregisterPlayer(const QString& offlineUuid) {
         m_uuidByLowerUsername.remove(it->username.toLower());
         m_joinedServerByLowerUsername.remove(it->username.toLower());
         m_playersByUuid.erase(it);
+        pruneOrphanedTextures();
     }
 }
 
@@ -213,20 +268,30 @@ bool VanillaSkinSessionService::prepopulateAssetSkinCache(const QString& assetsR
                                                           const QByteArray& pngBytes,
                                                           QString* writtenPathOut,
                                                           QString* errorOut) {
-    if (assetsRootDir.trimmed().isEmpty() || textureHash.trimmed().isEmpty() || !isValidPngHeader(pngBytes)) {
+    const QString cleanHash = textureHash.trimmed().toLower();
+    if (assetsRootDir.trimmed().isEmpty() || !isStrictSha256Hex(cleanHash) || !isValidPngHeader(pngBytes)) {
         if (errorOut) *errorOut = QStringLiteral("Invalid skin cache inputs.");
         return false;
     }
 
-    const QString cacheKey = guavaSha1UnencodedChars(textureHash);
+    const QString skinsRoot = QDir::cleanPath(assetsRootDir + "/skins");
+    const QString cacheKey = guavaSha1UnencodedChars(cleanHash);
     const QString prefix = cacheKey.size() > 2 ? cacheKey.left(2) : QStringLiteral("xx");
-    const QString subDir = QDir::cleanPath(assetsRootDir + "/skins/" + prefix);
-    if (!QDir().mkpath(subDir)) {
+    const QString subDir = QDir::cleanPath(skinsRoot + "/" + prefix);
+    if (!DataPaths::isPathStrictlyInside(skinsRoot, subDir) || !QDir().mkpath(subDir)) {
         if (errorOut) *errorOut = QString("Could not create local skin cache directory '%1'.").arg(subDir);
         return false;
     }
 
-    const QString dstPath = subDir + "/" + cacheKey;
+    const QString dstPath = QDir::cleanPath(subDir + "/" + cacheKey);
+    if (!DataPaths::isPathStrictlyInside(skinsRoot, dstPath)) {
+        if (errorOut) *errorOut = QStringLiteral("Skin cache path escaped skins root.");
+        return false;
+    }
+    if (QFileInfo(dstPath).isSymLink()) {
+        if (errorOut) *errorOut = QStringLiteral("Refusing to write skin cache over symbolic link.");
+        return false;
+    }
     // Skip rewrite if identical file already exists
     {
         QFile existing(dstPath);
@@ -251,6 +316,9 @@ bool VanillaSkinSessionService::prepopulateAssetSkinCache(const QString& assetsR
     return true;
 }
 
+// Security note (v0.5.4 audit): SHA1withRSA (EVP_sha1) is mandated strictly by Mojang's legacy
+// authlib profile-property wire format (MinecraftServicesKeyInfo / YggdrasilMinecraftSessionService).
+// It is NEVER used for modern security boundaries (updates use Ed25519+SHA-256; skin sync uses HMAC-SHA256).
 QByteArray VanillaSkinSessionService::signBase64PropertySha1Rsa(const QByteArray& base64Value) const {
     if (!m_rsaKey) return {};
     EVP_MD_CTX* ctx = EVP_MD_CTX_new();
@@ -391,6 +459,14 @@ void VanillaSkinSessionService::onNewConnection() {
         QTcpSocket* sock = m_server->nextPendingConnection();
         if (!sock) continue;
 
+        // Defense-in-depth: strictly enforce loopback peers & cap concurrent sockets (§11)
+        if (!sock->peerAddress().isLoopback() || m_activeConnections >= kMaxConcurrentConnections) {
+            sock->abort();
+            sock->deleteLater();
+            continue;
+        }
+        ++m_activeConnections;
+
         auto buffer = std::make_shared<QByteArray>();
         auto handled = std::make_shared<bool>(false);
 
@@ -412,22 +488,46 @@ void VanillaSkinSessionService::onNewConnection() {
             const int hdrEnd = buffer->indexOf("\r\n\r\n");
             if (hdrEnd < 0) return;
 
-            // Check optional Content-Length for POST bodies
+            // Validate Content-Length & reject Transfer-Encoding (HTTP request smuggling defense)
             int contentLen = 0;
+            bool hasContentLen = false;
             const QByteArray hdrBlock = buffer->left(hdrEnd);
             for (const QByteArray& line : hdrBlock.split('\n')) {
                 const QByteArray lower = line.trimmed().toLower();
+                if (lower.startsWith("transfer-encoding:")) {
+                    *handled = true;
+                    sendHttpResponse(sock, 400, "Bad Request", "text/plain", "Unsupported Transfer-Encoding");
+                    return;
+                }
                 if (lower.startsWith("content-length:")) {
-                    contentLen = qBound(0, lower.mid(15).trimmed().toInt(), static_cast<int>(kMaxHttpRequestBytes));
+                    if (hasContentLen) {
+                        *handled = true;
+                        sendHttpResponse(sock, 400, "Bad Request", "text/plain", "Duplicate Content-Length");
+                        return;
+                    }
+                    hasContentLen = true;
+                    bool okLen = false;
+                    const qint64 parsedLen = lower.mid(15).trimmed().toLongLong(&okLen);
+                    if (!okLen || parsedLen < 0 || parsedLen > kMaxHttpRequestBytes - (hdrEnd + 4)) {
+                        *handled = true;
+                        sendHttpResponse(sock, parsedLen > kMaxHttpRequestBytes ? 413 : 400,
+                                         parsedLen > kMaxHttpRequestBytes ? "Payload Too Large" : "Bad Request",
+                                         "text/plain", "Invalid Content-Length");
+                        return;
+                    }
+                    contentLen = static_cast<int>(parsedLen);
                 }
             }
             if (buffer->size() < hdrEnd + 4 + contentLen) return;
 
             *handled = true;
-            handleHttpRequest(sock, *buffer);
+            handleHttpRequest(sock, buffer->left(hdrEnd + 4 + contentLen));
         });
 
-        connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+        connect(sock, &QTcpSocket::disconnected, this, [this, sock]() {
+            if (m_activeConnections > 0) --m_activeConnections;
+            sock->deleteLater();
+        });
     }
 }
 
@@ -435,6 +535,18 @@ void VanillaSkinSessionService::handleHttpRequest(QTcpSocket* sock, const QByteA
     const int hdrEnd = rawRequest.indexOf("\r\n\r\n");
     const QByteArray hdrBlock = hdrEnd >= 0 ? rawRequest.left(hdrEnd) : rawRequest;
     const QByteArray body = hdrEnd >= 0 ? rawRequest.mid(hdrEnd + 4) : QByteArray();
+
+    // Enforce loopback Host header to defeat browser DNS-rebinding attacks (§11)
+    for (const QByteArray& line : hdrBlock.split('\n')) {
+        const QByteArray trimmed = line.trimmed();
+        if (trimmed.toLower().startsWith("host:")) {
+            const QByteArray hostVal = trimmed.mid(5).trimmed();
+            if (!isAllowedLoopbackHostHeader(hostVal, port())) {
+                sendHttpResponse(sock, 403, "Forbidden", "text/plain", "Invalid Host header");
+                return;
+            }
+        }
+    }
 
     const int firstLineEnd = hdrBlock.indexOf('\n');
     const QByteArray reqLine = (firstLineEnd >= 0 ? hdrBlock.left(firstLineEnd) : hdrBlock).trimmed();
@@ -445,7 +557,17 @@ void VanillaSkinSessionService::handleHttpRequest(QTcpSocket* sock, const QByteA
     }
 
     const QString method = QString::fromLatin1(parts[0]).toUpper();
-    const QUrl url(QString::fromLatin1(parts[1]));
+    if (method != "GET" && method != "POST") {
+        sendHttpResponse(sock, 405, "Method Not Allowed", "text/plain", "Method not allowed");
+        return;
+    }
+    const QByteArray rawTarget = parts[1];
+    if (rawTarget.contains('\0') || rawTarget.contains("..") || !rawTarget.startsWith('/')) {
+        sendHttpResponse(sock, 400, "Bad Request", "text/plain", "Invalid request target");
+        return;
+    }
+
+    const QUrl url(QString::fromLatin1(rawTarget));
     const QString path = url.path();
     const QUrlQuery query(url);
     emit logMessage(LogSeverity::Info, "VanillaSkins",
@@ -467,6 +589,10 @@ void VanillaSkinSessionService::handleHttpRequest(QTcpSocket* sock, const QByteA
     if (method == "GET" && path.startsWith("/session/minecraft/profile/")) {
         const QString rawId = path.mid(QStringLiteral("/session/minecraft/profile/").size());
         const QString normUuid = normalizeUndashedUuid(rawId);
+        if (normUuid.isEmpty()) {
+            sendHttpResponse(sock, 400, "Bad Request", "text/plain", "Invalid UUID");
+            return;
+        }
         const auto it = m_playersByUuid.constFind(normUuid);
         if (it != m_playersByUuid.constEnd()) {
             sendHttpResponse(sock, 200, "OK", "application/json", buildProfileResponseJson(it.value()));
@@ -476,9 +602,13 @@ void VanillaSkinSessionService::handleHttpRequest(QTcpSocket* sock, const QByteA
         return;
     }
 
-    // 4. Local texture PNG (/textures/<sha256>)
+    // 4. Local texture PNG (/textures/<strict-sha256-hex>) — strictly memory-backed, never touches filesystem (§11)
     if (method == "GET" && path.startsWith("/textures/")) {
         const QString hash = path.mid(QStringLiteral("/textures/").size()).trimmed().toLower();
+        if (!isStrictSha256Hex(hash)) {
+            sendHttpResponse(sock, 400, "Bad Request", "text/plain", "Invalid texture hash");
+            return;
+        }
         const auto it = m_texturesBySha256.constFind(hash);
         if (it != m_texturesBySha256.constEnd()) {
             sendHttpResponse(sock, 200, "OK", "image/png", it.value());
@@ -488,29 +618,52 @@ void VanillaSkinSessionService::handleHttpRequest(QTcpSocket* sock, const QByteA
         return;
     }
 
-    // 5. Local join/hasJoined for local Vanilla dedicated server testing
+    // 5. Loopback join/hasJoined — disabled by default in production singleplayer launches (fail-closed §11)
     if (method == "POST" && path == "/session/minecraft/join") {
+        if (!m_allowLoopbackJoin) {
+            sendHttpResponse(sock, 403, "Forbidden", "application/json",
+                             "{\"error\":\"Local Vanilla skin session is singleplayer-only\"}");
+            return;
+        }
         const QJsonObject obj = QJsonDocument::fromJson(body).object();
+        const QString accessTok = obj.value("accessToken").toString().trimmed();
+        // Defense-in-depth: refuse real/non-offline access tokens (§11)
+        if (!accessTok.isEmpty() && accessTok != QStringLiteral("0")) {
+            sendHttpResponse(sock, 403, "Forbidden", "application/json",
+                             "{\"error\":\"Authenticated credentials are not accepted by local skin session\"}");
+            return;
+        }
         const QString selProf = normalizeUndashedUuid(obj.value("selectedProfile").toString());
-        const QString serverId = obj.value("serverId").toString();
+        const QString serverId = obj.value("serverId").toString().trimmed();
         const auto it = m_playersByUuid.constFind(selProf);
-        if (it != m_playersByUuid.constEnd() && !serverId.isEmpty()) {
-            m_joinedServerByLowerUsername.insert(it->username.toLower(), serverId);
+        if (it != m_playersByUuid.constEnd() && !serverId.isEmpty() && serverId.size() <= 128) {
+            m_joinedServerByLowerUsername.insert(
+                it->username.toLower(),
+                PendingJoinRecord{serverId, QDateTime::currentMSecsSinceEpoch()});
         }
         sendHttpResponse(sock, 204, "No Content", "application/json", {});
         return;
     }
 
     if (method == "GET" && path == "/session/minecraft/hasJoined") {
+        if (!m_allowLoopbackJoin) {
+            sendHttpResponse(sock, 204, "No Content", "application/json", {});
+            return;
+        }
         const QString uname = query.queryItemValue("username").trimmed().toLower();
         const QString sid = query.queryItemValue("serverId").trimmed();
+        const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
         const auto uIt = m_uuidByLowerUsername.constFind(uname);
-        if (uIt != m_uuidByLowerUsername.constEnd() &&
-            m_joinedServerByLowerUsername.value(uname) == sid) {
-            const auto pIt = m_playersByUuid.constFind(uIt.value());
-            if (pIt != m_playersByUuid.constEnd()) {
-                sendHttpResponse(sock, 200, "OK", "application/json", buildProfileResponseJson(pIt.value()));
-                return;
+        const auto jIt = m_joinedServerByLowerUsername.find(uname);
+        if (uIt != m_uuidByLowerUsername.constEnd() && jIt != m_joinedServerByLowerUsername.end()) {
+            const PendingJoinRecord rec = jIt.value();
+            m_joinedServerByLowerUsername.erase(jIt); // Single-use join record!
+            if (rec.serverId == sid && (nowMs - rec.createdAtMs) <= kJoinRecordTtlMs) {
+                const auto pIt = m_playersByUuid.constFind(uIt.value());
+                if (pIt != m_playersByUuid.constEnd()) {
+                    sendHttpResponse(sock, 200, "OK", "application/json", buildProfileResponseJson(pIt.value()));
+                    return;
+                }
             }
         }
         sendHttpResponse(sock, 204, "No Content", "application/json", {});

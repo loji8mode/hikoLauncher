@@ -630,6 +630,7 @@ void runVerifyVanillaSkins(QApplication& app,
 
         // Start ONE shared loopback VanillaSkinSessionService with both players registered
         hiko::VanillaSkinSessionService mpSession;
+        mpSession.setAllowLoopbackMultiplayerJoin(true);
         QObject::connect(&mpSession, &hiko::VanillaSkinSessionService::logMessage,
                          &app, [&](hiko::LogSeverity, const QString& cat, const QString& m) {
                              logV(reportPath, QString("[MP-%1] %2").arg(cat, m));

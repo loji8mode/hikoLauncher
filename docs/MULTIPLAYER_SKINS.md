@@ -25,21 +25,27 @@ All four target modded Minecraft environments were live-verified in Milestone 5.
   5. **Secret-Free Server Invitations:** Server invitation cards never embed tokens or secrets.
 - **Offline-Mode Identity Honesty:** For offline-mode servers (`online-mode=false`), cosmetic skin registration is explicitly distinguished from Mojang/Microsoft authentication — an offline username does not cryptographically prove a player's Minecraft account identity.
 
-## Experimental Vanilla Skin Support (v0.5.3)
+## Experimental Vanilla Skin Support (v0.5.3 — Hardened in v0.5.4)
 
-Starting in **v0.5.3**, the opt-in **Settings → Accounts → Experimental Vanilla Skin Support** toggle (default **Off**) is backed by a real loopback-only (`127.0.0.1`, ephemeral port) local `authlib` session & texture service ([`VanillaSkinSessionService`](../src/core/VanillaSkinSessionService.h)):
+Starting in **v0.5.3** and security-hardened in **v0.5.4**, the opt-in **Settings → Accounts → Experimental Vanilla Skin Support** toggle (default **Off**) is backed by a real loopback-only (`127.0.0.1`, ephemeral port) local `authlib` session & texture service ([`VanillaSkinSessionService`](../src/core/VanillaSkinSessionService.h)):
 
 - **How it works (zero JAR edits, zero mod loaders, zero external uploads):**
-  - Generates an ephemeral in-memory **RSA-2048** keypair (`EVP_RSA_gen(2048)`) served via `GET /publickeys` and signs Base64 `textures` properties with `SHA1withRSA`.
+  - Generates an ephemeral in-memory **RSA-2048** keypair (`EVP_RSA_gen(2048)`) served via `GET /publickeys` and signs Base64 `textures` properties with `SHA1withRSA` (**strictly for Mojang legacy `authlib` protocol compatibility**; modern hikoLauncher features use Ed25519 / HMAC-SHA256).
   - **Minecraft `26.x+` (`authlib 10+`):** Passes `-Dminecraft.api.discovery.host=http://127.0.0.1:<port>/discovery` using Mojang's built-in `MinecraftServicesDiscoveryService` (with loopback `validUris`).
   - **Minecraft `1.20`–`1.21.x` (`authlib 6.x`):** Passes `-Dminecraft.api.env=custom` + loopback host properties and pre-populates `<assetsDir>/skins/<guavaSha1[0..2]>/<guavaSha1>` (Guava `Hashing.sha1().hashUnencodedChars`, UTF-16LE SHA-1) so Vanilla's `SkinTextureDownloader` reads the local PNG directly from disk without contacting Mojang servers.
+- **v0.5.4 Security Hardening Guarantees:**
+  - Strictly binds to `127.0.0.1` and verifies `peerAddress().isLoopback()`, enforces loopback-only `Host:` header validation (`403` on external hosts to block browser DNS rebinding), caps concurrent sockets (`32`) and registered players (`64`), rejects `Transfer-Encoding` & duplicate/invalid `Content-Length` (`400`/`413`), requires strict 64-hex SHA-256 texture IDs (`400`) inside a non-symlink canonical texture directory, prunes orphaned textures automatically, and defaults `join`/`hasJoined` to **fail-closed (`403`/`204`)**.
+  - Official/non-local accounts (`accountType != AccountType::Local`) unconditionally strip `-Dminecraft.api.*` JVM properties and never contact the local service.
+  - Ephemeral RSA keys are held in process memory only, never persisted to disk, and destroyed cleanly on launcher shutdown.
+- **Lifecycle Note (GUI Exit While Running):**
+  - When the launcher GUI exits completely while a Vanilla client is running (`detachRunningGameForGuiExit`), `VanillaSkinSessionService` shuts down cleanly and frees its keypair/port. Once Minecraft has already joined a world and cached its skin texture locally, the detached client continues rendering that custom skin smoothly; a client that has not yet loaded its initial profile before GUI exit falls back cleanly to the default skin.
 - **Verified In-Game Matrix (Genuine Minecraft F2 Screenshots):**
 
 | Scenario | Verified Result | Notes |
 |---|---|---|
-| **Local player in Vanilla Singleplayer (`26.3` & `1.21.4`)** | **Works (Classic 4px, Slim 3px, 3D outer layers, skin updates, disable-revert)** | Verified in native F5/F2 screenshots (`archives/screenshots-m5.3/`). Zero JAR edits, zero mods, keeps accounts/profiles/resource packs independent. |
+| **Local player in Vanilla Singleplayer (`26.4`, `26.3` & `1.21.4`)** | **Works (Classic 4px, Slim 3px, 3D outer layers, skin updates, disable-revert)** | Verified in native F5/F2 screenshots (`archives/screenshots-m5.4/v054_mc264_*.png` & `archives/screenshots-m5.3/`). Zero JAR edits, zero mods, keeps accounts/profiles/resource packs independent. |
 | **Local player on a standard `online-mode=false` Vanilla multiplayer server** | **Default skins shown** | Unmodified offline-mode Vanilla servers send empty `GameProfile` properties for every player, overriding local client profile properties on join. |
-| **Two hikoLauncher Vanilla clients on a shared-session `online-mode=true` Vanilla server** | **Works mutually (Classic & Slim verified on `26.3`)** | Requires both clients and the dedicated server to share the same `VanillaSkinSessionService` via `join`/`hasJoined` (`SESSION/verify`). Because hikoLauncher binds `VanillaSkinSessionService` strictly to `127.0.0.1` loopback by default for security, this is not enabled across LAN/ZeroTier automatically. |
+| **Cosmetic-only Vanilla multiplayer across LAN / ZeroTier** | **Not possible on unmodified Vanilla clients without compromising security** | Unmodified Vanilla clients trust only Mojang's hardcoded RSA public keys (or an authlib session server controlling authentication). Exposing an unauthenticated local session server to LAN/ZeroTier would conflate cosmetic skins with server authentication and is explicitly refused by hikoLauncher. Safe cosmetic-only multiplayer synchronization requires a client-side cosmetic loader (CustomSkinLoader on Fabric/Forge/NeoForge) paired with hikoLauncher's authenticated `ServerSkinSyncService`. |
 | **Unmodified Vanilla peer (not using hikoLauncher / custom authlib session)** | **Cannot see local custom skins** | Unmodified Vanilla clients trust only Mojang's hardcoded RSA public keys and `textures.minecraft.net`; hikoLauncher never forges Mojang signatures or uploads skins externally without consent. |
 
-- **Recommendation for Multiplayer:** For reliable, authenticated mutual multiplayer skin visibility across LAN/ZeroTier without external skin uploads, continue using **Fabric, Forge, or NeoForge** with **CustomSkinLoader** and hikoLauncher's hardened **`ServerSkinSyncService`**.
+- **Recommendation for Multiplayer:** For reliable, authenticated, cosmetic-only mutual multiplayer skin visibility across LAN/ZeroTier without weakening authentication or uploading skins externally, use **Fabric, Forge, or NeoForge** with **CustomSkinLoader** and hikoLauncher's hardened **`ServerSkinSyncService`** (verified across all 4 loaders).

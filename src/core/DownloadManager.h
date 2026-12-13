@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Models.h"
+#include "NetworkRetryPolicy.h"
 
 #include <QElapsedTimer>
 #include <QFile>
@@ -11,6 +12,7 @@
 #include <QQueue>
 #include <QSet>
 #include <QString>
+#include <QTimer>
 #include <QVector>
 
 namespace hiko {
@@ -22,7 +24,7 @@ struct DownloadRequest {
     QString expectedSha512;     // Optional 128-hex lowercase SHA-512
     qint64 expectedSize = -1;   // Optional expected byte size (-1 if unknown)
     QString label;
-    int maxRetries = 2;
+    int maxRetries = 3;
     QList<QPair<QByteArray, QByteArray>> customHeaders; // Never logged
 };
 
@@ -66,6 +68,8 @@ public:
 
     void setMaxConcurrent(int maxConcurrent);
     int maxConcurrent() const { return m_maxConcurrent; }
+    void setRetryConfig(const NetworkRetryConfig& cfg) { m_retryConfig = cfg; }
+    const NetworkRetryConfig& retryConfig() const { return m_retryConfig; }
     bool isRunning() const { return m_running; }
 
     // Deduplicates requests by destPath, skips already-valid files, and downloads missing/corrupt files asynchronously.
@@ -100,7 +104,9 @@ private:
 
     QQueue<DownloadRequest> m_pending;
     QVector<ActiveTransfer*> m_active;
+    QVector<QTimer*> m_retryTimers;
     QSet<QString> m_inFlightDestinations;
+    NetworkRetryConfig m_retryConfig;
 
     DownloadBatchProgress m_progress;
     qint64 m_completedNetworkBytes = 0;

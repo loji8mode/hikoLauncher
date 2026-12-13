@@ -9,6 +9,7 @@
 #include <QHeaderView>
 #include <QInputDialog>
 #include <QMessageBox>
+#include <QSignalBlocker>
 #include <QSplitter>
 #include <QUuid>
 #include <QVBoxLayout>
@@ -146,14 +147,61 @@ TemplateEditorDialog::TemplateEditorDialog(AppState* state,
     connect(cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
     connect(saveBtn, &QPushButton::clicked, this, &TemplateEditorDialog::onSaveClicked);
 
+    if (m_state && !m_state->isOfflineMode()) {
+        connect(&m_state->contentBrowserManager(), &ContentBrowserManager::projectDetailsFinished,
+                this, [this](ProviderId pid, const QString& projectId, const RemoteProjectDetails& det, const QString&) {
+            if (!det.loaded || det.summary.name.trimmed().isEmpty()) return;
+            const QString realTitle = det.summary.name.trimmed();
+            if (PresetService::looksLikeOpaqueProjectId(realTitle, projectId)) return;
+            for (int row = 0; row < m_working.entries.size(); ++row) {
+                auto& entry = m_working.entries[row];
+                if (entry.hasProviderIdentity && entry.providerId == pid && entry.projectId == projectId) {
+                    if (PresetService::looksLikeOpaqueProjectId(entry.displayName, entry.projectId)) {
+                        entry.displayName = realTitle;
+                    }
+                    if (auto* cell = m_entriesTable->item(row, 0)) {
+                        cell->setText(realTitle);
+                        cell->setToolTip(QString("%1\n%2 ID: %3")
+                                             .arg(realTitle, providerDisplayName(pid), projectId));
+                    }
+                }
+            }
+        });
+    }
+
     rebuildEntriesTable();
+
+    // Asynchronously resolve real Modrinth titles for any entries stored with opaque project IDs (§4)
+    if (m_state && !m_state->isOfflineMode()) {
+        for (const auto& e : m_working.entries) {
+            if (e.hasProviderIdentity && !e.projectId.isEmpty() &&
+                PresetService::looksLikeOpaqueProjectId(e.displayName, e.projectId)) {
+                m_state->contentBrowserManager().fetchProjectDetails(e.providerId, e.projectId, false);
+            }
+        }
+    }
 }
 
 void TemplateEditorDialog::rebuildEntriesTable() {
+    m_entriesTable->verticalHeader()->setDefaultSectionSize(38);
     m_entriesTable->setRowCount(m_working.entries.size());
+    int maxPolicyColWidth = 144;
     for (int i = 0; i < m_working.entries.size(); ++i) {
+        m_entriesTable->setRowHeight(i, 38);
         const auto& e = m_working.entries[i];
-        auto* nameIt = new QTableWidgetItem(e.displayName.isEmpty() ? e.fileName : e.displayName);
+        QString label = e.displayName.isEmpty() ? e.fileName : e.displayName;
+        if (e.hasProviderIdentity && !e.projectId.isEmpty() && PresetService::looksLikeOpaqueProjectId(label, e.projectId)) {
+            const QString cached = m_state
+                                       ? PresetService::cachedProjectTitle(&m_state->contentBrowserManager().cache(), e.providerId, e.projectId)
+                                       : QString();
+            label = !cached.isEmpty()
+                        ? cached
+                        : QString("%1 Project (%2)").arg(providerDisplayName(e.providerId), e.projectId);
+        }
+        auto* nameIt = new QTableWidgetItem(label);
+        if (e.hasProviderIdentity && !e.projectId.isEmpty()) {
+            nameIt->setToolTip(QString("%1\n%2 ID: %3").arg(label, providerDisplayName(e.providerId), e.projectId));
+        }
         nameIt->setData(Qt::UserRole, i);
         m_entriesTable->setItem(i, 0, nameIt);
 
@@ -178,6 +226,10 @@ void TemplateEditorDialog::rebuildEntriesTable() {
         polCombo->addItem("Exact", static_cast<int>(PresetVersionPolicy::ExactVersion));
         polCombo->setCurrentIndex(e.versionPolicy == PresetVersionPolicy::ExactVersion ? 1 : 0);
         polCombo->setEnabled(!e.isConfigFile && e.hasProviderIdentity);
+        polCombo->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+        polCombo->setStyleSheet("QComboBox { padding: 3px 10px; min-height: 24px; }");
+        polCombo->setMinimumWidth(132);
+        maxPolicyColWidth = qMax(maxPolicyColWidth, polCombo->sizeHint().width() + 18);
         connect(polCombo, &QComboBox::currentIndexChanged, this, [this, i, polCombo](int idx) {
             if (i >= 0 && i < m_working.entries.size()) {
                 m_working.entries[i].versionPolicy = static_cast<PresetVersionPolicy>(polCombo->itemData(idx).toInt());
@@ -187,6 +239,7 @@ void TemplateEditorDialog::rebuildEntriesTable() {
 
         auto* reqChk = new QCheckBox(e.required ? "Required" : "Optional", m_entriesTable);
         reqChk->setChecked(e.required);
+        reqChk->setStyleSheet("QCheckBox { padding-left: 6px; }");
         connect(reqChk, &QCheckBox::toggled, this, [this, i, reqChk](bool on) {
             if (i >= 0 && i < m_working.entries.size()) {
                 m_working.entries[i].required = on;
@@ -198,7 +251,7 @@ void TemplateEditorDialog::rebuildEntriesTable() {
     m_entriesTable->resizeColumnsToContents();
     m_entriesTable->setColumnWidth(0, 195);
     m_entriesTable->setColumnWidth(2, 165);
-    m_entriesTable->setColumnWidth(4, 108);
+    m_entriesTable->setColumnWidth(4, maxPolicyColWidth);
 }
 
 void TemplateEditorDialog::onAddFromProfileClicked() {
@@ -344,7 +397,7 @@ ApplyTemplatePreviewDialog::ApplyTemplatePreviewDialog(const ContentPreset& pres
                                                        QWidget* parent)
     : QDialog(parent), m_preset(preset), m_state(state) {
     setWindowTitle(QString("Apply Preset — %1").arg(preset.name));
-    resize(920, 650);
+    resize(1080, 680);
 
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(16, 14, 16, 14);
@@ -407,10 +460,10 @@ ApplyTemplatePreviewDialog::ApplyTemplatePreviewDialog(const ContentPreset& pres
     m_tree->setRootIsDecorated(true);
     m_tree->setAlternatingRowColors(true);
     m_tree->header()->setStretchLastSection(true);
-    m_tree->setColumnWidth(0, 210);
-    m_tree->setColumnWidth(1, 88);
-    m_tree->setColumnWidth(2, 145);
-    m_tree->setColumnWidth(3, 72);
+    m_tree->setColumnWidth(0, 225);
+    m_tree->setColumnWidth(1, 90);
+    m_tree->setColumnWidth(2, 108);
+    m_tree->setColumnWidth(3, 68);
     rl->addWidget(m_tree, 1);
 
     m_overwriteCfgChk = new QCheckBox("Allow overwriting existing configuration files (existing configs are preserved when unchecked)", rightWrap);
@@ -418,8 +471,8 @@ ApplyTemplatePreviewDialog::ApplyTemplatePreviewDialog(const ContentPreset& pres
     rl->addWidget(m_overwriteCfgChk);
 
     split->addWidget(rightWrap);
-    split->setStretchFactor(0, 3);
-    split->setStretchFactor(1, 8);
+    split->setStretchFactor(0, 2);
+    split->setStretchFactor(1, 9);
     root->addWidget(split, 1);
 
     m_progress = new QProgressBar(this);
@@ -450,17 +503,23 @@ ApplyTemplatePreviewDialog::ApplyTemplatePreviewDialog(const ContentPreset& pres
             &m_state->contentBrowserManager(), &m_state->dataPaths(), this);
         connect(m_coordinator, &PresetApplicationCoordinator::resolutionProgress,
                 this, &ApplyTemplatePreviewDialog::onResolutionProgress);
-        connect(m_coordinator, &PresetApplicationCoordinator::allPlansFinished,
-                this, &ApplyTemplatePreviewDialog::onAllPlansFinished);
+        connect(m_coordinator, &PresetApplicationCoordinator::allPlansFinishedWithGeneration,
+                this, &ApplyTemplatePreviewDialog::onAllPlansFinishedWithGeneration);
         connect(&m_state->contentTransactionService(), &ContentTransactionService::transactionProgress,
                 this, &ApplyTemplatePreviewDialog::onTransactionProgress);
         connect(&m_state->contentTransactionService(), &ContentTransactionService::transactionFinished,
                 this, &ApplyTemplatePreviewDialog::onTransactionFinished);
     }
 
+    // Coalescing deferred timer: NEVER destroy QTreeWidgetItems synchronously inside itemChanged! (§2-§3)
+    m_recalcTimer = new QTimer(this);
+    m_recalcTimer->setSingleShot(true);
+    m_recalcTimer->setInterval(25);
+    connect(m_recalcTimer, &QTimer::timeout, this, &ApplyTemplatePreviewDialog::startResolution);
+
     connect(m_profileCheckList, &QListWidget::itemChanged, this, &ApplyTemplatePreviewDialog::onTargetListChanged);
     connect(m_tree, &QTreeWidget::itemChanged, this, &ApplyTemplatePreviewDialog::onPreviewTreeChanged);
-    connect(m_overwriteCfgChk, &QCheckBox::toggled, this, [this](bool) { startResolution(); });
+    connect(m_overwriteCfgChk, &QCheckBox::toggled, this, [this](bool) { scheduleResolution(); });
     connect(m_recalcBtn, &QPushButton::clicked, this, &ApplyTemplatePreviewDialog::onRecalculateClicked);
     connect(m_applyBtn, &QPushButton::clicked, this, &ApplyTemplatePreviewDialog::onApplyClicked);
     connect(m_cancelBtn, &QPushButton::clicked, this, [this]() {
@@ -471,11 +530,17 @@ ApplyTemplatePreviewDialog::ApplyTemplatePreviewDialog(const ContentPreset& pres
         }
     });
 
-    startResolution();
+    scheduleResolution();
 }
 
 ApplyTemplatePreviewDialog::~ApplyTemplatePreviewDialog() {
+    if (m_recalcTimer) m_recalcTimer->stop();
     if (m_coordinator) m_coordinator->cancel();
+}
+
+bool ApplyTemplatePreviewDialog::isRecalculating() const {
+    return (m_recalcTimer && m_recalcTimer->isActive())
+           || (m_coordinator && m_coordinator->isRunning());
 }
 
 QStringList ApplyTemplatePreviewDialog::checkedProfileIds() const {
@@ -490,24 +555,44 @@ QStringList ApplyTemplatePreviewDialog::checkedProfileIds() const {
 }
 
 void ApplyTemplatePreviewDialog::onTargetListChanged(QListWidgetItem*) {
-    if (!m_applying) startResolution();
+    if (m_rebuilding || m_applying) return;
+    scheduleResolution();
 }
 
 void ApplyTemplatePreviewDialog::onRecalculateClicked() {
-    startResolution();
+    if (m_applying) return;
+    scheduleResolution();
+}
+
+void ApplyTemplatePreviewDialog::scheduleResolution() {
+    if (m_applying) return;
+    // Immediately invalidate stale plans & prevent Apply while recalculation is queued/pending (§3, §4)
+    m_plansReady = false;
+    m_applyBtn->setEnabled(false);
+    if (m_coordinator) m_coordinator->cancel();
+    ++m_expectedGeneration;
+    m_statusLbl->setText("Recalculating preset plan...");
+    if (m_recalcTimer) {
+        m_recalcTimer->start();
+    }
 }
 
 void ApplyTemplatePreviewDialog::startResolution() {
-    if (!m_coordinator) return;
+    if (!m_coordinator || m_applying) return;
     const QStringList pids = checkedProfileIds();
     m_plansReady = false;
     m_plans.clear();
     m_applyBtn->setEnabled(false);
-    m_tree->clear();
 
     if (pids.isEmpty()) {
+        m_rebuilding = true;
+        m_tree->clear();
+        m_rebuilding = false;
+        m_progress->setVisible(false);
         m_summaryLbl->setText("Select at least one destination profile on the left.");
         m_summaryLbl->setStyleSheet("");
+        m_sizeLbl->clear();
+        m_statusLbl->setText("No destination profiles selected.");
         return;
     }
 
@@ -515,14 +600,19 @@ void ApplyTemplatePreviewDialog::startResolution() {
     m_summaryLbl->setStyleSheet("");
     m_progress->setVisible(true);
     m_progress->setRange(0, 0);
-    m_coordinator->resolveForProfiles(m_preset, pids, m_excludedEntryIds, m_selectedOptDepKeys, m_overwriteCfgChk->isChecked());
+    m_expectedGeneration = m_coordinator->resolveForProfiles(
+        m_preset, pids, m_excludedEntryIds, m_selectedOptDepKeys, m_overwriteCfgChk->isChecked());
 }
 
 void ApplyTemplatePreviewDialog::onResolutionProgress(const QString& text) {
     m_statusLbl->setText(text);
 }
 
-void ApplyTemplatePreviewDialog::onAllPlansFinished(const QVector<PresetProfilePlan>& plans) {
+void ApplyTemplatePreviewDialog::onAllPlansFinishedWithGeneration(quint64 generation, const QVector<PresetProfilePlan>& plans) {
+    // Discard stale results from superseded or cancelled resolution runs (§3)
+    if (generation != m_expectedGeneration || m_applying || (m_recalcTimer && m_recalcTimer->isActive())) {
+        return;
+    }
     m_plans = plans;
     m_plansReady = true;
     m_progress->setVisible(false);
@@ -531,6 +621,7 @@ void ApplyTemplatePreviewDialog::onAllPlansFinished(const QVector<PresetProfileP
 
 void ApplyTemplatePreviewDialog::renderPlansTree() {
     m_rebuilding = true;
+    QSignalBlocker blockTree(m_tree);
     m_tree->clear();
 
     qint64 totalDl = 0;
@@ -545,9 +636,31 @@ void ApplyTemplatePreviewDialog::renderPlansTree() {
         if (plan.hasBlockingIssues) ++blockedProfiles;
         else ++readyProfiles;
 
+        int includedEntries = 0;
+        int totalEntries = 0;
+        for (const auto& ri : plan.items) {
+            ++totalEntries;
+            if (!m_excludedEntryIds.contains(ri.entry.id)) ++includedEntries;
+        }
+
         auto* pNode = new QTreeWidgetItem(m_tree);
-        pNode->setText(0, QString("%1 (MC %2 · %3)").arg(plan.profileName, plan.mcVersion, loaderName(plan.loader)));
-        pNode->setText(4, plan.hasBlockingIssues ? "Blocked — see issues below" : QString("%1 change(s) ready").arg(actCount));
+        // Checkable profile parent node WITHOUT Qt::ItemIsAutoTristate — we manage parent/child sync explicitly & safely (§3)
+        pNode->setFlags((pNode->flags() | Qt::ItemIsUserCheckable) & ~Qt::ItemIsAutoTristate);
+        if (totalEntries > 0 && includedEntries == totalEntries) pNode->setCheckState(0, Qt::Checked);
+        else if (includedEntries == 0) pNode->setCheckState(0, Qt::Unchecked);
+        else pNode->setCheckState(0, Qt::PartiallyChecked);
+        pNode->setData(0, Qt::UserRole, plan.profileId);
+        pNode->setData(0, Qt::UserRole + 1, "profile");
+
+        const QString profLabel = QString("%1 (MC %2 · %3)").arg(plan.profileName, plan.mcVersion, loaderName(plan.loader));
+        const QString profStatus = plan.hasBlockingIssues
+                                       ? QString("Blocked — %1 issue(s) below").arg(qMax(1, plan.blockingReasons.size()))
+                                       : QString("%1 change(s) ready (%2/%3 preset items selected)")
+                                             .arg(actCount).arg(includedEntries).arg(totalEntries);
+        pNode->setText(0, profLabel);
+        pNode->setText(4, profStatus);
+        pNode->setToolTip(0, profLabel);
+        pNode->setToolTip(4, plan.hasBlockingIssues ? plan.blockingReasons.join("\n") : profStatus);
         QFont pf = pNode->font(0);
         pf.setBold(true);
         pNode->setFont(0, pf);
@@ -556,33 +669,62 @@ void ApplyTemplatePreviewDialog::renderPlansTree() {
 
         for (const auto& ri : plan.items) {
             auto* it = new QTreeWidgetItem(pNode);
-            it->setFlags(it->flags() | Qt::ItemIsUserCheckable);
-            it->setCheckState(0, m_excludedEntryIds.contains(ri.entry.id) ? Qt::Unchecked : Qt::Checked);
-            it->setText(0, ri.entry.displayName);
-            it->setText(1, ri.entry.isConfigFile ? "Config" : (ri.entry.versionPolicy == PresetVersionPolicy::ExactVersion ? "Exact" : "Compatible"));
-            it->setText(2, ri.proposedVersion.isEmpty() ? "—" : ri.proposedVersion);
-            it->setText(3, ri.estimatedBytes > 0 ? ContentMetadataParser::formatByteSize(ri.estimatedBytes) : "—");
+            it->setFlags((it->flags() | Qt::ItemIsUserCheckable) & ~Qt::ItemIsAutoTristate);
+            const bool isExcluded = m_excludedEntryIds.contains(ri.entry.id);
+            it->setCheckState(0, isExcluded ? Qt::Unchecked : Qt::Checked);
+
+            const QString title = ri.entry.displayName.isEmpty() ? ri.entry.projectId : ri.entry.displayName;
+            const QString polStr = ri.entry.isConfigFile
+                                       ? QStringLiteral("Config")
+                                       : (ri.entry.versionPolicy == PresetVersionPolicy::ExactVersion
+                                              ? QStringLiteral("Exact")
+                                              : QStringLiteral("Compatible"));
+            const QString propVer = ri.proposedVersion.isEmpty() ? QStringLiteral("—") : ri.proposedVersion;
+            const QString szStr = ri.estimatedBytes > 0 ? ContentMetadataParser::formatByteSize(ri.estimatedBytes) : QStringLiteral("—");
+
+            it->setText(0, title);
+            it->setText(1, polStr);
+            it->setText(2, propVer);
+            it->setText(3, szStr);
             it->setText(4, ri.explanation);
+
+            QString nameTip = title;
+            if (ri.entry.hasProviderIdentity && !ri.entry.projectId.isEmpty()) {
+                nameTip += QString("\n%1 ID: %2").arg(providerDisplayName(ri.entry.providerId), ri.entry.projectId);
+            }
+            it->setToolTip(0, nameTip);
+            it->setToolTip(2, propVer);
+            it->setToolTip(4, QString("[%1] %2").arg(presetItemPlanStatusName(ri.status), ri.explanation));
+
             it->setData(0, Qt::UserRole, ri.entry.id);
             it->setData(0, Qt::UserRole + 1, "entry");
-            if (ri.blocksApplication) it->setForeground(4, QColor("#ef4444"));
-            else if (ri.status == PresetItemPlanStatus::UnavailableForTarget || ri.status == PresetItemPlanStatus::ConfigConflict) {
+            if (isExcluded || ri.status == PresetItemPlanStatus::ExcludedByUser) {
+                it->setForeground(0, QColor("#9ca3af"));
+                it->setForeground(4, QColor("#9ca3af"));
+            } else if (ri.blocksApplication) {
+                it->setForeground(4, QColor("#ef4444"));
+            } else if (ri.status == PresetItemPlanStatus::UnavailableForTarget || ri.status == PresetItemPlanStatus::ConfigConflict) {
                 it->setForeground(4, QColor("#f59e0b"));
             } else if (ri.status == PresetItemPlanStatus::NewCompatible || ri.status == PresetItemPlanStatus::RequiresUpdate) {
                 it->setForeground(4, QColor("#22c55e"));
             }
         }
 
-        // Auto-resolved required dependencies (not already in preset directly)
+        // Auto-resolved required dependencies (only those required by currently-included mods)
         for (const auto& act : plan.dependencyResult.actions) {
             if (act.kind != PlannedActionKind::InstallRequiredDependency
                 && act.kind != PlannedActionKind::InstallOptionalDependency) continue;
             auto* it = new QTreeWidgetItem(pNode);
-            it->setText(0, QString("↳ %1 (Auto Dependency)").arg(act.project.name));
+            const QString depTitle = act.project.name.isEmpty()
+                                         ? QString("%1 Project (%2)").arg(providerDisplayName(act.project.providerId), act.project.projectId)
+                                         : act.project.name;
+            it->setText(0, QString("↳ %1 (Auto Dependency)").arg(depTitle));
             it->setText(1, "Required Dep");
             it->setText(2, act.selectedVersion.versionNumber);
             it->setText(3, act.selectedFile.sizeBytes > 0 ? ContentMetadataParser::formatByteSize(act.selectedFile.sizeBytes) : "—");
             it->setText(4, act.reason);
+            it->setToolTip(0, QString("%1\n%2 ID: %3").arg(depTitle, providerDisplayName(act.project.providerId), act.project.projectId));
+            it->setToolTip(4, act.reason);
             it->setForeground(4, QColor("#22c55e"));
         }
 
@@ -590,6 +732,7 @@ void ApplyTemplatePreviewDialog::renderPlansTree() {
             auto* it = new QTreeWidgetItem(pNode);
             it->setText(0, QString::fromUtf8("✕ Blocking Issue"));
             it->setText(4, b);
+            it->setToolTip(4, b);
             it->setForeground(0, QColor("#ef4444"));
             it->setForeground(4, QColor("#ef4444"));
         }
@@ -597,34 +740,46 @@ void ApplyTemplatePreviewDialog::renderPlansTree() {
 
     m_sizeLbl->setText(QString("Estimated Download: %1").arg(ContentMetadataParser::formatByteSize(totalDl)));
     if (blockedProfiles > 0 && readyProfiles == 0) {
-        m_summaryLbl->setText(QString::fromUtf8("✕ Preset application blocked on %1 profile(s). Uncheck unavailable required item(s) or adjust preset.").arg(blockedProfiles));
+        m_summaryLbl->setText(QString::fromUtf8("✕ Preset application blocked on %1 profile(s). Uncheck unavailable required item(s) to recalculate.").arg(blockedProfiles));
         m_summaryLbl->setStyleSheet("color: #ef4444; font-weight: 600;");
         m_applyBtn->setEnabled(false);
     } else if (blockedProfiles > 0) {
         m_summaryLbl->setText(QString::fromUtf8("⚠ %1 profile(s) ready, %2 blocked (only ready profiles will be applied).").arg(readyProfiles).arg(blockedProfiles));
         m_summaryLbl->setStyleSheet("color: #f59e0b; font-weight: 600;");
-        m_applyBtn->setEnabled(!m_applying && totalActions > 0);
+        m_applyBtn->setEnabled(!m_applying && !isRecalculating() && totalActions > 0);
     } else {
         m_summaryLbl->setText(QString::fromUtf8("✓ Ready to apply preset to %1 profile(s) (%2 total operations) — transactional rollback protected.")
                                   .arg(readyProfiles).arg(totalActions));
         m_summaryLbl->setStyleSheet("color: #22c55e; font-weight: 500;");
-        m_applyBtn->setEnabled(!m_applying && totalActions > 0);
+        m_applyBtn->setEnabled(!m_applying && !isRecalculating() && totalActions > 0);
     }
     m_statusLbl->setText("Review resolved changes above before applying.");
     m_rebuilding = false;
 }
 
 void ApplyTemplatePreviewDialog::onPreviewTreeChanged(QTreeWidgetItem* item, int column) {
-    if (m_rebuilding || !item || column != 0) return;
-    if (item->data(0, Qt::UserRole + 1).toString() != "entry") return;
-    const QString eid = item->data(0, Qt::UserRole).toString();
-    if (item->checkState(0) == Qt::Checked) m_excludedEntryIds.remove(eid);
-    else m_excludedEntryIds.insert(eid);
-    startResolution();
+    if (m_rebuilding || m_applying || !item || column != 0) return;
+    const QString kind = item->data(0, Qt::UserRole + 1).toString();
+    if (kind == "entry") {
+        const QString eid = item->data(0, Qt::UserRole).toString();
+        if (eid.isEmpty()) return;
+        if (item->checkState(0) == Qt::Checked) m_excludedEntryIds.remove(eid);
+        else m_excludedEntryIds.insert(eid);
+        // Defer recalculation until Qt finishes QTreeWidgetItem::setData completely! (§2-§3)
+        scheduleResolution();
+    } else if (kind == "profile") {
+        const bool includeAll = (item->checkState(0) != Qt::Unchecked);
+        // Update m_excludedEntryIds strictly by stable preset entry IDs (never caching raw item pointers!)
+        for (const auto& e : m_preset.entries) {
+            if (includeAll) m_excludedEntryIds.remove(e.id);
+            else m_excludedEntryIds.insert(e.id);
+        }
+        scheduleResolution();
+    }
 }
 
 void ApplyTemplatePreviewDialog::onApplyClicked() {
-    if (!m_state || !m_plansReady || m_applying) return;
+    if (!m_state || !m_plansReady || m_applying || isRecalculating()) return;
 
     m_applyQueue.clear();
     m_applyResults.clear();

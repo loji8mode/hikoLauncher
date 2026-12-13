@@ -53,6 +53,8 @@ private:
     bool m_planReady = false;
     bool m_installing = false;
     bool m_rebuildingTree = false;
+    bool m_renderScheduled = false;
+    bool m_resolveScheduled = false;
 
     QSet<QString> m_selectedOptionalKeys;
     QSet<QString> m_allowEnableDisabledKeys;

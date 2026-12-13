@@ -3,6 +3,7 @@
 #include "DataPaths.h"
 #include "JavaRuntimeService.h"
 #include "Models.h"
+#include "NetworkRetryPolicy.h"
 
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -68,6 +69,7 @@ private:
     JavaRuntimeService* m_runtimeService = nullptr;
     QNetworkAccessManager m_nam;
     QPointer<QNetworkReply> m_activeReply;
+    QPointer<RetryingHttpGet> m_metaGet;
 
     bool m_busy = false;
     bool m_cancelled = false;

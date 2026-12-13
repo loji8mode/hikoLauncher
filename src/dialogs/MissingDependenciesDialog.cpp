@@ -3,6 +3,7 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QMessageBox>
+#include <QTimer>
 #include <QSqlQuery>
 #include <QVBoxLayout>
 
@@ -432,7 +433,7 @@ void MissingDependenciesDialog::renderPlanTree() {
 }
 
 void MissingDependenciesDialog::onTreeItemChanged(QTreeWidgetItem* item, int column) {
-    if (m_rebuildingTree || !item || column != 0) return;
+    if (m_rebuildingTree || m_installing || !item || column != 0) return;
     const QString kind = item->data(0, kRoleKind).toString();
     const QString key = item->data(0, kRoleKey).toString();
     if (kind.isEmpty() || key.isEmpty()) return;
@@ -441,7 +442,14 @@ void MissingDependenciesDialog::onTreeItemChanged(QTreeWidgetItem* item, int col
     if (kind == "local_enable") {
         if (checked) m_uncheckedLocalEnableRelPaths.remove(key);
         else m_uncheckedLocalEnableRelPaths.insert(key);
-        renderPlanTree();
+        // Defer tree rebuild so QTreeWidgetItem::setData unwinds completely before m_planTree->clear() (§3, §15)
+        if (!m_renderScheduled) {
+            m_renderScheduled = true;
+            QTimer::singleShot(0, this, [this]() {
+                m_renderScheduled = false;
+                if (!m_installing) renderPlanTree();
+            });
+        }
         return;
     }
     if (kind == "optional") {
@@ -454,7 +462,15 @@ void MissingDependenciesDialog::onTreeItemChanged(QTreeWidgetItem* item, int col
         if (checked) m_allowOverridePinKeys.insert(key);
         else m_allowOverridePinKeys.remove(key);
     }
-    startResolution();
+    m_planReady = false;
+    if (m_installBtn) m_installBtn->setEnabled(false);
+    if (!m_resolveScheduled) {
+        m_resolveScheduled = true;
+        QTimer::singleShot(0, this, [this]() {
+            m_resolveScheduled = false;
+            if (!m_installing) startResolution();
+        });
+    }
 }
 
 void MissingDependenciesDialog::onRecalculateClicked() {

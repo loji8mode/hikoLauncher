@@ -12,6 +12,7 @@
 #include <QPushButton>
 #include <QSet>
 #include <QTableWidget>
+#include <QTimer>
 #include <QTreeWidget>
 
 namespace hiko {
@@ -63,20 +64,26 @@ public:
     ~ApplyTemplatePreviewDialog() override;
 
     bool isPlansReady() const { return m_plansReady; }
+    bool isRecalculating() const;
     const QVector<PresetProfilePlan>& resolvedPlans() const { return m_plans; }
     const QVector<PresetApplyResult>& applyResults() const { return m_applyResults; }
+    const QSet<QString>& excludedEntryIds() const { return m_excludedEntryIds; }
+    QTreeWidget* previewTree() const { return m_tree; }
+    QListWidget* profileList() const { return m_profileCheckList; }
+    QPushButton* applyButton() const { return m_applyBtn; }
 
 private slots:
     void onTargetListChanged(QListWidgetItem* item);
     void onPreviewTreeChanged(QTreeWidgetItem* item, int column);
     void onRecalculateClicked();
     void onResolutionProgress(const QString& text);
-    void onAllPlansFinished(const QVector<PresetProfilePlan>& plans);
+    void onAllPlansFinishedWithGeneration(quint64 generation, const QVector<PresetProfilePlan>& plans);
     void onApplyClicked();
     void onTransactionProgress(const QString& label, const DownloadBatchProgress& prog);
     void onTransactionFinished(const ContentTransactionResult& res);
 
 private:
+    void scheduleResolution();
     void startResolution();
     void renderPlansTree();
     void applyNextProfileInQueue();
@@ -85,10 +92,12 @@ private:
     ContentPreset m_preset;
     AppState* m_state = nullptr;
     PresetApplicationCoordinator* m_coordinator = nullptr;
+    QTimer* m_recalcTimer = nullptr;
 
     bool m_plansReady = false;
     bool m_applying = false;
     bool m_rebuilding = false;
+    quint64 m_expectedGeneration = 0;
 
     QSet<QString> m_excludedEntryIds;
     QSet<QString> m_selectedOptDepKeys;

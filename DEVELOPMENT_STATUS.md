@@ -1,20 +1,25 @@
 # hikoLauncher — Development Status (`DEVELOPMENT_STATUS.md`)
 
 **Date:** 2026-12-13  
-**Current Milestone:** Milestone 5.3 — Experimental Vanilla Skin Support (`v0.5.3`, built atop sealed `v0.5.2` `milestone-5.2-release-stable`)  
-**Status:** Complete, Security-Hardened (all 18 `v0.5.1` remediations preserved), Automated-Tested (**183/183 Suites Passing** under **GCC 16.2.1** [0 warnings] AND **Clang 23.1.5 ASan+UBSan** [`halt_on_error=1`, 0 errors]), Live In-Game F5/F2 Vanilla Skin Verification Passed on **MC `26.3` Vanilla** AND **MC `1.21.4` Vanilla** (Classic 4px, updated Classic, Slim 3px, 3D outer layers, disable-revert + 2-client Vanilla `26.3` multiplayer investigation archived in `archives/screenshots-m5.3/`), Packaged (`archives/packages-m5.3/`), Independent Clean-Archive Build Verified & Full-History Gitleaks Clean (`0` leaks) — `v0.5.2` stable artifacts preserved intact
+**Current Milestone:** Milestone 5.4 — Bug Fixes, Runtime Reliability & Final Security Stabilization (`v0.5.4`, built atop `v0.5.3` `milestone-5.3-experimental-vanilla-skins` & sealed `v0.5.2` `milestone-5.2-release-stable`)  
+**Status:** Complete, Security-Hardened (all 18 `v0.5.1` remediations preserved + targeted `v0.5.4` `VanillaSkinSessionService` audit & hardening), Automated-Tested (**186/186 `hiko_models_test` suites + `hiko_gui_test` 120-toggle real Qt GUI stress test passing** under **GCC 16.2.1** [`0` warnings] AND **Clang 23.1.5 ASan+UBSan** [`halt_on_error=1`, `0` errors]), Live In-Game F5/F2 Vanilla Skin Verification Passed on **MC `26.4` Vanilla** (plus preserved `26.3` & `1.21.4` verification; fresh `v0.5.4` preset & MC `26.4` screenshots archived in `archives/screenshots-m5.4/`), Independent Clean-Archive Build Verified (`archives/hikoLauncher-milestone5.4-src.tar.gz`) & Full-History Gitleaks Clean (`0` leaks) — `v0.5.2` and `v0.5.3` checkpoints preserved intact; nothing pushed or published per personal acceptance testing policy
 
 ---
 
 ## 1. Verified Build & Automated Test Results
 
 - **Environment:** Arch Linux, X11 (KohikoDE), AMD Ryzen 3 3200G (4 cores / 4 threads, Radeon Vega 8 iGPU), 16 GB RAM (`13.9 GB` usable after iGPU reservation)
-- **Toolchain:** GCC 16.2.1 (`-std=c++20 -Wall -Wextra`), Clang 23.1.5 (`-fsanitize=address,undefined`), CMake, Ninja, Qt 6.12.1 (`Core`, `Gui`, `Widgets`, `Svg`, `Sql`, `Network` + OpenSSL TLS), `OpenSSL::Crypto`, `zlib`, `minizip`, `libxml2 2.15.4`
+- **Toolchain:** GCC 16.2.1 (`-std=c++20 -Wall -Wextra`), Clang 23.1.5 (`-fsanitize=address,undefined`), CMake, Ninja, Qt 6.12.1 (`Core`, `Gui`, `Widgets`, `Svg`, `Sql`, `Network`, `Test` + OpenSSL TLS), `OpenSSL::Crypto`, `zlib`, `minizip`, `libxml2 2.15.4`
 - **Executables Built:**
-  - `build/hikoLauncher` — Native Qt 6 Widgets desktop launcher (`v0.5.3`)
+  - `build/hikoLauncher` — Native Qt 6 Widgets desktop launcher (`v0.5.4`)
   - `build/hikoServerSupervisor` — Headless native C++20 background server supervisor (`ldd` verified: **zero** `Qt6Widgets`, `Qt6Gui`, `libX11`, or Wayland dependencies)
-- **Test Results:** **183/183 automated suites passed** (0 errors, 0 warnings in GCC; 0 ASan/UBSan errors under Clang `halt_on_error=1`):
-  - Suite 183 (**Milestone 5.3 Experimental Vanilla Skin Support**): `VanillaSkinSessionService` ephemeral RSA-2048 keygen & `SHA1withRSA` sign/verify + tamper rejection, live loopback HTTP `/discovery`, `/publickeys`, `/session/minecraft/profile/<uuid>` (Classic + Slim), `/textures/<sha256>`, `join`/`hasJoined`, `authlib` 10+ vs 6.x protocol detection, JVM argument generation, Guava UTF-16LE SHA-1 asset skin cache prepopulation, and `LocalSkinService::evaluateProfileSkinSupport` (Experimental Vanilla enabled/disabled + modded untouched).
+- **Test Results:** **186/186 backend suites (`hiko_models_test`) + `hiko_gui_test` (real Qt GUI interaction & 120-toggle preset stress test) passed** (`0` warnings in GCC; `0` ASan/UBSan errors under Clang `halt_on_error=1`):
+  - `hiko_gui_test` (**Milestone 5.4 Real Qt GUI Regression & Stress Test**): Reproduces the 11-mod `"Оптимізація"` Fabric `26.3` preset with opaque Modrinth IDs + incompatible mod, verifies human-readable cached/resolved titles (`Sodium`, `Lithium`, etc.), unchecking & re-checking via real `QTreeModel::setData`/`QTest`, exclusive dependency removal & shared dependency preservation, **120 rapid parent+child checkbox toggles**, multi-profile toggling, mid-flight recalculation toggles + immediate dialog destruction, and `TemplateEditorDialog` unclipped policy combo layout.
+  - Suites 183–186 (**Milestone 5.4 Hardening & Regression**):
+    - Suite 183 (Hardened): `VanillaSkinSessionService` loopback enforcement, DNS-rebinding `Host:` rejection (`403`), `Transfer-Encoding`/duplicate `Content-Length` smuggling rejection (`400`), malformed texture ID rejection (`400`), fail-closed `join`/`hasJoined` (`403`/`204`), non-`"0"` `accessToken` rejection (`403`), single-use join tokens, orphan texture GC, and `-Dminecraft.api.*` stripping for non-local accounts.
+    - Suite 184: `NetworkRetryPolicy` & `RetryingHttpGet` + `DownloadManager` controlled-fixture tests (transient DNS/connection error, HTTP `503` recovery, HTTP `429` with `Retry-After`, timeout recovery, permanent `404` non-retry, explicit cancellation during retry backoff, corrupt checksum recovery, and verified shared cache reuse).
+    - Suite 185: Preset human-readable title resolution from offline `ProviderCache`, explicit `Modrinth Project (<id>)` fallback, `ExcludedByUser` visibility retention, and automatic exclusive-dependency pruning.
+    - Suite 186: Modded 4-loader (Fabric `26.3`, Fabric `1.21.1`, Forge `1.20.1`, NeoForge `1.21.1`) CustomSkinLoader + HMAC/replay/revocation non-regression verification.
   - Suites 1–177: All Milestone 2.0–5.1 suites retained and passing (updated Suite 45/51/172/174 for Modrinth-only catalog, `HtmlSanitizer`, and queued async Browse completion).
   - Suites 178–182 (**Milestone 5.2 Release Cleanup & Stability**):
     - Suite 178: Real `TaskManager` lifecycle, zero mock tasks on fresh `AppState`, measurable bytes/indeterminate `-1`, computed-only ETA, `QPointer`-guarded cancel/retry callbacks, and non-destructive `clearCompleted()`.

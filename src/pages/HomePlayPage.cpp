@@ -295,8 +295,11 @@ HomePlayPage::HomePlayPage(AppState* state, QWidget* parent)
         }
     });
     connect(m_profileList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* item) {
-        if (item && !item->data(Qt::UserRole).toString().isEmpty()) {
-            openEditDialog(item->data(Qt::UserRole).toString(), 0);
+        if (!item) return;
+        const QString id = item->data(Qt::UserRole).toString();
+        if (!id.isEmpty()) {
+            // Defer modal editor launch so QListWidget::mouseDoubleClickEvent finishes cleanly first (§15)
+            QTimer::singleShot(0, this, [this, id]() { openEditDialog(id, 0); });
         }
     });
     connect(m_profileList, &QListWidget::customContextMenuRequested, this, [this](const QPoint& pos) {

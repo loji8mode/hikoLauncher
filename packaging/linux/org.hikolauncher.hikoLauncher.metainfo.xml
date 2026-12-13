@@ -25,6 +25,11 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.5.4" date="2026-12-13">
+      <description>
+        <p>v0.5.4 Stability, Network Resilience &amp; Security Hardening: Fixed reproducible SIGSEGV use-after-free in the preset application dialog plus 6 additional synchronous widget-destruction/re-entrant GUI defects, replaced opaque Modrinth IDs in presets with real cached mod names and unclipped policy dropdowns, added a shared bounded exponential-backoff network retry policy with TaskManager recovery and verified cache reuse, hardened the loopback-only Experimental Vanilla skin service against DNS rebinding and HTTP smuggling, and verified Vanilla 26.4 skins plus 186 backend suites and a 120-toggle real Qt GUI stress test under GCC and Clang ASan+UBSan.</p>
+      </description>
+    </release>
     <release version="0.5.3" date="2026-12-13">
       <description>
         <p>v0.5.3 Experimental Vanilla Skin Support: Implemented real local Vanilla custom skin rendering via a loopback-only (127.0.0.1) ephemeral RSA-2048 authlib session &amp; texture service (supporting authlib 10+ discovery on Minecraft 26.x+ and authlib 6 custom-environment + local Guava UTF-16LE SHA-1 asset skin caching on Minecraft 1.20–1.21.x). Verified in-game via genuine F5/F2 screenshots on pure Vanilla 26.3 and 1.21.4 for Classic (4px), updated Classic, Slim (3px), transparent 3D outer layers, and clean disable-revert without modifying shared Minecraft JARs, installing mod loaders, or uploading skins externally.</p>

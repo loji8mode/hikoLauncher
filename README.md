@@ -4,7 +4,20 @@
 
 Its goal is to combine streamlined Minecraft launching with unified profile management, real Fabric/Forge/NeoForge mod loader support, real local installed-content management, simultaneous multi-source online content browsing, deterministic automatic dependency resolution, safe compatible updates, modpack & preset management, accurate 3D Minecraft skin rendering with **multiplayer local-account skin synchronization**, native Linux system tray integration, local dedicated Minecraft server hosting with evidence-based mod classification, real-time Linux resource monitoring, persistent headless background supervision, optional ZeroTier networking, native verified backups & recovery, secure Ed25519 automatic updates, and native Linux packaging — without ads, news feeds, Electron wrappers, web views, or AI assistants.
 
-## Current Release — Experimental Vanilla Skin Support (`v0.5.3`, Milestone 5.3)
+## Current Release — Stability, Network Resilience & Security Hardening (`v0.5.4`, Milestone 5.4)
+
+Building on `v0.5.3` (`milestone-5.3-experimental-vanilla-skins`) and sealed `v0.5.2` (`milestone-5.2-release-stable`), `v0.5.4` stabilizes core runtime workflows, network reliability, and the Experimental Vanilla Skin service:
+
+- **Fixed Preset Dialog Crash & Audited GUI Widget Lifetimes (`ApplyTemplatePreviewDialog`, `TemplateEditorDialog`, `MissingDependenciesDialog`, `DependencyDialog`, `ContentUpdateDialog`, `CreateServerWizard`, `SettingsPage`, `HomePlayPage`):**
+  - Eliminated the `SIGSEGV` use-after-free in `QTreeWidgetItem::setData` triggered when unchecking incompatible mods in a preset by replacing synchronous tree clearing with coalesced deferred recalculation, stable entry IDs, generation guards, and `Qt::QueuedConnection` plan delivery; audited and fixed 6 other synchronous widget-destruction / nested-event-loop defects across the application.
+  - Presets now display real cached/resolved Modrinth mod titles (e.g. `Sodium`, `Lithium`) instead of opaque project IDs, retain excluded incompatible mods as visible/re-checkable while automatically dropping their exclusive dependencies, disable **Apply Preset** while blocked/recalculating, and render unclipped policy dropdowns in the Preset Editor.
+- **Shared Bounded Network Retries & Download Recovery (`NetworkRetryPolicy`, `DownloadManager`, `TaskManager`):**
+  - Added a single shared bounded exponential-backoff retry policy (`1 s`, `2 s`, `4 s`; up to 3 retries; `Retry-After` aware; zero retries on cancel/TLS/permanent 4xx) across Minecraft metadata/assets/libraries, Java installs, loader overlays, Modrinth downloads, and dedicated server installs, with concise `TaskManager` retry status and reusable verified shared caches.
+- **Targeted Security Hardening of `VanillaSkinSessionService` & Live Vanilla `26.4` Verification:**
+  - Hardened the loopback-only Experimental Vanilla skin server against browser DNS rebinding (`Host:` validation), HTTP request smuggling (`Transfer-Encoding`/duplicate `Content-Length`), malformed texture IDs/symlinks, and unexpected `join`/`hasJoined` usage (fail-closed by default), plus unconditional `-Dminecraft.api.*` stripping for non-local accounts.
+  - Verified live in genuine native F5/F2 screenshots on **Vanilla `26.4`** (in addition to `26.3` and `1.21.4`) and verified **`186/186` backend suites + `hiko_gui_test` (120-toggle Qt GUI stress test)** under both GCC 16.2.1 (`0` warnings) and Clang 23.1.5 ASan+UBSan (`0` errors).
+
+## Prior Milestone 5.3 Highlights (`v0.5.3` — Experimental Vanilla Skin Support)
 
 Building directly on the sealed `v0.5.2` stable release (`milestone-5.2-release-stable`), `v0.5.3` implements working opt-in **Experimental Vanilla Skin Support**:
 

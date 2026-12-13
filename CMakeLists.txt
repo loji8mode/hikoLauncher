@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(hikoLauncher VERSION 0.5.3 LANGUAGES CXX)
+project(hikoLauncher VERSION 0.5.4 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 
@@ -11,7 +11,7 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Svg Sql Network)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Svg Sql Network Test)
 find_package(OpenSSL REQUIRED)
 find_package(ZLIB REQUIRED)
 find_package(PkgConfig REQUIRED)
@@ -44,6 +44,8 @@ set(HIKO_CORE_SOURCES
     src/core/ForgeInstallerProcessor.cpp
     src/core/DownloadManager.h
     src/core/DownloadManager.cpp
+    src/core/NetworkRetryPolicy.h
+    src/core/NetworkRetryPolicy.cpp
     src/core/ArchiveExtractor.h
     src/core/ArchiveExtractor.cpp
     src/core/ContentArchiveReader.h
@@ -267,3 +269,16 @@ target_compile_definitions(hiko_models_test PRIVATE HIKO_SOURCE_DIR="${CMAKE_CUR
 target_compile_options(hiko_models_test PRIVATE -Wall -Wextra)
 add_dependencies(hiko_models_test hikoServerSupervisor)
 add_test(NAME hiko_models_test COMMAND hiko_models_test)
+
+# Real Qt6 Widgets GUI interaction & lifetime regression tests (v0.5.4 — §5, §15)
+add_executable(hiko_gui_test
+    tests/test_gui.cpp
+    src/dialogs/TemplateEditorDialog.h
+    src/dialogs/TemplateEditorDialog.cpp
+    src/theme/ThemeManager.h
+    src/theme/ThemeManager.cpp
+)
+target_link_libraries(hiko_gui_test PRIVATE hiko_core Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Sql Qt6::Network Qt6::Test)
+target_compile_options(hiko_gui_test PRIVATE -Wall -Wextra)
+add_test(NAME hiko_gui_test COMMAND hiko_gui_test)
+set_tests_properties(hiko_gui_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

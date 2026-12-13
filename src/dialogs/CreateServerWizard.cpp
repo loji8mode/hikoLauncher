@@ -11,6 +11,7 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QMessageBox>
+#include <QTimer>
 #include <QScrollArea>
 #include <QVBoxLayout>
 
@@ -880,30 +881,32 @@ void CreateServerWizard::onModTableItemChanged(QTableWidgetItem* item) {
     if (m_updatingTable || !item || item->column() != 0) return;
     const int row = item->row();
     if (row < 0 || row >= m_currentPlan.entries.size()) return;
-    const auto& entry = m_currentPlan.entries[row];
+    const auto entry = m_currentPlan.entries[row];
     const bool wantInclude = (item->checkState() == Qt::Checked);
+    const QString relPath = entry.classified.item.relativePath;
 
-    if (wantInclude && (entry.classified.classification == ServerModClassification::ConfirmedClientOnly
-                        || entry.classified.classification == ServerModClassification::Incompatible)) {
-        const auto reply = QMessageBox::warning(
-            this, "Manual Override Warning",
-            QString("'%1' is classified as %2:\n\n%3\n\nCopying this mod to a dedicated server may cause startup crashes. "
-                    "Are you sure you want to manually include it?")
-                .arg(entry.classified.item.displayName,
-                     serverModClassificationName(entry.classified.classification),
-                     entry.classified.summaryReason),
-            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-        if (reply != QMessageBox::Yes) {
-            m_updatingTable = true;
-            item->setCheckState(Qt::Unchecked);
-            m_updatingTable = false;
-            return;
+    // Defer modal warning & table rebuild until QTableWidgetItem::setData finishes cleanly (§3, §15)
+    QTimer::singleShot(0, this, [this, entry, wantInclude, relPath]() {
+        if (wantInclude && (entry.classified.classification == ServerModClassification::ConfirmedClientOnly
+                            || entry.classified.classification == ServerModClassification::Incompatible)) {
+            const auto reply = QMessageBox::warning(
+                this, "Manual Override Warning",
+                QString("'%1' is classified as %2:\n\n%3\n\nCopying this mod to a dedicated server may cause startup crashes. "
+                        "Are you sure you want to manually include it?")
+                    .arg(entry.classified.item.displayName,
+                         serverModClassificationName(entry.classified.classification),
+                         entry.classified.summaryReason),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+            if (reply != QMessageBox::Yes) {
+                rebuildPlanAndTable();
+                return;
+            }
         }
-    }
 
-    m_manualOverrides.insert(entry.classified.item.relativePath, wantInclude);
-    m_hasResolvedDepPlan = false;
-    rebuildPlanAndTable();
+        m_manualOverrides.insert(relPath, wantInclude);
+        m_hasResolvedDepPlan = false;
+        rebuildPlanAndTable();
+    });
 }
 
 void CreateServerWizard::triggerResolveMissingDependencies() {

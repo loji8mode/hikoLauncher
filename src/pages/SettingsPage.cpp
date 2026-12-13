@@ -797,7 +797,12 @@ QWidget* SettingsPage::buildAccountsPage() {
         if (!id.isEmpty()) m_state->setActiveAccount(id);
     });
     connect(m_accountsList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* it) {
-        if (it) m_state->setActiveAccount(it->data(Qt::UserRole).toString());
+        if (!it) return;
+        const QString id = it->data(Qt::UserRole).toString();
+        if (!id.isEmpty()) {
+            // Defer so QListWidget::mouseDoubleClickEvent unwinds before accountsChanged rebuilds/clears m_accountsList (§15)
+            QTimer::singleShot(0, this, [this, id]() { m_state->setActiveAccount(id); });
+        }
     });
     connect(defaultBtn, &QPushButton::clicked, this, [this, selectedAccId]() {
         const QString id = selectedAccId();
@@ -1996,7 +2001,7 @@ QWidget* SettingsPage::buildAboutPage() {
     info->setSpacing(6);
     auto* name = new QLabel("hikoLauncher", hero);
     name->setObjectName("HeroTitle");
-    auto* ver = new QLabel("Version 0.5.3 — Experimental Vanilla Skin Support & Stable Core", hero);
+    auto* ver = new QLabel("Version 0.5.4 — Stability, Network Resilience & Security Hardening", hero);
     ver->setObjectName("SecondaryText");
     auto* desc = new QLabel(
         "Lightweight, native, Linux-first Minecraft launcher built with C++20 and Qt 6 Widgets.\n"

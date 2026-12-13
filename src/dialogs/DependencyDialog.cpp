@@ -7,6 +7,7 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QMessageBox>
+#include <QTimer>
 #include <QSqlQuery>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -521,20 +522,32 @@ void DependencyDialog::renderResolutionTree() {
 }
 
 void DependencyDialog::onTreeItemChanged(QTreeWidgetItem* item, int column) {
-    if (m_rebuildingTree || !item || column != 0) return;
+    if (m_rebuildingTree || m_installing || !item || column != 0) return;
     const QString kind = item->data(0, kRoleItemKind).toString();
     const QString key = item->data(0, kRoleProjectKey).toString();
     if (key.isEmpty()) return;
 
     const bool checked = (item->checkState(0) == Qt::Checked);
+    bool changed = false;
     if (kind == "optional") {
         if (checked) m_selectedOptionalKeys.insert(key);
         else m_selectedOptionalKeys.remove(key);
-        startPlanResolution();
+        changed = true;
     } else if (kind == "enable_disabled") {
         if (checked) m_allowEnableDisabledKeys.insert(key);
         else m_allowEnableDisabledKeys.remove(key);
-        startPlanResolution();
+        changed = true;
+    }
+    if (changed) {
+        m_planResolved = false;
+        if (m_installBtn) m_installBtn->setEnabled(false);
+        if (!m_resolveScheduled) {
+            m_resolveScheduled = true;
+            QTimer::singleShot(0, this, [this]() {
+                m_resolveScheduled = false;
+                if (!m_installing) startPlanResolution();
+            });
+        }
     }
 }
 

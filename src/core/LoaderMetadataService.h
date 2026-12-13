@@ -4,6 +4,7 @@
 #include "ForgeInstallerProcessor.h"
 #include "MinecraftMetadata.h"
 #include "Models.h"
+#include "NetworkRetryPolicy.h"
 
 #include <QHash>
 #include <QNetworkAccessManager>
@@ -151,6 +152,7 @@ private:
     QHash<QString, LoaderVersionQueryResult> m_memoryCache;
     QHash<QString, QPointer<QNetworkReply>> m_inFlightListReplies;
     QPointer<QNetworkReply> m_inFlightOverlayReply;
+    QPointer<RetryingHttpGet> m_inFlightOverlayGet;
 };
 
 } // namespace hiko

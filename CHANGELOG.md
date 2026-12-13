@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.5.4] — 2026-12-13 — Milestone 5.4: Bug Fixes, Runtime Reliability & Final Security Stabilization
+
+### Fixed — Preset Dialog Crash, GUI Lifetime Audit & Preset Usability
+- **Fixed Reproducible `SIGSEGV` in `ApplyTemplatePreviewDialog` (`TemplateEditorDialog.h/.cpp`, `PresetService.h/.cpp`, `PresetModels.h`, `DependencyResolver.cpp`):**
+  - Root cause: `ApplyTemplatePreviewDialog::onPreviewTreeChanged()` synchronously invoked `startResolution()` → `m_tree->clear()` inside `QTreeWidgetItem::setData` (`qtreewidget.cpp:1811`) before Qt's parent tristate propagation loop finished, causing an immediate use-after-free (`p = 0xb`). Additionally, `DependencyResolutionCoordinator::checkDoneAndSolve()` emitted `resolutionFinished` synchronously on warm cache hits.
+  - Replaced synchronous tree rebuilding with a coalesced `QTimer` (`scheduleResolution()`, `25 ms`), stable `(profileId, entryKey)` identifiers, `m_expectedGeneration` staleness guards, manual parent tri-state checkbox updates (`& ~Qt::ItemIsAutoTristate`), and `Qt::QueuedConnection` terminal signals across `DependencyResolutionCoordinator` and `PresetApplicationCoordinator`.
+  - **Audit & Remediation of 6 Additional Synchronous Destruction / Re-Entrant GUI Lifetime Bugs:** Fixed deferred recalculation/destruction in `MissingDependenciesDialog::onTreeItemChanged`, `DependencyDialog::onTreeItemChanged`, `ContentUpdateDialog::onItemCheckChanged`, `CreateServerWizard::onModTableItemChanged` (deferring modal `QMessageBox` + `setRowCount(0)`), `SettingsPage` (`m_accountsList::itemDoubleClicked`), and `HomePlayPage` (`m_profileList::itemDoubleClicked`). Also removed a leftover CurseForge API key hint in `ModpackInstallDialog.cpp`.
+- **Preset Usability & Editor Layout Polish (`PresetService.*`, `TemplateEditorDialog.*`):**
+  - Replaced opaque Modrinth project IDs (e.g. `AANobbMI`, `gvQqBUqZ`) with real human-readable project titles resolved from verified Modrinth metadata and cached offline via `ProviderCache` (`modrinth:project:<id>`), with explicit `Modrinth Project (<id>)` fallback only when no title is available.
+  - Added `PresetItemPlanStatus::ExcludedByUser` so unchecked incompatible mods remain visible and re-checkable in the preview tree while being excluded from dependency resolution — automatically removing dependencies exclusive to excluded mods while preserving shared dependencies.
+  - Disabled **Apply Preset** while blocked or recalculating, added full tooltips across every column, widened the preview dialog (`1080×680`), and fixed clipped `"Compatible"` `QComboBox` text in the Preset Editor (`TemplateEditorDialog`) with `38 px` row height, compact cell combo padding, dynamic column width (`>= 144 px`), and async Modrinth title resolution.
+
+### Added & Improved — Bounded Network Retries & Download Recovery
+- **Shared Bounded Retry Policy (`NetworkRetryPolicy.h/.cpp`):**
+  - Implemented a single shared retry classifier & cancellation-safe `RetryingHttpGet` helper with bounded exponential backoff (`1 s`, `2 s`, `4 s`; max 3 retries), HTTP `Retry-After` honoring (delta-seconds & RFC 1123 HTTP-date), per-request transfer timeouts, and URL credential/query sanitization in logs.
+  - Covers transient DNS failures (`QNetworkReply::HostNotFoundError`), temporary network/connection resets, timeouts, HTTP `429`, and transient HTTP `5xx` (`500`/`502`/`503`/`504`). Never retries explicit cancellation, TLS/SSL errors, or permanent 4xx errors; never bypasses TLS validation or hardcodes DNS/IPs.
+  - Applied across `DownloadManager`, `MinecraftVersionService`, `MinecraftLauncherService` (version JSON & asset index), `JavaInstallerService`, `LoaderMetadataService`, and `ServerInstallerService`, with retry status reported to `TaskManager` and actionable `Retry` callbacks on failed installs that reuse already-verified shared cache files.
+
+### Security — Targeted `VanillaSkinSessionService` Audit & Hardening
+- **Hardened `VanillaSkinSessionService` (`VanillaSkinSessionService.h/.cpp`, `MinecraftLaunchBuilder.cpp`, `MinecraftLauncherService.cpp`):**
+  - Enforced `peerAddress().isLoopback()`, capped concurrent connections (`32`) and registered players (`64`), added HTTP `Host:` header validation (`403` on non-loopback hosts to prevent browser DNS rebinding), rejected `Transfer-Encoding` & duplicate/invalid `Content-Length` (`400`/`413`), unsupported methods (`405`), and path traversal / null bytes (`400`).
+  - Enforced strict 64-hex SHA-256 texture IDs (`400` on malformed IDs), `DataPaths::isPathStrictlyInside` + symlink refusal on texture reads/cache writes, orphan texture pruning, and fail-closed `join`/`hasJoined` (`403`/`204` by default unless explicitly opted in for controlled testing, rejecting non-`"0"` `accessToken`, single-use 30 s TTL join records).
+  - Stripped `-Dminecraft.api.*` properties unconditionally when `accountType != AccountType::Local` so official Microsoft accounts never interact with the local loopback skin service.
+  - Documented `SHA1withRSA` strictly as a legacy Mojang `authlib` protocol compatibility requirement.
+
+### Verified
+- **Live Vanilla `26.4` Skin Verification:** Verified Classic (4px), updated Classic, Slim (3px), outer 3D layers, and disabled default skin in genuine native Minecraft `26.4` F5/F2 screenshots (`archives/screenshots-m5.4/v054_mc264_*.png`) against the hardened `VanillaSkinSessionService` (complementing existing `26.3` and `1.21.4` F5/F2 verification).
+- **Automated & Real Qt GUI Stress Testing:** Expanded `hiko_models_test` to **186/186 suites** (adding hardened Vanilla security, controlled-fixture network retry/recovery, preset title/exclusion, and modded 4-loader regression suites) AND added a new real Qt GUI test binary **`hiko_gui_test`** executing **120 rapid preset checkbox toggles**, parent/child tri-state toggles, multi-profile switches, and mid-flight dialog destruction — **100% passing** under both **GCC 16.2.1 (`0` warnings)** and **Clang 23.1.5 ASan+UBSan (`halt_on_error=1`, `0` errors)**!
+
 ## [0.5.3] — 2026-12-13 — Milestone 5.3: Experimental Vanilla Skin Support
 
 ### Added & Verified

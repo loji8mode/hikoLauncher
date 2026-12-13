@@ -107,7 +107,8 @@ enum class PresetItemPlanStatus {
     UnknownSource = 6,
     LocalManagedFile = 7,
     ConfigNew = 8,
-    ConfigConflict = 9
+    ConfigConflict = 9,
+    ExcludedByUser = 10
 };
 
 inline QString presetItemPlanStatusName(PresetItemPlanStatus s) {
@@ -122,6 +123,7 @@ inline QString presetItemPlanStatusName(PresetItemPlanStatus s) {
         case PresetItemPlanStatus::LocalManagedFile:     return "Local Preset File";
         case PresetItemPlanStatus::ConfigNew:            return "New Config";
         case PresetItemPlanStatus::ConfigConflict:       return "Config Exists";
+        case PresetItemPlanStatus::ExcludedByUser:       return "Excluded";
     }
     return "Unknown";
 }

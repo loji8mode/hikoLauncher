@@ -145,7 +145,7 @@ QNetworkRequest ModrinthProvider::makeRequest(const QUrl& url) const {
     QNetworkRequest req(url);
     req.setTransferTimeout(12000);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.3 (Linux; Qt6)");
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.4 (Linux; Qt6)");
     req.setRawHeader("Accept", "application/json");
     return req;
 }

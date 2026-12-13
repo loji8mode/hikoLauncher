@@ -492,7 +492,7 @@ void LoaderMetadataService::fetchVersionsForMinecraft(LoaderType loader,
     emit versionsUpdated(loader, cleanMc, res);
 
     QNetworkRequest req(QUrl(fabricLoaderListUrl(cleanMc)));
-    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.3 (Linux)");
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.4 (Linux)");
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     req.setTransferTimeout(15000);
 
@@ -625,31 +625,29 @@ void LoaderMetadataService::fetchFabricProfileOverlay(
     cancelPendingOverlayRequest();
 
     QNetworkRequest req(QUrl(fabricProfileJsonUrl(mcVersion, loaderVersion)));
-    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.3 (Linux)");
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.4 (Linux)");
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    req.setTransferTimeout(20000);
 
-    m_inFlightOverlayReply = m_nam.get(req);
-    connect(m_inFlightOverlayReply, &QNetworkReply::finished, this, [this, mcVersion, loaderVersion, callback]() {
-        QNetworkReply* reply = m_inFlightOverlayReply;
-        m_inFlightOverlayReply = nullptr;
-        if (!reply) return;
+    auto* getter = new RetryingHttpGet(&m_nam, this);
+    m_inFlightOverlayGet = getter;
+    connect(getter, &RetryingHttpGet::retryScheduled, this, [this](int, int, int, const QString& status) {
+        emit logMessage(LogSeverity::Warning, "ModLoader", status);
+    });
+    connect(getter, &RetryingHttpGet::finished, this,
+            [this, getter, mcVersion, loaderVersion, callback](bool ok, const QByteArray& payload, int, QNetworkReply::NetworkError netErr, const QString& errStr) {
+        if (m_inFlightOverlayGet == getter) m_inFlightOverlayGet = nullptr;
+        getter->deleteLater();
 
-        if (reply->error() == QNetworkReply::OperationCanceledError) {
-            reply->deleteLater();
+        if (netErr == QNetworkReply::OperationCanceledError) {
             if (callback) callback(false, {}, "Cancelled");
             return;
         }
-        if (reply->error() != QNetworkReply::NoError) {
+        if (!ok) {
             const QString err = QString("Failed to download Fabric profile metadata (%1 for MC %2): %3")
-                                    .arg(loaderVersion, mcVersion, reply->errorString());
-            reply->deleteLater();
+                                    .arg(loaderVersion, mcVersion, errStr);
             if (callback) callback(false, {}, err);
             return;
         }
-
-        const QByteArray payload = reply->readAll();
-        reply->deleteLater();
 
         LoaderOverlayMetadata ov;
         QString parseErr;
@@ -669,9 +667,19 @@ void LoaderMetadataService::fetchFabricProfileOverlay(
                             .arg(ov.libraries.size()));
         if (callback) callback(true, ov, {});
     });
+
+    NetworkRetryConfig retryCfg;
+    retryCfg.transferTimeoutMs = 20000;
+    getter->start(req, QString("Fabric %1 metadata").arg(loaderVersion), retryCfg);
 }
 
 void LoaderMetadataService::cancelPendingOverlayRequest() {
+    if (m_inFlightOverlayGet) {
+        RetryingHttpGet* g = m_inFlightOverlayGet;
+        m_inFlightOverlayGet = nullptr;
+        g->cancel();
+        g->deleteLater();
+    }
     if (m_inFlightOverlayReply) {
         QNetworkReply* r = m_inFlightOverlayReply;
         m_inFlightOverlayReply = nullptr;
@@ -750,7 +758,7 @@ void LoaderMetadataService::fetchForgeVersionsForMinecraft(const QString& mcVers
 
     // Step 1: Fetch promotions_slim.json (for authoritative Recommended / Latest flags)
     QNetworkRequest promoReq{QUrl(forgePromotionsUrl())};
-    promoReq.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.3 (Linux)");
+    promoReq.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.4 (Linux)");
     promoReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     promoReq.setTransferTimeout(15000);
 
@@ -771,7 +779,7 @@ void LoaderMetadataService::fetchForgeVersionsForMinecraft(const QString& mcVers
 
         // Step 2: Fetch official maven-metadata.xml from maven.minecraftforge.net
         QNetworkRequest mavenReq{QUrl(forgeMavenMetadataUrl())};
-        mavenReq.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.3 (Linux)");
+        mavenReq.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.4 (Linux)");
         mavenReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
         mavenReq.setTransferTimeout(20000);
 
@@ -907,7 +915,7 @@ void LoaderMetadataService::fetchNeoForgeVersionsForMinecraft(const QString& mcV
     emit versionsUpdated(LoaderType::NeoForge, mcVersion, loading);
 
     QNetworkRequest mavenReq{QUrl(neoForgeMavenMetadataUrl())};
-    mavenReq.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.3 (Linux)");
+    mavenReq.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.4 (Linux)");
     mavenReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     mavenReq.setTransferTimeout(20000);
 
@@ -1054,7 +1062,7 @@ void LoaderMetadataService::prepareInstallerBundle(
 
     // Fetch official .sha1 sidecar first (best-effort; verified strictly when valid 40-char SHA-1 returned)
     QNetworkRequest shaReq(QUrl(jarUrl + ".sha1"));
-    shaReq.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.3 (Linux)");
+    shaReq.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.4 (Linux)");
     shaReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     shaReq.setTransferTimeout(12000);
 
@@ -1126,7 +1134,7 @@ void LoaderMetadataService::prepareInstallerBundle(
 
         // Download official installer JAR atomically
         QNetworkRequest jarReq((QUrl(jarUrl)));
-        jarReq.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.3 (Linux)");
+        jarReq.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.4 (Linux)");
         jarReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
         jarReq.setTransferTimeout(60000);
 

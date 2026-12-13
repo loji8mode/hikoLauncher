@@ -7,6 +7,7 @@
 #include "core/Database.h"
 #include "core/DirectoryOpener.h"
 #include "core/DownloadManager.h"
+#include "core/NetworkRetryPolicy.h"
 #include "core/ForgeInstallerProcessor.h"
 #include "core/InstalledContentService.h"
 #include "core/ContentProviderModels.h"
@@ -274,6 +275,10 @@ int main(int argc, char* argv[]) {
         // Real network failure must preserve previously cached metadata cleanly (§9)
         restarted.setOfflineMode(false);
         restarted.versionService().setManifestUrl("http://127.0.0.1:1/unreachable-manifest.json");
+        hiko::NetworkRetryConfig fastRetry;
+        fastRetry.baseDelayMs = 20;
+        fastRetry.maxDelayMs = 80;
+        restarted.versionService().setRetryConfig(fastRetry);
         QEventLoop loop;
         QObject::connect(&restarted.versionService(), &hiko::MinecraftVersionService::stateChanged,
                          &loop, [&](hiko::MetadataFetchState s) {
@@ -9769,7 +9774,8 @@ versionRange="*"
         // GET /textures/<sha256>
         const auto texRes = httpReq("GET", "/textures/" + shaC);
         CHECK(texRes.first == 200 && texRes.second == pngClassic, "GET /textures/<sha256> serves exact PNG bytes");
-        CHECK(httpReq("GET", "/textures/deadbeef").first == 404, "Unknown texture returns 404");
+        CHECK(httpReq("GET", "/textures/deadbeef").first == 400, "Malformed non-SHA256 texture ID rejected 400");
+        CHECK(httpReq("GET", "/textures/" + QString(64, 'a')).first == 404, "Unknown valid-format SHA-256 texture returns 404");
 
         // POST /session/minecraft/join + GET /session/minecraft/hasJoined
         const QByteArray joinBody = QJsonDocument(QJsonObject{
@@ -9777,11 +9783,113 @@ versionRange="*"
             {"selectedProfile", hiko::VanillaSkinSessionService::normalizeUndashedUuid(uuidC)},
             {"serverId", "testServerHash123"}
         }).toJson(QJsonDocument::Compact);
-        CHECK(httpReq("POST", "/session/minecraft/join", joinBody).first == 204, "POST /session/minecraft/join returns 204");
+        // Security invariant (§11): fail-closed by default in production singleplayer mode!
+        CHECK(!svc.allowLoopbackMultiplayerJoin(), "Loopback multiplayer join is DISABLED by default (fail-closed)");
+        CHECK(httpReq("POST", "/session/minecraft/join", joinBody).first == 403,
+              "POST /session/minecraft/join rejected 403 when loopback multiplayer join is disabled");
+        CHECK(httpReq("GET", "/session/minecraft/hasJoined?username=VanClassicUser&serverId=testServerHash123").first == 204,
+              "GET /session/minecraft/hasJoined returns 204 when loopback multiplayer join is disabled");
+
+        // When explicitly enabled for local loopback tests: reject real/non-zero access tokens & enforce single-use replay!
+        svc.setAllowLoopbackMultiplayerJoin(true);
+        const QByteArray badTokenJoin = QJsonDocument(QJsonObject{
+            {"accessToken", "eyJhbGciOiJSUzI1NiJ9.fake.microsoft.token"},
+            {"selectedProfile", hiko::VanillaSkinSessionService::normalizeUndashedUuid(uuidC)},
+            {"serverId", "testServerHash123"}
+        }).toJson(QJsonDocument::Compact);
+        CHECK(httpReq("POST", "/session/minecraft/join", badTokenJoin).first == 403,
+              "Real/non-zero accessToken MUST be rejected 403 by local skin session");
+        CHECK(httpReq("POST", "/session/minecraft/join", joinBody).first == 204, "POST /session/minecraft/join returns 204 when enabled");
         CHECK(httpReq("GET", "/session/minecraft/hasJoined?username=VanClassicUser&serverId=testServerHash123").first == 200,
-              "Matching join/hasJoined returns signed profile 200");
+              "Matching join/hasJoined returns signed profile 200 once");
+        CHECK(httpReq("GET", "/session/minecraft/hasJoined?username=VanClassicUser&serverId=testServerHash123").first == 204,
+              "Replayed hasJoined MUST return 204 (single-use join token consumed)");
         CHECK(httpReq("GET", "/session/minecraft/hasJoined?username=VanClassicUser&serverId=wrongHash").first == 204,
               "Mismatched serverId returns 204");
+
+        // Security hardening checks (§11): Host header DNS-rebinding guard, path traversal, non-SHA256 texture ID,
+        // Transfer-Encoding smuggling, unsupported HTTP method, orphan texture GC, and Microsoft account isolation!
+        CHECK(hiko::VanillaSkinSessionService::isAllowedLoopbackHostHeader(
+                  QByteArray("127.0.0.1:") + QByteArray::number(svc.port()), svc.port()),
+              "Loopback Host header accepted");
+        CHECK(!hiko::VanillaSkinSessionService::isAllowedLoopbackHostHeader("evil.example", svc.port()),
+              "External Host header rejected (DNS-rebinding guard)");
+        CHECK(!hiko::VanillaSkinSessionService::isStrictSha256Hex("../../etc/passwd"),
+              "Path traversal rejected by strict SHA-256 validator");
+
+        auto rawHttpSend = [&](const QByteArray& rawReq) -> QByteArray {
+            QTcpSocket s;
+            s.connectToHost(QHostAddress::LocalHost, svc.port());
+            if (!s.waitForConnected(2000)) return {};
+            s.write(rawReq);
+            s.flush();
+            QByteArray resp;
+            QElapsedTimer wt;
+            wt.start();
+            while (wt.elapsed() < 2000 && s.state() != QAbstractSocket::UnconnectedState) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                if (s.bytesAvailable() > 0) resp += s.readAll();
+            }
+            resp += s.readAll();
+            return resp;
+        };
+        CHECK(rawHttpSend("GET /discovery HTTP/1.1\r\nHost: evil.example\r\n\r\n").startsWith("HTTP/1.1 403"),
+              "DNS-rebinding Host header rejected with 403 Forbidden");
+        CHECK(rawHttpSend("GET /textures/../../etc/passwd HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").startsWith("HTTP/1.1 400"),
+              "Path traversal in texture request rejected with 400 Bad Request");
+        CHECK(rawHttpSend("GET /textures/not-a-sha256 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").startsWith("HTTP/1.1 400"),
+              "Non-SHA256 texture identifier rejected with 400 Bad Request");
+        CHECK(rawHttpSend("POST /session/minecraft/join HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n").startsWith("HTTP/1.1 400"),
+              "Transfer-Encoding smuggling header rejected with 400 Bad Request");
+        CHECK(rawHttpSend("DELETE /publickeys HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").startsWith("HTTP/1.1 405"),
+              "Unsupported HTTP method rejected with 405 Method Not Allowed");
+
+        // Orphan texture GC on player update / unregister
+        CHECK(svc.cachedTextureCount() == 2, "2 distinct textures cached for 2 players");
+        svc.unregisterPlayer(uuidS);
+        CHECK(svc.registeredPlayerCount() == 1 && svc.cachedTextureCount() == 1,
+              "Unregistering player prunes unreferenced texture from memory");
+
+        // Symlink refusal in prepopulateAssetSkinCache
+        {
+            QTemporaryDir symTmp;
+            const QString targetFile = symTmp.path() + "/outside.txt";
+            QFile tf(targetFile); CHECK(tf.open(QIODevice::WriteOnly), "Open target"); tf.write("secret"); tf.close();
+            const QString key = hiko::VanillaSkinSessionService::guavaSha1UnencodedChars(shaC);
+            const QString sub = symTmp.path() + "/skins/" + key.left(2);
+            QDir().mkpath(sub);
+            QFile::link(targetFile, sub + "/" + key);
+            QString symErr;
+            CHECK(!hiko::VanillaSkinSessionService::prepopulateAssetSkinCache(symTmp.path(), shaC, pngClassic, nullptr, &symErr),
+                  "prepopulateAssetSkinCache refuses writing over symbolic link");
+        }
+
+        // Defense-in-depth: MinecraftLaunchBuilder strips -Dminecraft.api.* if accountType != Local (§11)
+        {
+            hiko::LaunchBuildInput msIn;
+            msIn.versionMeta.id = "26.3";
+            msIn.versionMeta.mainClass = "net.minecraft.client.main.Main";
+            msIn.versionMeta.usesModernArguments = true;
+            msIn.effectiveConfig.accountType = hiko::AccountType::Microsoft;
+            msIn.effectiveConfig.accountUsername = "OfficialPlayer";
+            msIn.effectiveConfig.hasAccount = true;
+            msIn.effectiveConfig.javaSelection.found = true;
+            msIn.effectiveConfig.javaSelection.compatible = true;
+            msIn.effectiveConfig.javaSelection.executablePath = "/usr/bin/java";
+            msIn.gameDirectory = "/tmp/ms-game";
+            msIn.nativesDirectory = "/tmp/ms-nat";
+            msIn.assetsRootDirectory = "/tmp/ms-assets";
+            msIn.gameAssetsDirectory = "/tmp/ms-assets";
+            msIn.librariesDirectory = "/tmp/ms-libs";
+            msIn.clientJarPath = "/tmp/ms-client.jar";
+            msIn.extraJvmArguments = hiko::VanillaSkinSessionService::buildJvmArguments(svc.port(), true);
+            const auto msCmd = hiko::MinecraftLaunchBuilder::buildCommand(msIn);
+            bool leakedApiProp = false;
+            for (const QString& a : msCmd.arguments) {
+                if (a.startsWith("-Dminecraft.api.")) leakedApiProp = true;
+            }
+            CHECK(!leakedApiProp, "Official Microsoft account NEVER receives -Dminecraft.api.* local session arguments");
+        }
 
         // Authlib protocol detection & JVM args
         hiko::VersionPackageMetadata meta263;
@@ -9845,6 +9953,380 @@ versionRange="*"
         CHECK(!svc.isRunning(), "VanillaSkinSessionService stops cleanly");
     }
 
-    std::cout << "hiko_models_test PASSED (all 183 Milestone 2.0–5.3 suites verified)\n";
+    // 184. v0.5.4 Network Retry Policy & Controlled Download Recovery Fixtures (§6-§9)
+    {
+        // Policy classification checks
+        CHECK(hiko::NetworkRetryPolicy::classify(QNetworkReply::HostNotFoundError, 0).shouldRetry,
+              "Transient DNS HostNotFoundError MUST be retried");
+        CHECK(hiko::NetworkRetryPolicy::classify(QNetworkReply::TimeoutError, 0).shouldRetry,
+              "TimeoutError MUST be retried");
+        CHECK(hiko::NetworkRetryPolicy::classify(QNetworkReply::RemoteHostClosedError, 0).shouldRetry,
+              "Connection reset MUST be retried");
+        CHECK(hiko::NetworkRetryPolicy::classify(QNetworkReply::UnknownContentError, 429, "2").shouldRetry,
+              "HTTP 429 MUST be retried");
+        CHECK(hiko::NetworkRetryPolicy::classify(QNetworkReply::UnknownContentError, 429, "2").retryAfterMs == 2000,
+              "Retry-After numeric seconds parsed accurately");
+        CHECK(hiko::NetworkRetryPolicy::classify(QNetworkReply::ServiceUnavailableError, 503).shouldRetry,
+              "HTTP 503 MUST be retried");
+        CHECK(!hiko::NetworkRetryPolicy::classify(QNetworkReply::OperationCanceledError, 0).shouldRetry,
+              "Explicit cancellation MUST NOT be retried");
+        CHECK(!hiko::NetworkRetryPolicy::classify(QNetworkReply::SslHandshakeFailedError, 0).shouldRetry,
+              "TLS certificate failure MUST NOT be retried or bypassed");
+        CHECK(!hiko::NetworkRetryPolicy::classify(QNetworkReply::ContentNotFoundError, 404).shouldRetry,
+              "Permanent HTTP 404 MUST NOT be retried");
+        CHECK(!hiko::NetworkRetryPolicy::classify(QNetworkReply::ContentAccessDenied, 403).shouldRetry,
+              "Permanent HTTP 403 MUST NOT be retried");
+
+        hiko::NetworkRetryConfig defCfg;
+        CHECK(hiko::NetworkRetryPolicy::computeDelayMs(1, defCfg) == 1000, "Retry 1 backoff = 1s");
+        CHECK(hiko::NetworkRetryPolicy::computeDelayMs(2, defCfg) == 2000, "Retry 2 backoff = 2s");
+        CHECK(hiko::NetworkRetryPolicy::computeDelayMs(3, defCfg) == 4000, "Retry 3 backoff = 4s");
+        CHECK(hiko::NetworkRetryPolicy::computeDelayMs(1, defCfg, 5000) == 5000, "Retry-After honored when > base backoff");
+        CHECK(hiko::NetworkRetryPolicy::sanitizeUrlForLog(QUrl("https://user:pass@api.example.com/v2/file?token=secret123#frag"))
+                  == "https://api.example.com/v2/file",
+              "sanitizeUrlForLog strips credentials, query params, and fragments");
+
+        // Controlled local loopback HTTP server for deterministic transient failure & recovery tests (§9)
+        QTcpServer mockNet;
+        CHECK(mockNet.listen(QHostAddress::LocalHost, 0), "Controlled loopback HTTP server started");
+        const quint16 mPort = mockNet.serverPort();
+
+        int hits503 = 0;
+        int hits429 = 0;
+        int hitsTimeout = 0;
+        int hitsCorrupt = 0;
+        int hitsCancel = 0;
+        int hitsVerifiedReuse = 0;
+        const QByteArray goodPayload = "HIKO_VALID_ARTIFACT_BYTES_v054";
+        const QString goodSha1 = QString::fromLatin1(QCryptographicHash::hash(goodPayload, QCryptographicHash::Sha1).toHex());
+        const QByteArray goodPayload2 = "HIKO_SECOND_ARTIFACT_v054";
+        const QString goodSha1_2 = QString::fromLatin1(QCryptographicHash::hash(goodPayload2, QCryptographicHash::Sha1).toHex());
+
+        QObject::connect(&mockNet, &QTcpServer::newConnection, &mockNet, [&]() {
+            while (mockNet.hasPendingConnections()) {
+                QTcpSocket* s = mockNet.nextPendingConnection();
+                QObject::connect(s, &QTcpSocket::readyRead, s, [&, s]() {
+                    const QByteArray raw = s->readAll();
+                    const QString reqLine = QString::fromLatin1(raw.left(raw.indexOf('\n'))).trimmed();
+                    const QString path = reqLine.section(' ', 1, 1);
+
+                    auto sendResp = [&](const QByteArray& status, const QByteArray& body, const QByteArray& extraHdr = {}) {
+                        QByteArray out = "HTTP/1.1 " + status + "\r\nContent-Length: " + QByteArray::number(body.size())
+                                         + "\r\nConnection: close\r\n" + extraHdr + "\r\n" + body;
+                        s->write(out);
+                        s->flush();
+                        s->disconnectFromHost();
+                    };
+
+                    if (path == "/flaky503") {
+                        ++hits503;
+                        if (hits503 <= 2) sendResp("503 Service Unavailable", "temp down");
+                        else sendResp("200 OK", "{\"ok\":true}");
+                    } else if (path == "/ratelimit429") {
+                        ++hits429;
+                        if (hits429 == 1) sendResp("429 Too Many Requests", "slow down", "Retry-After: 0\r\n");
+                        else sendResp("200 OK", "{\"ok\":429}");
+                    } else if (path == "/flakytimeout") {
+                        ++hitsTimeout;
+                        if (hitsTimeout == 1) {
+                            // Stall first connection until client transferTimeout fires
+                            QTimer::singleShot(3000, s, [s]() { s->abort(); });
+                        } else {
+                            sendResp("200 OK", "{\"ok\":\"timeout-recovered\"}");
+                        }
+                    } else if (path == "/corrupt-then-good") {
+                        ++hitsCorrupt;
+                        if (hitsCorrupt == 1) sendResp("200 OK", "TRUNCATED_CORRUPT");
+                        else sendResp("200 OK", goodPayload);
+                    } else if (path == "/always-corrupt") {
+                        sendResp("200 OK", "BAD_CHECKSUM_BYTES");
+                    } else if (path == "/cancel-during-backoff") {
+                        ++hitsCancel;
+                        sendResp("503 Service Unavailable", "retry later");
+                    } else if (path == "/already-valid") {
+                        ++hitsVerifiedReuse;
+                        sendResp("200 OK", goodPayload2);
+                    } else {
+                        sendResp("404 Not Found", "missing");
+                    }
+                });
+                QObject::connect(s, &QTcpSocket::disconnected, s, &QObject::deleteLater);
+            }
+        });
+
+        QNetworkAccessManager testNam;
+        const QString base = QString("http://127.0.0.1:%1").arg(mPort);
+        hiko::NetworkRetryConfig fastCfg;
+        fastCfg.maxRetries = 3;
+        fastCfg.baseDelayMs = 20;
+        fastCfg.maxDelayMs = 100;
+        fastCfg.transferTimeoutMs = 400;
+
+        auto runGet = [&](const QString& urlStr, const hiko::NetworkRetryConfig& cfg, int* retriesOut = nullptr) -> QPair<bool, QByteArray> {
+            hiko::RetryingHttpGet g(&testNam);
+            bool done = false, ok = false;
+            QByteArray body;
+            int retries = 0;
+            QObject::connect(&g, &hiko::RetryingHttpGet::retryScheduled, &g, [&](int, int, int, const QString&) { ++retries; });
+            QObject::connect(&g, &hiko::RetryingHttpGet::finished, &g, [&](bool s, const QByteArray& b, int, QNetworkReply::NetworkError, const QString&) {
+                ok = s; body = b; done = true;
+            });
+            g.start(QNetworkRequest(QUrl(urlStr)), "TestOp", cfg);
+            QElapsedTimer t; t.start();
+            while (!done && t.elapsed() < 5000) QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            if (retriesOut) *retriesOut = retries;
+            return {ok, body};
+        };
+
+        int r503 = 0;
+        const auto res503 = runGet(base + "/flaky503", fastCfg, &r503);
+        CHECK(res503.first && res503.second == "{\"ok\":true}" && r503 == 2,
+              "HTTP 503 recovered automatically on retry #2");
+
+        int r429 = 0;
+        const auto res429 = runGet(base + "/ratelimit429", fastCfg, &r429);
+        CHECK(res429.first && res429.second == "{\"ok\":429}" && r429 == 1,
+              "HTTP 429 with Retry-After recovered automatically on retry #1");
+
+        int rTo = 0;
+        const auto resTo = runGet(base + "/flakytimeout", fastCfg, &rTo);
+        CHECK(resTo.first && resTo.second == "{\"ok\":\"timeout-recovered\"}" && rTo == 1,
+              "Transfer timeout recovered automatically on retry #1");
+
+        int r404 = 0;
+        const auto res404 = runGet(base + "/missing404", fastCfg, &r404);
+        CHECK(!res404.first && r404 == 0, "Permanent HTTP 404 failed immediately with ZERO retries");
+
+        // Explicit cancellation DURING retry backoff delay -> zero further attempts!
+        {
+            hitsCancel = 0;
+            hiko::RetryingHttpGet g(&testNam);
+            hiko::NetworkRetryConfig slowBackoff = fastCfg;
+            slowBackoff.baseDelayMs = 2000;
+            bool sawRetry = false;
+            bool finishedEmitted = false;
+            QObject::connect(&g, &hiko::RetryingHttpGet::retryScheduled, &g, [&](int, int, int, const QString&) {
+                sawRetry = true;
+                g.cancel();
+            });
+            QObject::connect(&g, &hiko::RetryingHttpGet::finished, &g, [&](bool, const QByteArray&, int, QNetworkReply::NetworkError, const QString&) {
+                finishedEmitted = true;
+            });
+            g.start(QNetworkRequest(QUrl(base + "/cancel-during-backoff")), "CancelTest", slowBackoff);
+            QElapsedTimer t; t.start();
+            while (!sawRetry && t.elapsed() < 2000) QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            CHECK(sawRetry && !g.isActive() && hitsCancel == 1 && !finishedEmitted,
+                  "Cancellation during backoff stops retry immediately with zero further requests");
+        }
+
+        // DownloadManager recovery: corrupt/truncated artifact retried cleanly + reuse of already-verified files + permanent bad checksum rejected!
+        {
+            QTemporaryDir dlDir;
+            hiko::DownloadManager dm;
+            dm.setRetryConfig(fastCfg);
+
+            // Pre-populate an already-verified file on disk to verify cache reuse
+            const QString cachedPath = dlDir.path() + "/cached.bin";
+            { QFile f(cachedPath); CHECK(f.open(QIODevice::WriteOnly), "Open cachedPath"); f.write(goodPayload2); }
+            const QString recoveredPath = dlDir.path() + "/recovered.bin";
+
+            hiko::DownloadRequest reqCached;
+            reqCached.url = base + "/already-valid";
+            reqCached.destPath = cachedPath;
+            reqCached.expectedSha1 = goodSha1_2;
+            reqCached.expectedSize = goodPayload2.size();
+            reqCached.label = "cached.bin";
+
+            hiko::DownloadRequest reqRecover;
+            reqRecover.url = base + "/corrupt-then-good";
+            reqRecover.destPath = recoveredPath;
+            reqRecover.expectedSha1 = goodSha1;
+            reqRecover.expectedSize = goodPayload.size();
+            reqRecover.maxRetries = 3;
+            reqRecover.label = "recovered.bin";
+
+            bool batchDone = false;
+            hiko::DownloadBatchResult bRes;
+            QObject::connect(&dm, &hiko::DownloadManager::batchFinished, &dm, [&](const hiko::DownloadBatchResult& r) {
+                bRes = r; batchDone = true;
+            });
+            dm.startBatch({reqCached, reqRecover}, false);
+            QElapsedTimer t; t.start();
+            while (!batchDone && t.elapsed() < 5000) QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            CHECK(batchDone && bRes.ok && bRes.skippedValidCount == 1 && bRes.downloadedCount == 1 && hitsVerifiedReuse == 0,
+                  "DownloadManager reused verified file without network hit AND recovered corrupted artifact on retry");
+            QFile rf(recoveredPath);
+            CHECK(rf.open(QIODevice::ReadOnly) && rf.readAll() == goodPayload, "Recovered artifact matches exact verified payload");
+
+            // Permanent checksum mismatch MUST fail and NEVER leave corrupt file at destination!
+            const QString badPath = dlDir.path() + "/bad.bin";
+            hiko::DownloadRequest reqBad;
+            reqBad.url = base + "/always-corrupt";
+            reqBad.destPath = badPath;
+            reqBad.expectedSha1 = goodSha1;
+            reqBad.maxRetries = 1;
+            reqBad.label = "bad.bin";
+            batchDone = false;
+            dm.startBatch({reqBad}, false);
+            t.restart();
+            while (!batchDone && t.elapsed() < 5000) QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            CHECK(batchDone && !bRes.ok && !QFileInfo::exists(badPath),
+                  "Permanent checksum failure fails cleanly and never publishes corrupt file");
+        }
+    }
+
+    // 185. v0.5.4 Preset Real Project Titles, Excluded-Item Retention & Exclusive Dependency Pruning (§4)
+    {
+        QTemporaryDir pTmp;
+        hiko::AppState st(pTmp.path(), false);
+
+        // Seed ProviderCache with cached Modrinth titles for opaque IDs AANobbMI (Sodium) & gvQqBUqZ (Lithium)
+        st.contentBrowserManager().cache().put(
+            "modrinth:project:AANobbMI",
+            hiko::ProviderId::Modrinth,
+            "project",
+            R"({"id":"AANobbMI","slug":"sodium","title":"Sodium","description":"Modern rendering engine"})",
+            3600000);
+        st.contentBrowserManager().cache().put(
+            "modrinth:project:gvQqBUqZ",
+            hiko::ProviderId::Modrinth,
+            "project",
+            R"({"id":"gvQqBUqZ","slug":"lithium","title":"Lithium","description":"General optimization mod"})",
+            3600000);
+
+        CHECK(hiko::PresetService::looksLikeOpaqueProjectId("AANobbMI", "AANobbMI"), "Opaque Modrinth ID detected");
+        CHECK(!hiko::PresetService::looksLikeOpaqueProjectId("Sodium", "AANobbMI"), "Human title recognized");
+        CHECK(hiko::PresetService::cachedProjectTitle(&st.contentBrowserManager().cache(), hiko::ProviderId::Modrinth, "AANobbMI") == "Sodium",
+              "Cached Modrinth project title retrieved offline from ProviderCache");
+
+        hiko::GameProfile prof;
+        prof.id = "p-fab263";
+        prof.name = "TestFab263";
+        prof.mcVersion = "26.3";
+        prof.loader = hiko::LoaderType::Fabric;
+        prof.gameDir = pTmp.path() + "/game";
+
+        // Build deterministic catalog:
+        // - AANobbMI (Sodium) -> compatible with 26.3 Fabric, requires shared dep P7dR8mSH (Fabric API)
+        // - gvQqBUqZ (Lithium) -> compatible with 26.3 Fabric, requires shared dep P7dR8mSH + exclusive dep exclDep1 (OnlyForLithium)
+        // - badMod99 (OldMod) -> incompatible with 26.3 Fabric (only 1.20.1)
+        hiko::DependencyCandidateCatalog cat;
+        auto mkFile = [](const QString& fn) {
+            hiko::RemoteVersionFile f;
+            f.fileName = fn;
+            f.downloadUrl = "https://cdn.modrinth.com/data/" + fn;
+            f.primary = true;
+            f.sizeBytes = 102400;
+            return f;
+        };
+
+        hiko::RemoteProjectSummary sShared; sShared.providerId = hiko::ProviderId::Modrinth; sShared.projectId = "P7dR8mSH"; sShared.name = "Fabric API";
+        hiko::RemoteVersionInfo vShared; vShared.providerId = hiko::ProviderId::Modrinth; vShared.projectId = "P7dR8mSH"; vShared.versionId = "v-fapi"; vShared.versionNumber = "0.110.0"; vShared.mcVersions = {"26.3"}; vShared.loaders = {"fabric"}; vShared.files = {mkFile("fabric-api.jar")};
+        cat.insert(sShared, {vShared});
+
+        hiko::RemoteProjectSummary sExcl; sExcl.providerId = hiko::ProviderId::Modrinth; sExcl.projectId = "exclDep1"; sExcl.name = "OnlyForLithium";
+        hiko::RemoteVersionInfo vExcl; vExcl.providerId = hiko::ProviderId::Modrinth; vExcl.projectId = "exclDep1"; vExcl.versionId = "v-excl"; vExcl.versionNumber = "1.0.0"; vExcl.mcVersions = {"26.3"}; vExcl.loaders = {"fabric"}; vExcl.files = {mkFile("excl.jar")};
+        cat.insert(sExcl, {vExcl});
+
+        hiko::RemoteProjectSummary sSod; sSod.providerId = hiko::ProviderId::Modrinth; sSod.projectId = "AANobbMI"; sSod.name = "Sodium";
+        hiko::RemoteVersionInfo vSod; vSod.providerId = hiko::ProviderId::Modrinth; vSod.projectId = "AANobbMI"; vSod.versionId = "v-sod"; vSod.versionNumber = "0.6.10"; vSod.mcVersions = {"26.3"}; vSod.loaders = {"fabric"}; vSod.files = {mkFile("sodium.jar")};
+        hiko::RemoteDependency dShared; dShared.providerId = hiko::ProviderId::Modrinth; dShared.projectId = "P7dR8mSH"; dShared.type = hiko::RemoteDependencyType::Required;
+        vSod.dependencies = {dShared};
+        cat.insert(sSod, {vSod});
+
+        hiko::RemoteProjectSummary sLit; sLit.providerId = hiko::ProviderId::Modrinth; sLit.projectId = "gvQqBUqZ"; sLit.name = "Lithium";
+        hiko::RemoteVersionInfo vLit; vLit.providerId = hiko::ProviderId::Modrinth; vLit.projectId = "gvQqBUqZ"; vLit.versionId = "v-lit"; vLit.versionNumber = "0.15.0"; vLit.mcVersions = {"26.3"}; vLit.loaders = {"fabric"}; vLit.files = {mkFile("lithium.jar")};
+        hiko::RemoteDependency dExcl; dExcl.providerId = hiko::ProviderId::Modrinth; dExcl.projectId = "exclDep1"; dExcl.type = hiko::RemoteDependencyType::Required;
+        vLit.dependencies = {dShared, dExcl};
+        cat.insert(sLit, {vLit});
+
+        hiko::RemoteProjectSummary sBad; sBad.providerId = hiko::ProviderId::Modrinth; sBad.projectId = "badMod99"; sBad.name = "LegacyOptimizer";
+        hiko::RemoteVersionInfo vBad; vBad.providerId = hiko::ProviderId::Modrinth; vBad.projectId = "badMod99"; vBad.versionId = "v-bad"; vBad.versionNumber = "1.0.0"; vBad.mcVersions = {"1.20.1"}; vBad.loaders = {"fabric"}; vBad.files = {mkFile("old.jar")};
+        cat.insert(sBad, {vBad});
+
+        hiko::ContentPreset preset;
+        preset.id = "preset-opt";
+        preset.name = "Optimization Test";
+        auto mkEntry = [](const QString& id, const QString& projId) {
+            hiko::PresetEntry e;
+            e.id = id;
+            e.displayName = projId; // Deliberately opaque Modrinth ID!
+            e.providerId = hiko::ProviderId::Modrinth;
+            e.projectId = projId;
+            e.hasProviderIdentity = true;
+            e.contentType = hiko::ContentType::Mod;
+            e.required = true;
+            return e;
+        };
+        preset.entries = {mkEntry("e-sod", "AANobbMI"), mkEntry("e-lit", "gvQqBUqZ"), mkEntry("e-bad", "badMod99")};
+
+        // Plan 1: all checked -> blocked by LegacyOptimizer, human titles resolved!
+        const auto planBlocked = hiko::PresetService::evaluatePresetForProfile(
+            preset, prof, {}, {}, cat, &st.dataPaths(), {});
+        CHECK(planBlocked.hasBlockingIssues, "Plan blocked while incompatible required mod is checked");
+        CHECK(planBlocked.items.size() == 3, "All 3 preset entries present");
+        CHECK(planBlocked.items[0].entry.displayName == "Sodium" &&
+              planBlocked.items[1].entry.displayName == "Lithium" &&
+              planBlocked.items[2].entry.displayName == "LegacyOptimizer",
+              "Opaque Modrinth IDs replaced with real human-readable project titles");
+
+        // Plan 2: uncheck incompatible mod + Lithium -> plan unblocks, unchecked items REMAIN VISIBLE as ExcludedByUser,
+        // exclusive dependency OnlyForLithium is REMOVED, while shared dependency Fabric API is PRESERVED!
+        const QHash<QString, QString> cachedTitles = {
+            {"modrinth:AANobbMI", "Sodium"},
+            {"modrinth:gvQqBUqZ", "Lithium"},
+            {"modrinth:badMod99", "LegacyOptimizer"}
+        };
+        const auto planClean = hiko::PresetService::evaluatePresetForProfile(
+            preset, prof, {}, {}, cat, &st.dataPaths(), {"e-bad", "e-lit"}, {}, false,
+            hiko::ReleaseChannelFlag::Release, cachedTitles);
+        CHECK(!planClean.hasBlockingIssues, "Excluding incompatible mod unblocks preset plan");
+        CHECK(planClean.items.size() == 3, "Excluded entries stay visible so user can check them again");
+        CHECK(planClean.items[1].status == hiko::PresetItemPlanStatus::ExcludedByUser &&
+              planClean.items[1].entry.displayName == "Lithium",
+              "Excluded item retains human title and ExcludedByUser status");
+        CHECK(planClean.items[2].status == hiko::PresetItemPlanStatus::ExcludedByUser,
+              "Excluded incompatible item marked ExcludedByUser");
+
+        bool hasFabricApi = false, hasOnlyForLithium = false;
+        for (const auto& act : planClean.dependencyResult.actions) {
+            if (act.project.projectId == "P7dR8mSH") hasFabricApi = true;
+            if (act.project.projectId == "exclDep1") hasOnlyForLithium = true;
+        }
+        CHECK(hasFabricApi, "Dependency required by remaining mod (Fabric API) is PRESERVED");
+        CHECK(!hasOnlyForLithium, "Dependency needed exclusively by excluded mod (OnlyForLithium) is REMOVED");
+    }
+
+    // 186. v0.5.4 Modded 4-Loader Skin Integration & HMAC Security Regression (§14)
+    {
+        hiko::Account acc;
+        acc.type = hiko::AccountType::Local;
+        acc.username = "ModSkinTester";
+        acc.skinSource = hiko::AccountSkinSource::Custom;
+        acc.skinPath = "/tmp/dummy_skin.png";
+        acc.skinModel = hiko::SkinModel::Slim;
+
+        hiko::InstalledContentItem cslMod;
+        cslMod.fileName = "CustomSkinLoader_Fabric-15.1.jar";
+        cslMod.modId = "customskinloader";
+        cslMod.enabled = true;
+
+        const QVector<QPair<hiko::LoaderType, QString>> loaders = {
+            {hiko::LoaderType::Fabric, "26.3"},
+            {hiko::LoaderType::Fabric, "1.21.1"},
+            {hiko::LoaderType::Forge, "1.20.1"},
+            {hiko::LoaderType::NeoForge, "1.21.1"}
+        };
+        for (const auto& pair : loaders) {
+            hiko::GameProfile gp;
+            gp.loader = pair.first;
+            gp.mcVersion = pair.second;
+            const auto rep = hiko::LocalSkinService::evaluateProfileSkinSupport(gp, &acc, {cslMod}, true, true);
+            CHECK(rep.status == hiko::SkinIntegrationStatus::SupportedReady,
+                  "All 4 mod loaders remain SupportedReady with CustomSkinLoader even when experimentalVanillaSkins=true");
+        }
+    }
+
+    std::cout << "hiko_models_test PASSED (all 186 Milestone 2.0–5.4 suites verified)\n";
     return 0;
 }

@@ -56,6 +56,7 @@ private:
     bool m_planResolved = false;
     bool m_applying = false;
     bool m_rebuilding = false;
+    bool m_recalcScheduled = false;
 
     QSet<QString> m_selectedRelPaths;
     QHash<QString, ContentUpdateEntry> m_entryByRelPath;

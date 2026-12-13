@@ -339,32 +339,36 @@ void JavaInstallerService::queryAvailableRuntime(int majorVersion, bool offlineM
     emit stageChanged(QString("Querying official Eclipse Adoptium metadata for Java %1 (%2)...").arg(majorVersion).arg(arch));
 
     QNetworkRequest req((QUrl(urlStr)));
-    req.setTransferTimeout(15000);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.3");
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.4");
 
-    m_activeReply = m_nam.get(req);
-    connect(m_activeReply, &QNetworkReply::finished, this, [this, majorVersion]() {
-        QNetworkReply* reply = m_activeReply;
-        m_activeReply = nullptr;
+    if (m_metaGet) {
+        m_metaGet->cancel();
+        m_metaGet->deleteLater();
+    }
+    auto* getter = new RetryingHttpGet(&m_nam, this);
+    m_metaGet = getter;
+    connect(getter, &RetryingHttpGet::retryScheduled, this, [this](int, int, int, const QString& status) {
+        if (m_cancelled) return;
+        emit stageChanged(status);
+        emit logMessage(LogSeverity::Warning, "JavaInstall", status);
+    });
+    connect(getter, &RetryingHttpGet::finished, this,
+            [this, getter, majorVersion](bool ok, const QByteArray& body, int, QNetworkReply::NetworkError netErr, const QString& errStr) {
+        if (m_metaGet == getter) m_metaGet = nullptr;
+        getter->deleteLater();
         m_busy = false;
-        if (!reply) return;
 
-        if (m_cancelled || reply->error() == QNetworkReply::OperationCanceledError) {
-            reply->deleteLater();
+        if (m_cancelled || netErr == QNetworkReply::OperationCanceledError) {
             emit installCancelled();
             return;
         }
-        if (reply->error() != QNetworkReply::NoError) {
-            const QString err = "Failed to query Eclipse Adoptium API: " + reply->errorString();
-            reply->deleteLater();
+        if (!ok) {
+            const QString err = "Failed to query Eclipse Adoptium API: " + errStr;
             emit logMessage(LogSeverity::Warning, "JavaInstall", err);
             emit offerFailed(err);
             return;
         }
-
-        const QByteArray body = reply->readAll();
-        reply->deleteLater();
 
         JavaInstallOffer offer;
         QString parseErr;
@@ -375,6 +379,10 @@ void JavaInstallerService::queryAvailableRuntime(int majorVersion, bool offlineM
         }
         emit offerReady(offer);
     });
+
+    NetworkRetryConfig retryCfg;
+    retryCfg.transferTimeoutMs = 15000;
+    getter->start(req, QString("Eclipse Adoptium Java %1 metadata").arg(majorVersion), retryCfg);
 }
 
 void JavaInstallerService::startInstall(const JavaInstallOffer& offer) {
@@ -430,7 +438,7 @@ void JavaInstallerService::startInstall(const JavaInstallOffer& offer) {
     QNetworkRequest req((QUrl(offer.downloadUrl)));
     req.setTransferTimeout(60000);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.3");
+    req.setHeader(QNetworkRequest::UserAgentHeader, "hikoLauncher/0.5.4");
 
     m_activeReply = m_nam.get(req);
     connect(m_activeReply, &QNetworkReply::readyRead, this, [this, outFile]() {
@@ -560,6 +568,12 @@ void JavaInstallerService::startInstall(const JavaInstallOffer& offer) {
 
 void JavaInstallerService::cancel() {
     m_cancelled = true;
+    if (m_metaGet) {
+        RetryingHttpGet* g = m_metaGet;
+        m_metaGet = nullptr;
+        g->cancel();
+        g->deleteLater();
+    }
     if (m_activeReply) {
         QNetworkReply* r = m_activeReply;
         m_activeReply = nullptr;
