@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="description" content="hikoLauncher v0.5.2 — A lightweight, native C++20/Qt6 Linux Minecraft launcher and local dedicated server manager.">
+<meta name="description" content="hikoLauncher v0.5.3 — A lightweight, native C++20/Qt6 Linux Minecraft launcher and local dedicated server manager.">
 <title>hikoLauncher — Native Linux Minecraft Launcher &amp; Server Manager</title>
 <link rel="icon" type="image/svg+xml" href="assets/logo.svg">
 
@@ -233,7 +233,7 @@ footer {
 <section class="hero">
     <div class="container">
         <div class="pill-row">
-            <span class="pill">v0.5.2 Stable Release</span>
+            <span class="pill">v0.5.3 (Experimental Vanilla Skins) · v0.5.2 Stable</span>
             <span class="pill pink">GPL-3.0-only · Zero Telemetry</span>
             <span class="pill">Native C++20 &amp; Qt 6 Widgets</span>
         </div>
@@ -244,7 +244,7 @@ footer {
             and Ed25519 signed updates — with zero Electron, zero ads, and zero telemetry.
         </p>
         <div class="cta-row">
-            <a class="btn primary" href="#install">Install hikoLauncher v0.5.2</a>
+            <a class="btn primary" href="#install">Install hikoLauncher v0.5.3</a>
             <a class="btn" href="https://github.com/loji8mode/hikoLauncher">View Source on GitHub</a>
         </div>
 
@@ -334,7 +334,7 @@ footer {
             <img src="assets/screenshots/accounts-skins.webp" alt="Accounts and Experimental Vanilla Skins settings" loading="lazy" width="1280" height="800">
             <figcaption class="meta">
                 <h3>Accounts &amp; Skins</h3>
-                <p>Local account management, 3D skin preview, CustomSkinLoader integration, and honest opt-in Experimental Vanilla Skins notice.</p>
+                <p>Local account management, 3D skin preview, CustomSkinLoader integration, and opt-in Experimental Vanilla Skin Support (local singleplayer Classic/Slim + 3D outer layers verified on MC 1.21.4 &amp; 26.3).</p>
             </figcaption>
         </figure>
         <figure class="shot-card">
@@ -359,7 +359,7 @@ footer {
     <p class="sec-sub">Choose your preferred Linux package format. Verify downloaded release files with <code>sha256sum -c SHA256SUMS.txt</code>.</p>
 
     <div class="notice-banner">
-        <strong>Release Status:</strong> <code>v0.5.2</code> is currently a locally verified stable release build (182/182 tests passing under GCC &amp; Clang ASan+UBSan). GitHub Release downloads, AUR packages (<code>hikolauncher</code> / <code>hikolauncher-bin</code>), and the signed <code>pacman</code> repository will go live once the maintainer publishes the <code>v0.5.2</code> tag.
+        <strong>Release Status:</strong> <code>v0.5.2</code> (<code>milestone-5.2-release-stable</code>, 182/182 tests) is sealed as the stable release baseline, and <code>v0.5.3</code> (<code>milestone-5.3-experimental-vanilla-skins</code>, 183/183 tests passing under GCC &amp; Clang ASan+UBSan) adds opt-in <strong>Experimental</strong> local Vanilla custom skin rendering. GitHub Release downloads, AUR packages (<code>hikolauncher</code> / <code>hikolauncher-bin</code>), and the signed <code>pacman</code> repository will go live once published by the maintainer.
     </div>
 
     <div class="install-grid">
@@ -388,17 +388,17 @@ sudo pacman -Syu hikolauncher</pre>
             <h3>Arch Linux — Local Package</h3>
             <p class="note">Install directly from the verified GitHub Release archive:</p>
             <pre>sha256sum -c SHA256SUMS.txt --ignore-missing
-sudo pacman -U hikolauncher-0.5.2-1-x86_64.pkg.tar.zst</pre>
+sudo pacman -U hikolauncher-0.5.3-1-x86_64.pkg.tar.zst</pre>
         </div>
 
         <div class="install-card">
-            <h3>Portable Linux AppImage (46 MB)</h3>
+            <h3>Portable Linux AppImage (47 MB)</h3>
             <p class="note">Works across Arch, Ubuntu, Debian, Fedora, and openSUSE:</p>
-            <pre>chmod +x hikoLauncher-0.5.2-x86_64.AppImage
-./hikoLauncher-0.5.2-x86_64.AppImage
+            <pre>chmod +x hikoLauncher-0.5.3-x86_64.AppImage
+./hikoLauncher-0.5.3-x86_64.AppImage
 
 # Without FUSE2:
-APPIMAGE_EXTRACT_AND_RUN=1 ./hikoLauncher-0.5.2-x86_64.AppImage</pre>
+APPIMAGE_EXTRACT_AND_RUN=1 ./hikoLauncher-0.5.3-x86_64.AppImage</pre>
         </div>
     </div>
 </section>
@@ -417,7 +417,7 @@ APPIMAGE_EXTRACT_AND_RUN=1 ./hikoLauncher-0.5.2-x86_64.AppImage</pre>
         </article>
         <article class="card">
             <h3>Honest Limitations</h3>
-            <p>Unmodified Vanilla Minecraft cannot display unsigned offline skins due to Mojang <code>authlib</code> signature/domain checks (experimental Vanilla skin support is being researched for <code>v0.5.3</code>). CurseForge content is opened directly on the official website via the Browse <code>CurseForge ↗</code> button for manual download and local import — zero scraping and zero API keys required.</p>
+            <p><strong>Experimental Vanilla Skin Support</strong> (<code>v0.5.3</code>, opt-in) renders your local Classic/Slim skin in Vanilla singleplayer via a loopback-only (<code>127.0.0.1</code>) ephemeral RSA-2048 <code>authlib</code> session without editing JARs or uploading skins externally; standard offline-mode (<code>online-mode=false</code>) Vanilla servers and unmodified Vanilla peers still display default skins (use Fabric, Forge, or NeoForge + CustomSkinLoader for mutual multiplayer skins). CurseForge content is opened directly on the official website via the Browse <code>CurseForge ↗</code> button for manual download and local import — zero scraping and zero API keys required.</p>
         </article>
     </div>
 </section>
