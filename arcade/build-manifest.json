@@ -1,0 +1,15 @@
+{
+  "version": "0.3.4",
+  "builtAt": "2026-12-14T12:10:24.936Z",
+  "metrics": {
+    "coreRawBytes": 805379,
+    "coreGzipBytes": 241352,
+    "coreGzipKb": 235.7,
+    "catalogRawBytes": 1151583,
+    "catalogGzipBytes": 175989,
+    "catalogGzipKb": 171.86,
+    "altLocaleGzipKb": 13.94,
+    "coreBudgetPass": true,
+    "catalogBudgetPass": true
+  }
+}

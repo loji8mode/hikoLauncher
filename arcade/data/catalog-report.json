@@ -1,0 +1,747 @@
+{
+  "totalVerifiedEntries": 1166,
+  "contentCount": 1111,
+  "optimizationCount": 55,
+  "recommendedCount": 257,
+  "excludedCount": 220,
+  "excludedLibraries": 167,
+  "excludedClientOnly": 105,
+  "versionCoverage": {
+    "1.20.1": 1101,
+    "1.21.1": 1012,
+    "1.21.4": 558,
+    "26.3": 529,
+    "26.4": 233
+  },
+  "loaderCoverage": {
+    "fabric": 889,
+    "forge": 844,
+    "neoforge": 860,
+    "paper": 158,
+    "spigot": 123
+  },
+  "chunkCount": 12,
+  "snapshotTimestamp": "2026-12-13T16:33:50.933Z",
+  "excludedSample": [
+    {
+      "id": "1u6JkXh5",
+      "slug": "worldedit",
+      "title": "WorldEdit",
+      "reason": "unverified_server_side:unknown"
+    },
+    {
+      "id": "P7dR8mSH",
+      "slug": "fabric-api",
+      "title": "Fabric API",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "DKY9btbd",
+      "slug": "worldguard",
+      "title": "WorldGuard",
+      "reason": "pure_library"
+    },
+    {
+      "id": "l6YH9Als",
+      "slug": "spark",
+      "title": "spark",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "lhGA9TYQ",
+      "slug": "architectury-api",
+      "title": "Architectury API",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "9s6osm5g",
+      "slug": "cloth-config",
+      "title": "Cloth Config API",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "AANobbMI",
+      "slug": "sodium",
+      "title": "Sodium",
+      "reason": "client_only_server_unsupported"
+    },
+    {
+      "id": "r7tyeVvQ",
+      "slug": "computercraft",
+      "title": "ComputerCraft",
+      "reason": "no_matching_target_version_or_loader"
+    },
+    {
+      "id": "EsAfCjCV",
+      "slug": "appleskin",
+      "title": "AppleSkin",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "ohNO6lps",
+      "slug": "forge-config-api-port",
+      "title": "Forge Config API Port",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "OsZiaDHq",
+      "slug": "creativecore",
+      "title": "CreativeCore",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "vvuO3ImH",
+      "slug": "curios",
+      "title": "Curios API",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "fRiHVvU7",
+      "slug": "emi",
+      "title": "EMI",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "codAaoxh",
+      "slug": "midnightlib",
+      "title": "MidnightLib",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "w7ThoJFB",
+      "slug": "zoomify",
+      "title": "Zoomify (Zoom)",
+      "reason": "client_only_server_unsupported"
+    },
+    {
+      "id": "u6dRKJwZ",
+      "slug": "jei",
+      "title": "Just Enough Items (JEI)",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "yM94ont6",
+      "slug": "notenoughcrashes",
+      "title": "Not Enough Crashes",
+      "reason": "client_visual_only"
+    },
+    {
+      "id": "QAGBst4M",
+      "slug": "puzzles-lib",
+      "title": "Puzzles Lib",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "Aqlf1Shp",
+      "slug": "forgified-fabric-api",
+      "title": "Forgified Fabric API",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "IwCkru1D",
+      "slug": "cicada",
+      "title": "CICADA",
+      "reason": "pure_library"
+    },
+    {
+      "id": "rOUBggPv",
+      "slug": "supermartijn642s-core-lib",
+      "title": "SuperMartijn642's Core Lib",
+      "reason": "pure_library"
+    },
+    {
+      "id": "MVARlG2f",
+      "slug": "zeta",
+      "title": "Zeta",
+      "reason": "pure_library"
+    },
+    {
+      "id": "kkmrDlKT",
+      "slug": "terrablender",
+      "title": "TerraBlender",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "1eAoo2KR",
+      "slug": "yacl",
+      "title": "YetAnotherConfigLib (YACL)",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "WKwQAwke",
+      "slug": "libjf",
+      "title": "LibJF",
+      "reason": "pure_library"
+    },
+    {
+      "id": "NcUtCpym",
+      "slug": "xaeros-world-map",
+      "title": "Xaero's World Map",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "5faXoLqX",
+      "slug": "iceberg",
+      "title": "Iceberg",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "ufdDoWPd",
+      "slug": "kiwi",
+      "title": "Kiwi 🥝",
+      "reason": "pure_library"
+    },
+    {
+      "id": "nU0bVIaL",
+      "slug": "patchouli",
+      "title": "Patchouli",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "qyVF9oeo",
+      "slug": "sound-physics-remastered",
+      "title": "Sound Physics Remastered",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "nrikgvxm",
+      "slug": "particle-rain",
+      "title": "Particle Rain",
+      "reason": "client_only_server_unsupported"
+    },
+    {
+      "id": "RH2KUdKJ",
+      "slug": "shatterbyte-lib",
+      "title": "ShatterLib | OctoLib",
+      "reason": "pure_library"
+    },
+    {
+      "id": "SNVQ2c0g",
+      "slug": "mru",
+      "title": "MRU",
+      "reason": "pure_library"
+    },
+    {
+      "id": "e0M1UDsY",
+      "slug": "collective",
+      "title": "Collective",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "uy4Cnpcm",
+      "slug": "bookshelf-lib",
+      "title": "Bookshelf",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "sk9knFPE",
+      "slug": "rhino",
+      "title": "Rhino",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "hYykXjDp",
+      "slug": "fzzy-config",
+      "title": "Fzzy Config",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "nvQzSEkH",
+      "slug": "jade",
+      "title": "Jade 🔍",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "1bokaNcj",
+      "slug": "xaeros-minimap",
+      "title": "Xaero's Minimap",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "qQyHxfxd",
+      "slug": "no-chat-reports",
+      "title": "No Chat Reports",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "nfn13YXA",
+      "slug": "rei",
+      "title": "Roughly Enough Items (REI)",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "9mtu0sUO",
+      "slug": "fast-ip-ping",
+      "title": "Fast IP Ping",
+      "reason": "client_only_server_unsupported"
+    },
+    {
+      "id": "M1953qlQ",
+      "slug": "resourceful-config",
+      "title": "Resourceful Config",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "rLLJ1OZM",
+      "slug": "coroutil",
+      "title": "CoroUtil",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "eXts2L7r",
+      "slug": "placeholder-api",
+      "title": "Text Placeholder API",
+      "reason": "pure_library"
+    },
+    {
+      "id": "5aaWibi9",
+      "slug": "trinkets",
+      "title": "Trinkets",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "8BmcQJ2H",
+      "slug": "geckolib",
+      "title": "Geckolib",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "Wq5SjeWM",
+      "slug": "fancymenu",
+      "title": "FancyMenu",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "jJfV67b1",
+      "slug": "citadel",
+      "title": "Citadel",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "cl223EMc",
+      "slug": "cristel-lib",
+      "title": "Cristel Lib",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "ordsPcFz",
+      "slug": "kotlin-for-forge",
+      "title": "Kotlin for Forge",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "Ha28R6CL",
+      "slug": "fabric-language-kotlin",
+      "title": "Fabric Language Kotlin",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "G1hIVOrD",
+      "slug": "resourceful-lib",
+      "title": "Resourceful Lib",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "2M01OLQq",
+      "slug": "shulkerboxtooltip",
+      "title": "Shulker Box Tooltip",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "ccKDOlHs",
+      "slug": "owo-lib",
+      "title": "oωo (owo-lib)",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "J81TRJWm",
+      "slug": "konkrete",
+      "title": "Konkrete",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "Gi02250Z",
+      "slug": "almanac",
+      "title": "Almanac",
+      "reason": "pure_library"
+    },
+    {
+      "id": "gedNE4y2",
+      "slug": "playeranimator",
+      "title": "playerAnimator",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "twkfQtEc",
+      "slug": "moonlight",
+      "title": "Moonlight Lib",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "MBAkmtvl",
+      "slug": "balm",
+      "title": "Balm",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "Eldc1g37",
+      "slug": "tcdcommons",
+      "title": "TCDCommons API",
+      "reason": "library_or_diagnostic_title"
+    },
+    {
+      "id": "umyGl7zF",
+      "slug": "kubejs",
+      "title": "KubeJS",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "gF3BGWvG",
+      "slug": "open-parties-and-claims",
+      "title": "Open Parties and Claims",
+      "reason": "pure_library"
+    },
+    {
+      "id": "HaaH232J",
+      "slug": "yeetus-experimentus",
+      "title": "Yeetus Experimentus",
+      "reason": "client_only_server_unsupported"
+    },
+    {
+      "id": "LN9BxssP",
+      "slug": "supermartijn642s-config-lib",
+      "title": "SuperMartijn642's Config Lib",
+      "reason": "pure_library"
+    },
+    {
+      "id": "Ua7DFN59",
+      "slug": "yungs-api",
+      "title": "YUNG's API",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "s3dmwKy5",
+      "slug": "glitchcore",
+      "title": "GlitchCore",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "jtmvUHXj",
+      "slug": "accessories",
+      "title": "Accessories",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "P1Kv5EAO",
+      "slug": "necronomicon",
+      "title": "Necronomicon API",
+      "reason": "pure_library"
+    },
+    {
+      "id": "FYpiwiBR",
+      "slug": "connector-extras",
+      "title": "Connector Extras",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "ziOp6EO8",
+      "slug": "corgilib",
+      "title": "CorgiLib",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "IYY9Siz8",
+      "slug": "jamlib",
+      "title": "JamLib",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "lL2MtE37",
+      "slug": "bad-wither-no-cookie",
+      "title": "Bad Wither No Cookie - Reloaded",
+      "reason": "client_only_server_unsupported"
+    },
+    {
+      "id": "WMDesFsZ",
+      "slug": "imblocker-original",
+      "title": "IMBlocker",
+      "reason": "client_only_server_unsupported"
+    },
+    {
+      "id": "vBbPDuOs",
+      "slug": "txnilib",
+      "title": "TxniLib",
+      "reason": "pure_library"
+    },
+    {
+      "id": "i6fiqm5y",
+      "slug": "platform",
+      "title": "Platform",
+      "reason": "pure_library"
+    },
+    {
+      "id": "7zlUOZvb",
+      "slug": "azurelib",
+      "title": "AzureLib",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "9jxwkYQL",
+      "slug": "sophisticated-core-unofficial-fabric-port",
+      "title": "Sophisticated Core (Unofficial Fabric port)",
+      "reason": "pure_library"
+    },
+    {
+      "id": "t5W7Jfwy",
+      "slug": "pehkui",
+      "title": "Pehkui",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "BgNRHReB",
+      "slug": "bclib",
+      "title": "BCLib",
+      "reason": "pure_library"
+    },
+    {
+      "id": "aaRl8GiW",
+      "slug": "prickle",
+      "title": "Prickle",
+      "reason": "pure_library"
+    },
+    {
+      "id": "lfHFW1mp",
+      "slug": "journeymap",
+      "title": "JourneyMap",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "K01OU20C",
+      "slug": "cardinal-components-api",
+      "title": "Cardinal Components API",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "EnPUzSTg",
+      "slug": "xaeroplus",
+      "title": "XaeroPlus",
+      "reason": "client_only_server_unsupported"
+    },
+    {
+      "id": "4XJZeZbM",
+      "slug": "do-api",
+      "title": "[Let's Do] API",
+      "reason": "pure_library"
+    },
+    {
+      "id": "fU7jbFHc",
+      "slug": "obscure-api",
+      "title": "Obscure API",
+      "reason": "pure_library"
+    },
+    {
+      "id": "VsM5EDoI",
+      "slug": "blueprint",
+      "title": "Blueprint",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "KwWsINvD",
+      "slug": "open-loader",
+      "title": "Open Loader",
+      "reason": "pure_library"
+    },
+    {
+      "id": "9Pk89J3g",
+      "slug": "justenoughbreeding",
+      "title": "Just Enough Breeding (JEBr)",
+      "reason": "client_only_server_unsupported"
+    },
+    {
+      "id": "ftdbN0KK",
+      "slug": "badpackets",
+      "title": "bad packets",
+      "reason": "pure_library"
+    },
+    {
+      "id": "40FYwb4z",
+      "slug": "caelus",
+      "title": "Caelus API",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "SCAopByd",
+      "slug": "srdp",
+      "title": "Simple Rich Discord Presence",
+      "reason": "client_only_server_unsupported"
+    },
+    {
+      "id": "yjgIrBjZ",
+      "slug": "auth-me",
+      "title": "Auth Me",
+      "reason": "client_only_server_unsupported"
+    },
+    {
+      "id": "2u6LRnMa",
+      "slug": "botarium",
+      "title": "Botarium",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "qbbO7Jns",
+      "slug": "emi-loot",
+      "title": "EMI Loot",
+      "reason": "pure_library"
+    },
+    {
+      "id": "Bqnfeesx",
+      "slug": "reactive-music",
+      "title": "Reactive Music",
+      "reason": "client_only_server_unsupported"
+    },
+    {
+      "id": "dQcfqGbl",
+      "slug": "cobweb",
+      "title": "Cobweb",
+      "reason": "pure_library"
+    },
+    {
+      "id": "HgALhmVM",
+      "slug": "night-config-fixes",
+      "title": "Night Config Fixes",
+      "reason": "pure_library"
+    },
+    {
+      "id": "A4YQgwzz",
+      "slug": "music-notification",
+      "title": "Music Notification",
+      "reason": "client_only_server_unsupported"
+    },
+    {
+      "id": "T9PomCSv",
+      "slug": "sable",
+      "title": "Sable",
+      "reason": "pure_library"
+    },
+    {
+      "id": "vuGFx44e",
+      "slug": "tool-stats",
+      "title": "Tool Stats",
+      "reason": "client_visual_only"
+    },
+    {
+      "id": "meZK2DCX",
+      "slug": "dawn",
+      "title": "Dawn API",
+      "reason": "pure_library"
+    },
+    {
+      "id": "lVP9aUaY",
+      "slug": "cobblemon-tim-core",
+      "title": "Cobblemon Tim Core",
+      "reason": "pure_library"
+    },
+    {
+      "id": "4HeIHvIP",
+      "slug": "jump-over-fences",
+      "title": "Jump Over Fences",
+      "reason": "client_only_server_unsupported"
+    },
+    {
+      "id": "PuyPazRT",
+      "slug": "smartbrainlib",
+      "title": "SmartBrainLib",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "pduQXSbl",
+      "slug": "azurelib-armor",
+      "title": "AzureLib Armor",
+      "reason": "pure_library"
+    },
+    {
+      "id": "eiktJyw1",
+      "slug": "every-compat",
+      "title": "Every Compat (Wood Good)",
+      "reason": "pure_library"
+    },
+    {
+      "id": "9TbXlAut",
+      "slug": "thermoo",
+      "title": "Thermoo",
+      "reason": "pure_library"
+    },
+    {
+      "id": "Q8xUICr6",
+      "slug": "ash-api",
+      "title": "Ash API",
+      "reason": "pure_library"
+    },
+    {
+      "id": "4Rh1Mobu",
+      "slug": "flerovium",
+      "title": "Flerovium",
+      "reason": "client_only_server_unsupported"
+    },
+    {
+      "id": "xGdtZczs",
+      "slug": "polymer",
+      "title": "Polymer",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "7tEfOcA7",
+      "slug": "mezzconfig",
+      "title": "MezzConfig",
+      "reason": "pure_library"
+    },
+    {
+      "id": "HIuqnQpi",
+      "slug": "common-network",
+      "title": "Common Network",
+      "reason": "pure_library"
+    },
+    {
+      "id": "aTaCgKLW",
+      "slug": "silk",
+      "title": "Silk",
+      "reason": "pure_library"
+    },
+    {
+      "id": "T8TGycIQ",
+      "slug": "structure-gel-api",
+      "title": "Structure Gel API",
+      "reason": "excluded_library_or_client_or_diag"
+    },
+    {
+      "id": "49C5QgTK",
+      "slug": "fragmentum",
+      "title": "Fragmentum",
+      "reason": "pure_library"
+    },
+    {
+      "id": "FoVacERa",
+      "slug": "lionfish-api",
+      "title": "Lionfish-API",
+      "reason": "pure_library"
+    },
+    {
+      "id": "OClpEDe3",
+      "slug": "villagerconfig",
+      "title": "VillagerConfig",
+      "reason": "pure_library"
+    },
+    {
+      "id": "4Vh3BQ3F",
+      "slug": "l2library",
+      "title": "L2 Library",
+      "reason": "pure_library"
+    },
+    {
+      "id": "iDiIfZLX",
+      "slug": "seasonhud-fabric",
+      "title": "SeasonHud-Fabric",
+      "reason": "client_visual_only"
+    }
+  ]
+}

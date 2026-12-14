@@ -1,0 +1,166 @@
+/* Hiko Server Tycoon v0.3.0 — Design Tokens (Dark/Light, hikoLauncher Mint-Green + Pink + Semantic Status Colors) */
+
+:root {
+  --bg: #f3f7f5;
+  --bg-elev: #ffffff;
+  --bg-soft: #e9f2ed;
+  --bg-muted: #dde9e2;
+  --border: #c8dcd0;
+  --border-strong: #92b2a1;
+
+  --green: #229267;
+  --green-strong: #1a7652;
+  --green-soft: rgba(34, 146, 103, 0.13);
+
+  --pink: #cf5d98;
+  --pink-strong: #b64781;
+  --pink-soft: rgba(207, 93, 152, 0.14);
+
+  --amber: #c2780e;
+  --amber-soft: rgba(194, 120, 14, 0.15);
+
+  --danger: #d13445;
+  --danger-soft: rgba(209, 52, 69, 0.13);
+
+  --info: #2874bc;
+  --info-soft: rgba(40, 116, 188, 0.13);
+
+  --neutral: #64756d;
+  --neutral-soft: rgba(100, 117, 109, 0.12);
+
+  --text: #131c17;
+  --muted: #4b5d54;
+  --on-accent: #081811;
+
+  --shadow: 0 6px 20px rgba(14, 34, 24, 0.07);
+  --shadow-hover: 0 10px 26px rgba(14, 34, 24, 0.11);
+  --pixel-shadow: 3px 3px 0 rgba(34, 146, 103, 0.26);
+  --radius: 12px;
+  --radius-sm: 7px;
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", "Fira Code", Menlo, Consolas, monospace;
+  --font-scale: 1;
+}
+
+:root[data-theme="dark"] {
+  --bg: #0d1214;
+  --bg-elev: #151c20;
+  --bg-soft: #1b2427;
+  --bg-muted: #222e31;
+  --border: #2a373b;
+  --border-strong: #41555c;
+
+  --green: #7fe2a8;
+  --green-strong: #58cc89;
+  --green-soft: rgba(127, 226, 168, 0.14);
+
+  --pink: #f1a3ce;
+  --pink-strong: #e382b8;
+  --pink-soft: rgba(241, 163, 206, 0.15);
+
+  --amber: #f5bc58;
+  --amber-soft: rgba(245, 188, 88, 0.15);
+
+  --danger: #f46b79;
+  --danger-soft: rgba(244, 107, 121, 0.16);
+
+  --info: #78baf7;
+  --info-soft: rgba(120, 186, 247, 0.15);
+
+  --neutral: #8e9fa6;
+  --neutral-soft: rgba(142, 159, 166, 0.14);
+
+  --text: #eff5f2;
+  --muted: #98a9b0;
+  --on-accent: #07160f;
+
+  --shadow: 0 10px 28px rgba(0, 0, 0, 0.44);
+  --shadow-hover: 0 14px 34px rgba(0, 0, 0, 0.56);
+  --pixel-shadow: 3px 3px 0 rgba(127, 226, 168, 0.22);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0d1214;
+    --bg-elev: #151c20;
+    --bg-soft: #1b2427;
+    --bg-muted: #222e31;
+    --border: #2a373b;
+    --border-strong: #41555c;
+    --green: #7fe2a8;
+    --green-strong: #58cc89;
+    --green-soft: rgba(127, 226, 168, 0.14);
+    --pink: #f1a3ce;
+    --pink-strong: #e382b8;
+    --pink-soft: rgba(241, 163, 206, 0.15);
+    --amber: #f5bc58;
+    --amber-soft: rgba(245, 188, 88, 0.15);
+    --danger: #f46b79;
+    --danger-soft: rgba(244, 107, 121, 0.16);
+    --info: #78baf7;
+    --info-soft: rgba(120, 186, 247, 0.15);
+    --neutral: #8e9fa6;
+    --neutral-soft: rgba(142, 159, 166, 0.14);
+    --text: #eff5f2;
+    --muted: #98a9b0;
+    --on-accent: #07160f;
+    --shadow: 0 10px 28px rgba(0, 0, 0, 0.44);
+    --shadow-hover: 0 14px 34px rgba(0, 0, 0, 0.56);
+    --pixel-shadow: 3px 3px 0 rgba(127, 226, 168, 0.22);
+  }
+}
+
+:root[data-font-size="large"] { --font-scale: 1.1; }
+:root[data-font-size="small"] { --font-scale: 0.92; }
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  background:
+    radial-gradient(ellipse at top left, var(--green-soft), transparent 46%),
+    radial-gradient(ellipse at bottom right, var(--pink-soft), transparent 44%),
+    var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: calc(14.5px * var(--font-scale));
+  line-height: 1.44;
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+:focus-visible {
+  outline: 2px solid var(--pink);
+  outline-offset: 2px;
+}
+
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 8px;
+  background: var(--green);
+  color: var(--on-accent);
+  padding: 8px 14px;
+  border-radius: 6px;
+  font-weight: 700;
+  z-index: 9999;
+}
+.skip-link:focus { left: 8px; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+:root[data-reduced-motion="true"] *,
+:root[data-reduced-motion="true"] *::before,
+:root[data-reduced-motion="true"] *::after {
+  animation-duration: 0.01ms !important;
+  transition-duration: 0.01ms !important;
+}
