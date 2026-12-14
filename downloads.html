@@ -3,7 +3,12 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="description" content="Download hikoLauncher v0.7.0 for Linux x86_64 — Universal AppImage, Arch Linux, AUR, Debian, Ubuntu, Fedora, openSUSE, Flatpak, Portable archive, source code, and SHA-256 checksums.">
+<meta name="description" content="Download & build hikoLauncher v0.7.0 for Linux x86_64 — Open-source Minecraft: Java Edition launcher with official Microsoft authentication, Universal AppImage, Arch, AUR, Debian, Ubuntu, Fedora, openSUSE, Flatpak, Portable archive, source code, and SHA-256 checksums.">
+<link rel="canonical" href="https://loji8mode.github.io/hikoLauncher/downloads.html">
+<meta property="og:title" content="Downloads — hikoLauncher v0.7.0 (Linux x86_64)">
+<meta property="og:description" content="Linux packaging formats, source build instructions, distribution compatibility, SHA-256 checksums, and troubleshooting for hikoLauncher v0.7.0.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://loji8mode.github.io/hikoLauncher/downloads.html">
 <title>Downloads — hikoLauncher v0.7.0 (Linux x86_64)</title>
 <link rel="icon" type="image/svg+xml" href="assets/logo.svg">
 
@@ -229,21 +234,22 @@ footer {
 <section class="hero">
     <div class="container">
         <div class="pill-row">
-            <span class="pill">Prepared Release: v0.7.0 (Official Microsoft Edition)</span>
+            <span class="pill">v0.7.0 Source Published · Official Microsoft Edition</span>
             <span class="pill pink">GPL-3.0-only · Zero Telemetry · Zero Ads</span>
             <span class="pill amber">Independent &amp; Unofficial Minecraft Launcher</span>
         </div>
         <h1>Download <span>hikoLauncher</span> for Linux</h1>
         <p class="hero-lead">
-            Native C++20 &amp; Qt 6 Widgets Minecraft launcher and local dedicated server manager for Linux x86_64.
+            Native C++20 &amp; Qt 6 Widgets Minecraft: Java Edition launcher and local dedicated server manager for Linux x86_64.
             Requires an official Microsoft account with verified Minecraft: Java Edition ownership.
         </p>
 
         <div class="notice-banner">
             <strong>Publication &amp; API Review Status:</strong>
-            <code>hikoLauncher v0.7.0</code> (tag <code>milestone-7.0-production-edition</code>) is prepared and verified locally across Arch Linux, Debian 12, Ubuntu 24.04 LTS, Fedora 41, openSUSE Leap 15.6, Flatpak, and Universal AppImage.
-            Public GitHub Release binaries, AUR packages (<code>hikolauncher</code> / <code>hikolauncher-bin</code>), the signed <code>pacman</code> repository, and Flathub submission will activate once published by the maintainer alongside Mojang Game Service API review approval for the registered hikoLauncher Entra application.
-            No placeholder or broken download links are listed on this page — check the <a href="https://github.com/loji8mode/hikoLauncher/releases">GitHub Releases page</a> once published.
+            <code>hikoLauncher v0.7.0</code> source code is published on GitHub at tag <a href="https://github.com/loji8mode/hikoLauncher/tree/milestone-7.0-production-edition"><code>milestone-7.0-production-edition</code></a> and verified across Arch Linux, Debian 12, Ubuntu 24.04 LTS, Fedora 41, openSUSE Leap 15.6, Flatpak, and Universal AppImage.
+            Official Microsoft OAuth 2.0 + PKCE authentication and mandatory Minecraft: Java Edition ownership verification are implemented, while <strong>Mojang Game Service API review approval is currently pending</strong>.
+            Prebuilt GitHub Release binaries, AUR packages (<code>hikolauncher</code> / <code>hikolauncher-bin</code>), the signed <code>pacman</code> repository, and Flathub submission are <strong>not yet published</strong> and will activate once authorized by the maintainer.
+            No broken or placeholder download links are listed on this page — build from the <a href="https://github.com/loji8mode/hikoLauncher">published GitHub source</a> now or check <a href="https://github.com/loji8mode/hikoLauncher/releases">GitHub Releases</a> once binary releases go live.
         </div>
     </div>
 </section>
@@ -451,13 +457,13 @@ e04faa2d84222ad9d2bf041589dbf330164e77d0dcf0b65fe6faf5c4a807787f  hikolauncher_0
 4c9998300804b5f3c482522506f37de2f8c1ae57d2688a190486ceb55c1532b4  hikolauncher-0.7.0-1.fc41.x86_64.rpm
 d4beb74067667a13d32a62cb777f2628d9938eab049b4925472fcc5e8dfe70fa  hikolauncher-0.7.0-1.opensuse156.x86_64.rpm
 613f13a97b6fa250ff8db5f9c7afc12a48a056177d74fe01550cd75c5d3a2cfb  hikoLauncher-0.7.0-x86_64.flatpak
-5f2c5f3cad111da1a266602a3e25abf1b0af2cb5ff9c781dfefa14af04f8f074  hikoLauncher-0.7.0-src.tar.gz</code></pre>
+f0b481a0de984195cc3dd7b92f906e3baf3126d499c5745043afa72fe12e6368  hikoLauncher-0.7.0-src.tar.gz</code></pre>
 </section>
 
 <section id="changelog">
     <h2>v0.7.0 Changelog Summary</h2>
     <div class="card">
-        <h3>v0.7.0 — Edition Separation &amp; Production Release Preparation</h3>
+        <h3>v0.7.0 — Official Microsoft Edition &amp; Production Release Preparation</h3>
         <ul>
             <li><strong>Official Microsoft-Only Accounts:</strong> Primary edition (<code>org.hikolauncher.hikoLauncher</code>) enforces genuine Microsoft authentication and verified Minecraft: Java Edition entitlement across GUI, CLI, and imported databases, using hikoLauncher's registered public Entra Client ID (<code>2fb0f952-2cd4-42e2-9e0e-6de3fdd70087</code>) with PKCE and zero embedded client secret.</li>
             <li><strong>Non-Destructive v0.6.0 Migration:</strong> Existing legacy local profiles, worlds, presets, and backups from <code>v0.6.0</code> are preserved read-only with clear Microsoft sign-in guidance — nothing is silently deleted or converted.</li>

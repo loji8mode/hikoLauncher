@@ -3,7 +3,12 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="description" content="hikoLauncher v0.7.0 — A lightweight, native C++20/Qt6 Linux Minecraft launcher and local dedicated server manager.">
+<meta name="description" content="hikoLauncher v0.7.0 — An independent, free, open-source C++20/Qt6 Minecraft: Java Edition launcher & local dedicated server manager for Linux with official Microsoft authentication.">
+<link rel="canonical" href="https://loji8mode.github.io/hikoLauncher/">
+<meta property="og:title" content="hikoLauncher v0.7.0 — Native Linux Minecraft Launcher &amp; Server Manager">
+<meta property="og:description" content="Independent, open-source (GPL-3.0-only) Minecraft: Java Edition launcher for Linux with official Microsoft authentication, mandatory ownership verification, modpacks, optimization, dedicated servers, and backups.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://loji8mode.github.io/hikoLauncher/">
 <title>hikoLauncher — Native Linux Minecraft Launcher &amp; Server Manager</title>
 <link rel="icon" type="image/svg+xml" href="assets/logo.svg">
 
@@ -233,35 +238,36 @@ footer {
 <section class="hero">
     <div class="container">
         <div class="pill-row">
-            <span class="pill">v0.7.0 Prepared · Official Microsoft Edition</span>
-            <span class="pill pink">GPL-3.0-only · Zero Telemetry</span>
+            <span class="pill">v0.7.0 Source Published · Official Microsoft Edition</span>
+            <span class="pill pink">GPL-3.0-only · Zero Telemetry · Zero Ads</span>
             <span class="pill">Native C++20 &amp; Qt 6 Widgets</span>
         </div>
         <h1>Fast, native <span>Minecraft</span> for Linux.</h1>
         <p class="hero-lead">
-            Unified Vanilla, Fabric, Forge &amp; NeoForge profile management, Modrinth content browsing,
-            official Microsoft authentication with verified Java Edition ownership, persistent headless dedicated servers,
-            native backups, and Ed25519 signed updates — with zero Electron, zero ads, and zero telemetry.
+            An independent, open-source Minecraft: Java Edition launcher for Linux with official Microsoft accounts,
+            mandatory game ownership verification, Vanilla/Fabric/Forge/NeoForge instance management, Modrinth browsing,
+            modpacks, optimization presets, persistent dedicated servers, native backups, and multi-distro Linux support.
         </p>
         <div class="cta-row">
-            <a class="btn primary" href="downloads.html">Downloads &amp; Install (v0.7.0)</a>
+            <a class="btn primary" href="downloads.html">Downloads &amp; Linux Packages (v0.7.0)</a>
             <a class="btn" href="https://github.com/loji8mode/hikoLauncher">View Source on GitHub</a>
         </div>
 
         <div class="stats-bar">
             <div class="stat"><strong>90 ms</strong><span>Warm MainWindow startup</span></div>
             <div class="stat"><strong>69 MiB</strong><span>Idle GUI RSS (25 MiB supervisor)</span></div>
-            <div class="stat"><strong>193+ Suites</strong><span>GCC &amp; Clang ASan+UBSan verified</span></div>
-            <div class="stat"><strong>5 Distros</strong><span>Arch · Debian · Ubuntu · Fedora · openSUSE</span></div>
+            <div class="stat"><strong>193 Suites</strong><span>GCC &amp; Clang ASan+UBSan verified</span></div>
+            <div class="stat"><strong>5 Distros + Flatpak</strong><span>Arch · Debian · Ubuntu · Fedora · openSUSE</span></div>
         </div>
 
         <div class="hero-shot-wrap">
-            <img id="heroShot" src="assets/screenshots/home-light.webp" alt="hikoLauncher v0.5.2 Home and Play view" width="1280" height="800">
+            <img id="heroShot" src="assets/screenshots/home-light.webp" alt="hikoLauncher v0.7.0 Home and Play view" width="1280" height="800">
             <div class="shot-caption">
-                <span>Genuine v0.5.2 Linux screenshot — clean 4-tab layout with independent profiles and custom skins.</span>
+                <span>Genuine v0.7.0 Linux screenshot — clean 4-tab layout with independent profiles and official Microsoft sign-in.</span>
                 <div class="shot-switch">
                     <button type="button" class="active" data-shot="assets/screenshots/home-light.webp">Light</button>
                     <button type="button" data-shot="assets/screenshots/home-dark.webp">Dark</button>
+                    <button type="button" data-shot="assets/screenshots/accounts-microsoft.webp">Accounts</button>
                     <button type="button" data-shot="assets/screenshots/browse-light.webp">Browse</button>
                     <button type="button" data-shot="assets/screenshots/servers-skinsync.webp">Servers</button>
                 </div>
@@ -286,8 +292,8 @@ footer {
             <span class="tag">Real Application-Wide Download Queue</span>
         </article>
         <article class="card">
-            <h3>4-Loader Multiplayer Skins</h3>
-            <p>Accurate 3D Classic &amp; Slim skin preview plus headless per-server CustomSkinAPI sync authenticated via HMAC-SHA256. Live-verified with two independent clients across Fabric 26.3, Fabric 1.21.1, Forge 1.20.1, and NeoForge 1.21.1.</p>
+            <h3>Official Microsoft Accounts &amp; Keyring Security</h3>
+            <p>System-browser OAuth 2.0 + PKCE sign-in with mandatory Minecraft: Java Edition ownership verification, official skins/capes, and encrypted Linux keyring storage (GNOME Keyring, KDE KWallet, KeePassXC, or RAM-only session fallback — zero plaintext tokens on disk). <em>Mojang Game Service API review is currently pending.</em></p>
         </article>
         <article class="card">
             <h3>Persistent Local Dedicated Servers</h3>
@@ -305,43 +311,36 @@ footer {
 </section>
 
 <section id="screenshots">
-    <h2>Real v0.5.2 screenshots</h2>
-    <p class="sec-sub">Every image below is captured directly from the live v0.5.2 Linux build and two-client Minecraft multiplayer tests — zero mockups.</p>
+    <h2>Real v0.7.0 Linux screenshots</h2>
+    <p class="sec-sub">Every image below is captured directly from the native Linux Qt 6 build — zero mockups.</p>
 
     <div class="gallery">
+        <figure class="shot-card">
+            <img src="assets/screenshots/accounts-microsoft.webp" alt="hikoLauncher v0.7.0 Official Microsoft Accounts and Linux Keyring Settings" loading="lazy" width="1280" height="800">
+            <figcaption class="meta">
+                <h3>Official Microsoft Accounts &amp; Keyring</h3>
+                <p>System-browser OAuth 2.0 + PKCE authentication with mandatory Minecraft: Java Edition ownership verification, transparent keyring diagnostics, and zero plaintext tokens.</p>
+            </figcaption>
+        </figure>
         <figure class="shot-card">
             <img src="assets/screenshots/browse-dark.webp" alt="Unified Browse page with Modrinth green provider badges" loading="lazy" width="1280" height="800">
             <figcaption class="meta">
                 <h3>Unified Content Browser</h3>
-                <p>Individual provider icons &amp; names, profile compatibility filtering, and real installed-content management side by side.</p>
+                <p>Modrinth catalog browsing, profile compatibility filtering, one-click required dependency resolution, and real installed-content management side by side.</p>
             </figcaption>
         </figure>
         <figure class="shot-card">
-            <img src="assets/screenshots/multiplayer-skins-live.webp" alt="Two independent Minecraft NeoForge 1.21.1 clients displaying synchronized custom skins" loading="lazy" width="1280" height="720">
-            <figcaption class="meta">
-                <h3>Live Mutual Multiplayer Skins</h3>
-                <p>Two independent NeoForge 1.21.1 clients viewing each other's Classic &amp; Slim 3D outer-layer skins over hikoLauncher's local CustomSkinAPI.</p>
-            </figcaption>
-        </figure>
-        <figure class="shot-card">
-            <img src="assets/screenshots/servers-skinsync.webp" alt="Local Servers configuration and multiplayer skin sync" loading="lazy" width="1280" height="800">
+            <img src="assets/screenshots/servers-skinsync.webp" alt="Local Dedicated Servers configuration in hikoLauncher v0.7.0" loading="lazy" width="1280" height="800">
             <figcaption class="meta">
                 <h3>Local Dedicated Servers</h3>
-                <p>Strict network bind modes (Localhost, LAN, ZeroTier), secret-free invitations, mod compatibility audits, and CustomSkinAPI sync.</p>
-            </figcaption>
-        </figure>
-        <figure class="shot-card">
-            <img src="assets/screenshots/accounts-skins.webp" alt="Accounts and Experimental Vanilla Skins settings" loading="lazy" width="1280" height="800">
-            <figcaption class="meta">
-                <h3>Accounts &amp; Skins</h3>
-                <p>Local account management, 3D skin preview, CustomSkinLoader integration, and opt-in Experimental Vanilla Skin Support (local singleplayer Classic/Slim + 3D outer layers verified on MC 1.21.4 &amp; 26.3).</p>
+                <p>Online-mode official authentication, strict network bind modes (Localhost, LAN, ZeroTier), mod compatibility audits, and headless background supervision.</p>
             </figcaption>
         </figure>
         <figure class="shot-card">
             <img src="assets/screenshots/settings-backups.webp" alt="Native Backup and Recovery settings" loading="lazy" width="1280" height="800">
             <figcaption class="meta">
                 <h3>Backups &amp; Recovery</h3>
-                <p>External drive destination support, retention &amp; storage caps, live-server consistent snapshots, and SHA-256 verification.</p>
+                <p>External drive destination support, retention &amp; storage caps, live-server consistent snapshots, and 1-to-1 SHA-256 verification.</p>
             </figcaption>
         </figure>
         <figure class="shot-card">
@@ -349,6 +348,13 @@ footer {
             <figcaption class="meta">
                 <h3>Clean Light &amp; Dark Themes</h3>
                 <p>Instant profile switching across Vanilla, Fabric, Forge, and NeoForge with native Qt 6 Widgets performance.</p>
+            </figcaption>
+        </figure>
+        <figure class="shot-card">
+            <img src="assets/screenshots/settings-about.webp" alt="hikoLauncher v0.7.0 About screen showing GPL-3.0-only licensing and attribution" loading="lazy" width="1280" height="800">
+            <figcaption class="meta">
+                <h3>Free, Open-Source &amp; Independent</h3>
+                <p>GPL-3.0-only licensed with clear Prism Launcher / MultiMC attribution, zero ads, and zero telemetry.</p>
             </figcaption>
         </figure>
     </div>
@@ -359,7 +365,7 @@ footer {
     <p class="sec-sub">Choose your preferred Linux package format. Verify downloaded release files with <code>sha256sum -c SHA256SUMS.txt</code>.</p>
 
     <div class="notice-banner">
-        <strong>Release Status:</strong> <code>hikoLauncher v0.7.0</code> (<code>milestone-7.0-production-edition</code>, Official Microsoft Edition) is prepared locally across Arch Linux, Debian 12, Ubuntu 24.04 LTS, Fedora 41, openSUSE Leap 15.6, Flatpak, and Universal AppImage. Public GitHub Releases, AUR packages (<code>hikolauncher</code> / <code>hikolauncher-bin</code>), and the signed <code>pacman</code> repository will go live once published by the maintainer alongside Mojang Game Service API review. See the full <a href="downloads.html"><strong>Downloads page</strong></a> for all package formats, requirements, checksums, and troubleshooting.
+        <strong>Release &amp; API Review Status:</strong> <code>hikoLauncher v0.7.0</code> source code (<a href="https://github.com/loji8mode/hikoLauncher/tree/milestone-7.0-production-edition"><code>milestone-7.0-production-edition</code></a>) is published on GitHub and verified across Arch Linux, Debian 12, Ubuntu 24.04 LTS, Fedora 41, openSUSE Leap 15.6, Flatpak, and Universal AppImage. Official Microsoft authentication and mandatory Minecraft: Java Edition ownership verification are implemented, while <strong>Mojang Game Service API review approval is currently pending</strong>. Prebuilt GitHub Release binaries, AUR packages, the signed <code>pacman</code> repository, and Flathub submission will follow once published by the maintainer. See the full <a href="downloads.html"><strong>Downloads page</strong></a> for source build instructions, package formats, compatibility, checksums, and troubleshooting.
     </div>
 
     <div class="install-grid">
