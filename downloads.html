@@ -1,0 +1,531 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="Download hikoLauncher v0.7.0 for Linux x86_64 — Universal AppImage, Arch Linux, AUR, Debian, Ubuntu, Fedora, openSUSE, Flatpak, Portable archive, source code, and SHA-256 checksums.">
+<title>Downloads — hikoLauncher v0.7.0 (Linux x86_64)</title>
+<link rel="icon" type="image/svg+xml" href="assets/logo.svg">
+
+<style>
+:root {
+    --bg: #f8faf9;
+    --bg-elev: #ffffff;
+    --bg-soft: #eef5f1;
+    --border: #d8e4dd;
+    --green: #2fa377;
+    --green-soft: rgba(47, 163, 119, 0.12);
+    --pink: #d46ea2;
+    --pink-soft: rgba(212, 110, 162, 0.14);
+    --amber: #c77d19;
+    --amber-soft: rgba(199, 125, 25, 0.14);
+    --text: #161c19;
+    --muted: #54625b;
+    --code-bg: #141917;
+    --code-text: #eaf4ef;
+    --shadow: 0 12px 32px rgba(20, 42, 32, 0.08);
+}
+
+:root[data-theme="dark"] {
+    --bg: #111416;
+    --bg-elev: #191d20;
+    --bg-soft: #1f2624;
+    --border: #2c3338;
+    --green: #85e0ab;
+    --green-soft: rgba(133, 224, 171, 0.13);
+    --pink: #efa8cf;
+    --pink-soft: rgba(239, 168, 207, 0.14);
+    --amber: #f0b35e;
+    --amber-soft: rgba(240, 179, 94, 0.15);
+    --text: #f2f5f3;
+    --muted: #a1acb3;
+    --code-bg: #0c0e10;
+    --code-text: #e9f3ee;
+    --shadow: 0 14px 36px rgba(0, 0, 0, 0.36);
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+        --bg: #111416;
+        --bg-elev: #191d20;
+        --bg-soft: #1f2624;
+        --border: #2c3338;
+        --green: #85e0ab;
+        --green-soft: rgba(133, 224, 171, 0.13);
+        --pink: #efa8cf;
+        --pink-soft: rgba(239, 168, 207, 0.14);
+        --amber: #f0b35e;
+        --amber-soft: rgba(240, 179, 94, 0.15);
+        --text: #f2f5f3;
+        --muted: #a1acb3;
+        --code-bg: #0c0e10;
+        --code-text: #e9f3ee;
+        --shadow: 0 14px 36px rgba(0, 0, 0, 0.36);
+    }
+}
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    line-height: 1.6;
+}
+.container { width: min(1140px, 92%); margin: auto; }
+a { color: var(--green); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+header {
+    position: sticky; top: 0; z-index: 20;
+    background: color-mix(in srgb, var(--bg) 88%, transparent);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--border);
+}
+nav {
+    min-height: 68px;
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+}
+.brand {
+    display: flex; align-items: center; gap: 10px;
+    font-size: 21px; font-weight: 800; color: var(--text);
+}
+.brand:hover { text-decoration: none; }
+.brand img { width: 30px; height: 30px; }
+.brand span { color: var(--green); }
+.nav-links { display: flex; align-items: center; gap: 18px; font-size: 14px; font-weight: 600; }
+.nav-links a { color: var(--muted); }
+.nav-links a:hover, .nav-links a.active { color: var(--green); text-decoration: none; }
+.theme-btn {
+    border: 1px solid var(--border); background: var(--bg-elev); color: var(--text);
+    border-radius: 8px; padding: 6px 11px; font-size: 13px; font-weight: 600; cursor: pointer;
+}
+
+.hero {
+    padding: 56px 0 34px; text-align: center;
+    background: radial-gradient(ellipse at top center, var(--green-soft), transparent 58%),
+                radial-gradient(circle at 80% 18%, var(--pink-soft), transparent 40%);
+}
+.pill-row { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+.pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 12px; border-radius: 999px; font-size: 12px; font-weight: 700;
+    background: var(--green-soft); color: var(--green); border: 1px solid color-mix(in srgb, var(--green) 35%, transparent);
+}
+.pill.pink {
+    background: var(--pink-soft); color: var(--pink); border-color: color-mix(in srgb, var(--pink) 35%, transparent);
+}
+.pill.amber {
+    background: var(--amber-soft); color: var(--amber); border-color: color-mix(in srgb, var(--amber) 35%, transparent);
+}
+h1 {
+    font-size: clamp(32px, 5vw, 54px); letter-spacing: -1.5px; line-height: 1.1;
+    margin: 12px auto 14px; max-width: 820px;
+}
+h1 span { color: var(--green); }
+.hero-lead {
+    max-width: 740px; margin: 0 auto 22px; color: var(--muted); font-size: 17px;
+}
+
+section { padding: 40px 0; }
+h2 { font-size: clamp(23px, 3vw, 31px); letter-spacing: -0.6px; margin: 0 0 10px; }
+.sec-sub { color: var(--muted); margin: 0 0 24px; max-width: 760px; }
+
+.notice-banner {
+    background: var(--amber-soft); border: 1px solid color-mix(in srgb, var(--amber) 45%, transparent);
+    border-radius: 12px; padding: 15px 18px; margin: 18px 0 24px; font-size: 14px;
+    text-align: left;
+}
+.notice-banner.info {
+    background: var(--green-soft); border-color: color-mix(in srgb, var(--green) 40%, transparent);
+}
+
+.recommended-box {
+    background: var(--bg-elev); border: 2px solid var(--green); border-radius: 16px;
+    padding: 24px; box-shadow: var(--shadow); margin-bottom: 24px;
+}
+.recommended-head {
+    display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 14px;
+    margin-bottom: 14px;
+}
+.recommended-head h3 { margin: 0 0 4px; font-size: 21px; color: var(--green); }
+.recommended-head p { margin: 0; color: var(--muted); font-size: 14.5px; max-width: 680px; }
+.status-badge {
+    display: inline-block; padding: 4px 11px; border-radius: 999px; font-size: 12px; font-weight: 700;
+    background: var(--bg-soft); border: 1px solid var(--border); color: var(--text); white-space: nowrap;
+}
+
+.grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 16px;
+}
+.card {
+    background: var(--bg-elev); border: 1px solid var(--border); border-radius: 14px; padding: 20px;
+}
+.card h3 { margin: 0 0 6px; font-size: 17.5px; color: var(--green); }
+.card .note { font-size: 13.5px; color: var(--muted); margin: 0 0 12px; }
+.card ul { margin: 8px 0 0; padding-left: 18px; color: var(--muted); font-size: 14px; }
+.card li { margin-bottom: 6px; }
+
+pre {
+    margin: 0; background: var(--code-bg); color: var(--code-text);
+    border-radius: 10px; padding: 13px 14px; overflow-x: auto; font-size: 12.6px; line-height: 1.5;
+}
+code { font-family: ui-monospace, "JetBrains Mono", "Fira Code", monospace; font-size: 0.92em; }
+pre code { font-size: inherit; }
+
+.table-wrap {
+    overflow-x: auto; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 14px;
+}
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th, td { padding: 11px 14px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+th { background: var(--bg-soft); font-weight: 700; font-size: 13px; }
+tr:last-child td { border-bottom: none; }
+
+.tag-ok { color: var(--green); font-weight: 700; }
+.tag-compat { color: var(--amber); font-weight: 700; }
+
+details {
+    background: var(--bg-elev); border: 1px solid var(--border); border-radius: 12px;
+    padding: 14px 18px; margin-bottom: 12px;
+}
+summary { font-weight: 700; cursor: pointer; font-size: 15px; }
+details p, details pre { margin-top: 10px; font-size: 14px; color: var(--muted); }
+details pre { color: var(--code-text); }
+
+footer {
+    border-top: 1px solid var(--border); color: var(--muted);
+    padding: 34px 0 46px; margin-top: 32px; font-size: 13.5px;
+}
+.foot-row { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 14px; }
+
+@media (max-width: 680px) {
+    .nav-links a.hide-sm { display: none; }
+    .hero { padding-top: 38px; }
+}
+</style>
+</head>
+<body>
+
+<header>
+    <nav class="container">
+        <a class="brand" href="index.html">
+            <img src="assets/logo.svg" alt="hikoLauncher logo">
+            <span>hiko<span style="color:var(--text)">Launcher</span></span>
+        </a>
+        <div class="nav-links">
+            <a class="hide-sm" href="index.html">Home</a>
+            <a class="active" href="downloads.html">Downloads</a>
+            <a class="hide-sm" href="#distributions">Distributions</a>
+            <a class="hide-sm" href="#checksums">Checksums</a>
+            <a class="hide-sm" href="#troubleshooting">Troubleshooting</a>
+            <a href="https://github.com/loji8mode/hikoLauncher">GitHub</a>
+            <button class="theme-btn" id="themeToggle" type="button" aria-label="Toggle color theme">Theme</button>
+        </div>
+    </nav>
+</header>
+
+<main>
+<section class="hero">
+    <div class="container">
+        <div class="pill-row">
+            <span class="pill">Prepared Release: v0.7.0 (Official Microsoft Edition)</span>
+            <span class="pill pink">GPL-3.0-only · Zero Telemetry · Zero Ads</span>
+            <span class="pill amber">Independent &amp; Unofficial Minecraft Launcher</span>
+        </div>
+        <h1>Download <span>hikoLauncher</span> for Linux</h1>
+        <p class="hero-lead">
+            Native C++20 &amp; Qt 6 Widgets Minecraft launcher and local dedicated server manager for Linux x86_64.
+            Requires an official Microsoft account with verified Minecraft: Java Edition ownership.
+        </p>
+
+        <div class="notice-banner">
+            <strong>Publication &amp; API Review Status:</strong>
+            <code>hikoLauncher v0.7.0</code> (tag <code>milestone-7.0-production-edition</code>) is prepared and verified locally across Arch Linux, Debian 12, Ubuntu 24.04 LTS, Fedora 41, openSUSE Leap 15.6, Flatpak, and Universal AppImage.
+            Public GitHub Release binaries, AUR packages (<code>hikolauncher</code> / <code>hikolauncher-bin</code>), the signed <code>pacman</code> repository, and Flathub submission will activate once published by the maintainer alongside Mojang Game Service API review approval for the registered hikoLauncher Entra application.
+            No placeholder or broken download links are listed on this page — check the <a href="https://github.com/loji8mode/hikoLauncher/releases">GitHub Releases page</a> once published.
+        </div>
+    </div>
+</section>
+
+<div class="container">
+
+<section id="recommended">
+    <h2>Recommended Linux Download</h2>
+    <p class="sec-sub">Works across almost all modern x86_64 Linux distributions (glibc &ge; 2.34) with bundled Qt 6 X11 and Wayland support and built-in signed self-updates.</p>
+
+    <div class="recommended-box">
+        <div class="recommended-head">
+            <div>
+                <h3>Universal Linux x86_64 AppImage</h3>
+                <p>Built on Debian 12 (<code>GLIBC_2.34</code> baseline) and verified on Arch Linux, Debian 12, Ubuntu 24.04 LTS, Fedora 41, and openSUSE Leap 15.6. Includes both <code>hikoLauncher</code> and headless <code>hikoServerSupervisor</code>.</p>
+            </div>
+            <span class="status-badge">Artifact: hikoLauncher-0.7.0-x86_64.AppImage</span>
+        </div>
+<pre><code># 1. Verify SHA-256 digest against SHA256SUMS.txt
+sha256sum -c SHA256SUMS.txt --ignore-missing
+
+# 2. Mark executable and run
+chmod +x hikoLauncher-0.7.0-x86_64.AppImage
+./hikoLauncher-0.7.0-x86_64.AppImage
+
+# Without FUSE2 (e.g., Ubuntu 24.04+, Fedora, containers):
+APPIMAGE_EXTRACT_AND_RUN=1 ./hikoLauncher-0.7.0-x86_64.AppImage</code></pre>
+    </div>
+</section>
+
+<section id="packages">
+    <h2>All Linux Package Formats (v0.7.0)</h2>
+    <p class="sec-sub">Native packages automatically defer updates to your system package manager. AppImage and Portable builds use Ed25519-signed self-updates once release signing keys are published.</p>
+
+    <div class="grid">
+        <article class="card">
+            <h3>Arch Linux — Native Package</h3>
+            <p class="note">Artifact: <code>hikolauncher-0.7.0-1-x86_64.pkg.tar.zst</code> (native Qt 6 + <code>libsecret</code>).</p>
+<pre><code>sha256sum -c SHA256SUMS.txt --ignore-missing
+sudo pacman -U hikolauncher-0.7.0-1-x86_64.pkg.tar.zst</code></pre>
+        </article>
+
+        <article class="card">
+            <h3>Arch Linux — Signed <code>pacman</code> Repo</h3>
+            <p class="note">Add after the maintainer publishes the signed repository &amp; GPG key:</p>
+<pre><code>[hikolauncher]
+SigLevel = Required DatabaseRequired
+Server = https://loji8mode.github.io/hikoLauncher/repo/$arch
+
+sudo pacman -Syu hikolauncher</code></pre>
+        </article>
+
+        <article class="card">
+            <h3>Arch Linux — AUR (Source &amp; Binary)</h3>
+            <p class="note">Recipes prepared in <code>packaging/aur/</code> (pending AUR publication):</p>
+<pre><code># Build from source (AUR: hikolauncher)
+yay -S hikolauncher
+
+# Prebuilt binary (AUR: hikolauncher-bin)
+yay -S hikolauncher-bin</code></pre>
+        </article>
+
+        <article class="card">
+            <h3>Debian 12 &amp; Ubuntu 24.04 LTS (<code>.deb</code>)</h3>
+            <p class="note">Dedicated native builds: <code>hikolauncher_0.7.0-1_debian12_amd64.deb</code> &amp; <code>hikolauncher_0.7.0-1_ubuntu2404_amd64.deb</code>.</p>
+<pre><code># Debian 12 Bookworm:
+sudo apt install ./hikolauncher_0.7.0-1_debian12_amd64.deb
+
+# Ubuntu 24.04 LTS / Linux Mint 22 / Pop!_OS 24.04:
+sudo apt install ./hikolauncher_0.7.0-1_ubuntu2404_amd64.deb</code></pre>
+        </article>
+
+        <article class="card">
+            <h3>Fedora 41 &amp; openSUSE Leap 15.6 (<code>.rpm</code>)</h3>
+            <p class="note">Compact stripped native RPMs built with <code>rpmbuild</code> &amp; <code>%check</code> test suites:</p>
+<pre><code># Fedora 41 / Nobara:
+sudo dnf install ./hikolauncher-0.7.0-1.fc41.x86_64.rpm
+
+# openSUSE Leap 15.6:
+sudo zypper install ./hikolauncher-0.7.0-1.opensuse156.x86_64.rpm</code></pre>
+        </article>
+
+        <article class="card">
+            <h3>Flatpak (Sandboxed)</h3>
+            <p class="note">App ID: <code>org.hikolauncher.hikoLauncher</code> (<code>org.kde.Platform//6.10</code> + OpenJDK 21 extension, zero <code>--filesystem=host</code>). Flathub-ready manifest included in repository.</p>
+<pre><code>flatpak install --user ./hikoLauncher-0.7.0-x86_64.flatpak
+flatpak run org.hikolauncher.hikoLauncher</code></pre>
+        </article>
+
+        <article class="card">
+            <h3>Portable Linux Archive (<code>.tar.gz</code>)</h3>
+            <p class="note">Self-contained release directory with desktop installer helper and GPL-3.0 license:</p>
+<pre><code>tar -xzf hikoLauncher-0.7.0-linux-x86_64.tar.gz
+cd hikoLauncher-0.7.0-linux-x86_64
+./bin/hikoLauncher</code></pre>
+        </article>
+
+        <article class="card">
+            <h3>Complete Source Code (GPL-3.0-only)</h3>
+            <p class="note">Corresponding source archive: <code>hikoLauncher-milestone7.0-src.tar.gz</code> or clone from <a href="https://github.com/loji8mode/hikoLauncher">GitHub</a>.</p>
+<pre><code>git clone https://github.com/loji8mode/hikoLauncher.git
+cd hikoLauncher
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j"$(nproc)"
+HIKO_OFFLINE_ONLY=1 ctest --test-dir build --output-on-failure</code></pre>
+        </article>
+    </div>
+</section>
+
+<section id="requirements">
+    <h2>Minimum System Requirements</h2>
+    <div class="grid">
+        <article class="card">
+            <h3>Operating System &amp; Architecture</h3>
+            <ul>
+                <li><strong>CPU:</strong> 64-bit Linux (<code>x86_64</code> / <code>amd64</code>).</li>
+                <li><strong>C Library:</strong> <code>glibc &ge; 2.34</code> for the Universal AppImage, or native distribution Qt 6.4+ packages.</li>
+                <li><strong>Display Server:</strong> X11 or Wayland (both supported natively via Qt 6).</li>
+                <li><strong>Graphics:</strong> OpenGL 3.2+ capable GPU/driver for running Minecraft: Java Edition.</li>
+            </ul>
+        </article>
+        <article class="card">
+            <h3>Account, Java &amp; Keyring</h3>
+            <ul>
+                <li><strong>Minecraft Account:</strong> Official Microsoft account owning <strong>Minecraft: Java Edition</strong> (enforced by primary edition).</li>
+                <li><strong>Java Runtime:</strong> System OpenJDK (8 / 17 / 21 / 25) or automatic on-demand Adoptium Eclipse Temurin download inside hikoLauncher.</li>
+                <li><strong>Credential Storage (Recommended):</strong> GNOME Keyring, KDE KWallet, or KeePassXC Secret Service for persistent sign-in. Without a keyring, tokens remain strictly in process RAM for the current session only.</li>
+            </ul>
+        </article>
+    </div>
+</section>
+
+<section id="distributions">
+    <h2>Supported Linux Distributions &amp; Verification Scope</h2>
+    <p class="sec-sub">We transparently distinguish between build/package/headless-GUI verification and full interactive desktop + 3D gameplay testing.</p>
+
+    <div class="table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th>Distribution</th>
+                    <th>Recommended Format</th>
+                    <th>Verification Level (v0.7.0)</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><strong>Arch Linux</strong> (Host)</td>
+                    <td>Native <code>.pkg.tar.zst</code>, AUR, signed <code>pacman</code> repo, AppImage, Flatpak</td>
+                    <td><span class="tag-ok">Compiled + Full Test Suite + GCC/Clang ASan+UBSan + Package Lifecycle + Interactive Desktop (KohikoDE / X11)</span></td>
+                </tr>
+                <tr>
+                    <td><strong>Debian 12 Bookworm</strong></td>
+                    <td>Native <code>debian12 .deb</code>, Universal AppImage</td>
+                    <td><span class="tag-ok">Compiled + Full Test Suite + <code>apt</code> Lifecycle + Headless GUI (<code>Xvfb</code>) + AppImage Host Baseline (KVM VM)</span></td>
+                </tr>
+                <tr>
+                    <td><strong>Ubuntu 24.04 LTS</strong></td>
+                    <td>Native <code>ubuntu2404 .deb</code>, Universal AppImage, Flatpak</td>
+                    <td><span class="tag-ok">Compiled + Full Test Suite + <code>apt</code> Lifecycle + Headless GUI (<code>Xvfb</code>) + AppImage Smoke (KVM VM)</span></td>
+                </tr>
+                <tr>
+                    <td><strong>Fedora 41</strong></td>
+                    <td>Native <code>.fc41 .rpm</code>, Universal AppImage, Flatpak</td>
+                    <td><span class="tag-ok"><code>rpmbuild</code> + <code>%check</code> Tests + <code>dnf</code> Lifecycle + Headless GUI (<code>Xvfb</code>) + AppImage Smoke (KVM VM)</span></td>
+                </tr>
+                <tr>
+                    <td><strong>openSUSE Leap 15.6</strong></td>
+                    <td>Native <code>.opensuse156 .rpm</code>, Universal AppImage, Flatpak</td>
+                    <td><span class="tag-ok"><code>rpmbuild</code> + <code>%check</code> Tests + <code>zypper</code> Lifecycle + Headless GUI (<code>Xvfb</code>) + AppImage Smoke (KVM VM)</span></td>
+                </tr>
+                <tr>
+                    <td><strong>CachyOS, EndeavourOS, Manjaro</strong></td>
+                    <td>AUR / Arch <code>.pkg.tar.zst</code> / AppImage</td>
+                    <td><span class="tag-compat">Arch-compatible ecosystem (not individually tested in a separate VM)</span></td>
+                </tr>
+                <tr>
+                    <td><strong>Linux Mint 22, Pop!_OS 24.04</strong></td>
+                    <td>Ubuntu 24.04 <code>.deb</code> / AppImage / Flatpak</td>
+                    <td><span class="tag-compat">Ubuntu 24.04 LTS ABI-compatible (not individually tested in a separate VM)</span></td>
+                </tr>
+                <tr>
+                    <td><strong>Nobara, Bazzite, SteamOS</strong></td>
+                    <td>Flatpak (recommended on immutable systems) or AppImage</td>
+                    <td><span class="tag-compat">Flatpak / Fedora-compatible (not individually tested on immutable hardware)</span></td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+    <p class="sec-sub" style="margin-top:12px;font-size:13.5px;">
+        <strong>Honest Gameplay Verification Note:</strong> End-to-end live Microsoft authenticated gameplay requires Mojang Game Service API approval for hikoLauncher's registered Entra application. Once approved, live entitled Microsoft gameplay will be verified and documented here before declaring production sign-in complete.
+    </p>
+</section>
+
+<section id="checksums">
+    <h2>SHA-256 Checksums (v0.7.0)</h2>
+    <p class="sec-sub">Always verify downloaded release files before executing or installing them. Official checksums are distributed in <code>SHA256SUMS.txt</code> alongside each GitHub Release.</p>
+<pre id="sha256Block"><code># Verified SHA-256 checksums for hikoLauncher v0.7.0 (milestone-7.0-production-edition)
+# Verify with: sha256sum -c SHA256SUMS.txt --ignore-missing
+49cb09fa8689ee1ee0233f6e690b8216c977fe1391456a7a8281ef3dabb04c4c  hikoLauncher-0.7.0-x86_64.AppImage
+fc2ad2d3f77b1fa887153f118eebef709569e6bc8ddc0621e34dfb040a91e5b4  hikoLauncher-0.7.0-linux-x86_64.tar.gz
+44f4d4d9bf3e095ac20d84af1b6068b869707753c11a80d2a9317115251165a7  hikolauncher-0.7.0-1-x86_64.pkg.tar.zst
+a9c70b83f83a6b09027e7da1d7baaee060edf2f587ef30ba5a71be752c2fd630  hikolauncher_0.7.0-1_debian12_amd64.deb
+e04faa2d84222ad9d2bf041589dbf330164e77d0dcf0b65fe6faf5c4a807787f  hikolauncher_0.7.0-1_ubuntu2404_amd64.deb
+4c9998300804b5f3c482522506f37de2f8c1ae57d2688a190486ceb55c1532b4  hikolauncher-0.7.0-1.fc41.x86_64.rpm
+d4beb74067667a13d32a62cb777f2628d9938eab049b4925472fcc5e8dfe70fa  hikolauncher-0.7.0-1.opensuse156.x86_64.rpm
+613f13a97b6fa250ff8db5f9c7afc12a48a056177d74fe01550cd75c5d3a2cfb  hikoLauncher-0.7.0-x86_64.flatpak
+5f2c5f3cad111da1a266602a3e25abf1b0af2cb5ff9c781dfefa14af04f8f074  hikoLauncher-0.7.0-src.tar.gz</code></pre>
+</section>
+
+<section id="changelog">
+    <h2>v0.7.0 Changelog Summary</h2>
+    <div class="card">
+        <h3>v0.7.0 — Edition Separation &amp; Production Release Preparation</h3>
+        <ul>
+            <li><strong>Official Microsoft-Only Accounts:</strong> Primary edition (<code>org.hikolauncher.hikoLauncher</code>) enforces genuine Microsoft authentication and verified Minecraft: Java Edition entitlement across GUI, CLI, and imported databases, using hikoLauncher's registered public Entra Client ID (<code>2fb0f952-2cd4-42e2-9e0e-6de3fdd70087</code>) with PKCE and zero embedded client secret.</li>
+            <li><strong>Non-Destructive v0.6.0 Migration:</strong> Existing legacy local profiles, worlds, presets, and backups from <code>v0.6.0</code> are preserved read-only with clear Microsoft sign-in guidance — nothing is silently deleted or converted.</li>
+            <li><strong>Enhanced Linux Keyring Diagnostics:</strong> Clear detection and actionable guidance for GNOME Keyring, KDE KWallet, KeePassXC Secret Service, minimal window managers, custom desktop environments, and Flatpak — never storing refresh tokens in plaintext.</li>
+            <li><strong>Optimized Multi-Distro Packaging:</strong> Compact stripped openSUSE RPM, updated Debian 12 / Ubuntu 24.04 / Fedora 41 / Arch / AUR / signed <code>pacman</code> repo / Flatpak / Universal AppImage / Portable archive, plus GitHub Actions CI &amp; manual release workflows.</li>
+        </ul>
+        <p class="note" style="margin-top:12px;margin-bottom:0;">Full release history is maintained in <a href="https://github.com/loji8mode/hikoLauncher/blob/main/CHANGELOG.md">CHANGELOG.md on GitHub</a>.</p>
+    </div>
+</section>
+
+<section id="troubleshooting">
+    <h2>Troubleshooting</h2>
+
+    <details>
+        <summary>AppImage fails with "dlopen(): error loading libfuse.so.2"</summary>
+        <p>Ubuntu 24.04+, Fedora, and minimal installs may not ship FUSE2 by default. Run the AppImage without FUSE2 using:</p>
+        <pre><code>APPIMAGE_EXTRACT_AND_RUN=1 ./hikoLauncher-0.7.0-x86_64.AppImage</code></pre>
+    </details>
+
+    <details>
+        <summary>Launcher says "Session-only credential storage" (asks to sign in again after restart)</summary>
+        <p>hikoLauncher refuses to write Microsoft refresh tokens in plaintext. On lightweight window managers or custom sessions (such as KohikoDE, Sway, Hyprland, i3, or Openbox) without an active FreeDesktop Secret Service daemon, credentials stay strictly in RAM for the current session. To enable persistent encrypted sign-in, start <strong>GNOME Keyring</strong> (<code>gnome-keyring-daemon --start --components=secrets</code>), <strong>KDE KWallet</strong>, or enable <strong>KeePassXC → Settings → Secret Service Integration</strong>.</p>
+    </details>
+
+    <details>
+        <summary>Microsoft sign-in returns HTTP 403 ("Invalid App Registration")</summary>
+        <p>hikoLauncher uses its own dedicated Microsoft Entra public Client ID (never borrowing another launcher's Client ID). Mojang requires Game Service API review approval before <code>api.minecraftservices.com</code> accepts sign-ins from a newly registered client ID. Once Mojang approves the application, sign-in will complete automatically without requiring a new client secret.</p>
+    </details>
+
+    <details>
+        <summary>Migrating from hikoLauncher v0.6.0 with existing worlds and profiles</summary>
+        <p>Your existing Minecraft instances, worlds, mods, presets, dedicated servers, and backups remain untouched in <code>~/.local/share/hikoLauncher</code>. Legacy local profiles appear as read-only migration notices in <strong>Settings → Accounts</strong>; simply sign in with an entitled Microsoft account to launch your existing worlds.</p>
+    </details>
+
+    <details>
+        <summary>Wayland vs X11 display issues</summary>
+        <p>hikoLauncher supports both native Wayland and X11. If your compositor has scaling or cursor issues, you can force a specific Qt platform plugin with <code>QT_QPA_PLATFORM=wayland</code> or <code>QT_QPA_PLATFORM=xcb</code>.</p>
+    </details>
+</section>
+
+</div>
+</main>
+
+<footer>
+    <div class="container foot-row">
+        <div>
+            <strong>hikoLauncher</strong> · Independent &amp; open-source (<a href="https://github.com/loji8mode/hikoLauncher/blob/main/LICENSE">GPL-3.0-only</a>) ·
+            <a href="index.html">Home</a> ·
+            <a href="https://github.com/loji8mode/hikoLauncher/blob/main/SECURITY.md">Security</a> ·
+            <a href="https://github.com/loji8mode/hikoLauncher/blob/main/PRIVACY.md">Privacy</a>
+        </div>
+        <div>Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.</div>
+    </div>
+</footer>
+
+<script>
+(function () {
+    const root = document.documentElement;
+    const btn = document.getElementById('themeToggle');
+    const saved = localStorage.getItem('hiko-theme');
+    if (saved === 'light' || saved === 'dark') root.setAttribute('data-theme', saved);
+    btn.addEventListener('click', () => {
+        const cur = root.getAttribute('data-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+        const next = cur === 'dark' ? 'light' : 'dark';
+        root.setAttribute('data-theme', next);
+        localStorage.setItem('hiko-theme', next);
+    });
+})();
+</script>
+</body>
+</html>

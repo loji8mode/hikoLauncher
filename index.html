@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="description" content="hikoLauncher v0.5.3 — A lightweight, native C++20/Qt6 Linux Minecraft launcher and local dedicated server manager.">
+<meta name="description" content="hikoLauncher v0.7.0 — A lightweight, native C++20/Qt6 Linux Minecraft launcher and local dedicated server manager.">
 <title>hikoLauncher — Native Linux Minecraft Launcher &amp; Server Manager</title>
 <link rel="icon" type="image/svg+xml" href="assets/logo.svg">
 
@@ -221,7 +221,7 @@ footer {
         <div class="nav-links">
             <a class="hide-sm" href="#features">Features</a>
             <a class="hide-sm" href="#screenshots">Screenshots</a>
-            <a href="#install">Install</a>
+            <a href="downloads.html">Downloads</a>
             <a class="hide-sm" href="#security">Security</a>
             <a href="https://github.com/loji8mode/hikoLauncher">GitHub</a>
             <button class="theme-btn" id="themeToggle" type="button" aria-label="Toggle color theme">Theme</button>
@@ -233,26 +233,26 @@ footer {
 <section class="hero">
     <div class="container">
         <div class="pill-row">
-            <span class="pill">v0.5.3 (Experimental Vanilla Skins) · v0.5.2 Stable</span>
+            <span class="pill">v0.7.0 Prepared · Official Microsoft Edition</span>
             <span class="pill pink">GPL-3.0-only · Zero Telemetry</span>
             <span class="pill">Native C++20 &amp; Qt 6 Widgets</span>
         </div>
         <h1>Fast, native <span>Minecraft</span> for Linux.</h1>
         <p class="hero-lead">
-            Unified Vanilla, Fabric, Forge &amp; NeoForge profile management, multi-source content browsing,
-            verified 4-loader multiplayer skin sync, persistent headless dedicated servers, native backups,
-            and Ed25519 signed updates — with zero Electron, zero ads, and zero telemetry.
+            Unified Vanilla, Fabric, Forge &amp; NeoForge profile management, Modrinth content browsing,
+            official Microsoft authentication with verified Java Edition ownership, persistent headless dedicated servers,
+            native backups, and Ed25519 signed updates — with zero Electron, zero ads, and zero telemetry.
         </p>
         <div class="cta-row">
-            <a class="btn primary" href="#install">Install hikoLauncher v0.5.3</a>
+            <a class="btn primary" href="downloads.html">Downloads &amp; Install (v0.7.0)</a>
             <a class="btn" href="https://github.com/loji8mode/hikoLauncher">View Source on GitHub</a>
         </div>
 
         <div class="stats-bar">
             <div class="stat"><strong>90 ms</strong><span>Warm MainWindow startup</span></div>
             <div class="stat"><strong>69 MiB</strong><span>Idle GUI RSS (25 MiB supervisor)</span></div>
-            <div class="stat"><strong>177 / 177</strong><span>GCC &amp; Clang ASan+UBSan suites</span></div>
-            <div class="stat"><strong>4 Loaders</strong><span>Fabric · Forge · NeoForge skins</span></div>
+            <div class="stat"><strong>193+ Suites</strong><span>GCC &amp; Clang ASan+UBSan verified</span></div>
+            <div class="stat"><strong>5 Distros</strong><span>Arch · Debian · Ubuntu · Fedora · openSUSE</span></div>
         </div>
 
         <div class="hero-shot-wrap">
@@ -359,7 +359,7 @@ footer {
     <p class="sec-sub">Choose your preferred Linux package format. Verify downloaded release files with <code>sha256sum -c SHA256SUMS.txt</code>.</p>
 
     <div class="notice-banner">
-        <strong>Release Status:</strong> <code>v0.5.2</code> (<code>milestone-5.2-release-stable</code>, 182/182 tests) is sealed as the stable release baseline, and <code>v0.5.3</code> (<code>milestone-5.3-experimental-vanilla-skins</code>, 183/183 tests passing under GCC &amp; Clang ASan+UBSan) adds opt-in <strong>Experimental</strong> local Vanilla custom skin rendering. GitHub Release downloads, AUR packages (<code>hikolauncher</code> / <code>hikolauncher-bin</code>), and the signed <code>pacman</code> repository will go live once published by the maintainer.
+        <strong>Release Status:</strong> <code>hikoLauncher v0.7.0</code> (<code>milestone-7.0-production-edition</code>, Official Microsoft Edition) is prepared locally across Arch Linux, Debian 12, Ubuntu 24.04 LTS, Fedora 41, openSUSE Leap 15.6, Flatpak, and Universal AppImage. Public GitHub Releases, AUR packages (<code>hikolauncher</code> / <code>hikolauncher-bin</code>), and the signed <code>pacman</code> repository will go live once published by the maintainer alongside Mojang Game Service API review. See the full <a href="downloads.html"><strong>Downloads page</strong></a> for all package formats, requirements, checksums, and troubleshooting.
     </div>
 
     <div class="install-grid">
@@ -385,20 +385,21 @@ sudo pacman -Syu hikolauncher</pre>
         </div>
 
         <div class="install-card">
-            <h3>Arch Linux — Local Package</h3>
-            <p class="note">Install directly from the verified GitHub Release archive:</p>
-            <pre>sha256sum -c SHA256SUMS.txt --ignore-missing
-sudo pacman -U hikolauncher-0.5.3-1-x86_64.pkg.tar.zst</pre>
+            <h3>Debian, Ubuntu, Fedora &amp; openSUSE</h3>
+            <p class="note">Native <code>.deb</code>, <code>.rpm</code>, Flatpak, and Portable archives — see <a href="downloads.html">Downloads</a>:</p>
+            <pre>sudo apt install ./hikolauncher_0.7.0-1_ubuntu2404_amd64.deb
+sudo dnf install ./hikolauncher-0.7.0-1.fc41.x86_64.rpm
+sudo zypper install ./hikolauncher-0.7.0-1.opensuse156.x86_64.rpm</pre>
         </div>
 
         <div class="install-card">
-            <h3>Portable Linux AppImage (47 MB)</h3>
-            <p class="note">Works across Arch, Ubuntu, Debian, Fedora, and openSUSE:</p>
-            <pre>chmod +x hikoLauncher-0.5.3-x86_64.AppImage
-./hikoLauncher-0.5.3-x86_64.AppImage
+            <h3>Universal Linux AppImage</h3>
+            <p class="note">Works across Arch, Ubuntu, Debian, Fedora, and openSUSE (glibc &ge; 2.34):</p>
+            <pre>chmod +x hikoLauncher-0.7.0-x86_64.AppImage
+./hikoLauncher-0.7.0-x86_64.AppImage
 
 # Without FUSE2:
-APPIMAGE_EXTRACT_AND_RUN=1 ./hikoLauncher-0.5.3-x86_64.AppImage</pre>
+APPIMAGE_EXTRACT_AND_RUN=1 ./hikoLauncher-0.7.0-x86_64.AppImage</pre>
         </div>
     </div>
 </section>
@@ -417,7 +418,7 @@ APPIMAGE_EXTRACT_AND_RUN=1 ./hikoLauncher-0.5.3-x86_64.AppImage</pre>
         </article>
         <article class="card">
             <h3>Honest Limitations</h3>
-            <p><strong>Experimental Vanilla Skin Support</strong> (<code>v0.5.3</code>, opt-in) renders your local Classic/Slim skin in Vanilla singleplayer via a loopback-only (<code>127.0.0.1</code>) ephemeral RSA-2048 <code>authlib</code> session without editing JARs or uploading skins externally; standard offline-mode (<code>online-mode=false</code>) Vanilla servers and unmodified Vanilla peers still display default skins (use Fabric, Forge, or NeoForge + CustomSkinLoader for mutual multiplayer skins). CurseForge content is opened directly on the official website via the Browse <code>CurseForge ↗</code> button for manual download and local import — zero scraping and zero API keys required.</p>
+            <p>The primary public edition (<code>v0.7.0</code>) strictly enforces official Microsoft authentication and verified Minecraft: Java Edition ownership; live production sign-in awaits Mojang Game Service API review approval for hikoLauncher's registered Entra application. On minimal window managers without an active keyring daemon, credentials remain strictly in RAM (session-only) and are never written to plaintext disk files. CurseForge content opens directly on the official website via the Browse <code>CurseForge ↗</code> button for manual download and local import — zero scraping and zero API keys required.</p>
         </article>
     </div>
 </section>
