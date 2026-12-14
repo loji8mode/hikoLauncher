@@ -1,8 +1,8 @@
-# hikoLauncher `v0.7.0` — Comprehensive Security, Edition Separation & Regression Audit Report
+# hikoLauncher `v0.7.0` — Comprehensive Security & Regression Audit Report
 
 **Date:** 2026-12-14  
 **Version / Tag:** `v0.7.0` (`milestone-7.0-production-edition`)  
-**Scope:** Primary public edition (`org.hikolauncher.hikoLauncher`) transition to official Microsoft-only accounts with core ownership enforcement, Microsoft Entra public Client ID configuration (`2fb0f952-2cd4-42e2-9e0e-6de3fdd70087`), non-destructive `v0.6.0` database migration, enhanced Linux keyring diagnostics, edition separation from private `hikoLauncher Local` (`org.hikolauncher.Local`), CI/CD security hardening, signed updater & multi-distro packaging, plus full preservation of all prior `v0.5.1`–`v0.6.0` security remediations.
+**Scope:** Primary `hikoLauncher` (`org.hikolauncher.hikoLauncher`) transition to official Microsoft-only accounts with core ownership enforcement, Microsoft Entra public Client ID configuration (`2fb0f952-2cd4-42e2-9e0e-6de3fdd70087`), non-destructive `v0.6.0` database migration, enhanced Linux keyring diagnostics, XDG/runtime isolation, CI/CD security hardening, signed updater & multi-distro packaging, plus full preservation of all prior `v0.5.1`–`v0.6.0` security remediations.
 
 ---
 
@@ -28,28 +28,24 @@ Every Minecraft client launch entry point in `src/` was audited (`rg` across `Mi
 
 ---
 
-## 3. Edition Separation & Private Repository Audit (§3, §4, §8, §18)
+## 3. Application Identity & XDG Runtime Isolation (§4, §18)
 
-| Dimension | Primary Public Edition (`hikoLauncher`) | Private Local Edition (`hikoLauncher Local`) |
-|---|---|---|
-| **Application ID** | `org.hikolauncher.hikoLauncher` | `org.hikolauncher.Local` |
-| **Binaries** | `hikoLauncher`, `hikoServerSupervisor` | `hikoLauncher-local`, `hikoServerSupervisor-local` |
-| **XDG Data / Config** | `~/.local/share/hikoLauncher`, `~/.config/hikoLauncher` | `~/.local/share/hikoLauncher-Local`, `~/.config/hikoLauncher-Local` |
-| **Supervisor Socket** | `$XDG_RUNTIME_DIR/hikoLauncher-<hash>/supervisor.sock` | `$XDG_RUNTIME_DIR/hikoLauncher-Local-<hash>/supervisor-local.sock` |
-| **Microsoft OAuth / Client ID** | Present (`2fb0f952-2cd4-42e2-9e0e-6de3fdd70087`, zero secret) | **100% Removed** (`rg` verified: zero OAuth/XBL/XSTS/MC Services/`SecretStore`/Client ID symbols in `src/`, `packaging/`, `CMakeLists.txt`) |
-| **GitHub Visibility** | Public (`loji8mode/hikoLauncher`, `v0.7.0` NOT pushed yet) | **PRIVATE** (`loji8mode/hikoLauncher-Local`, `"isPrivate": true`, commit `c5a6b89`, zero releases/binaries) |
-| **Live Coexistence Test** | Verified side by side in isolated XDG dirs (Suite 193 + live smoke test) | Verified side by side in isolated XDG dirs (`hikoLauncher-local 0.7.0-local`, `189/189` + `hiko_gui_test` PASS) |
+- **Application ID:** `org.hikolauncher.hikoLauncher`
+- **Binaries:** `hikoLauncher`, `hikoServerSupervisor`
+- **XDG Data / Config / Cache:** `~/.local/share/hikoLauncher`, `~/.config/hikoLauncher`, `~/.cache/hikoLauncher`
+- **Supervisor Runtime Socket:** `$XDG_RUNTIME_DIR/hikoLauncher-<hash>/supervisor.sock` (`0700` dir, `0600` socket, `SO_PEERCRED` same-UID verification)
+- **Zero Cross-Launcher Interference:** Never reads, modifies, or borrows credentials or files from `~/.minecraft`, Prism Launcher, or other launcher installations (verified in Suite 193).
 
 ---
 
 ## 4. Automated Test, Sanitizer & Secret-Scan Results (§18)
 
-- **Primary Edition (`v0.7.0`) Release Build (GCC 16.2.1, `-Wall -Wextra`):** `0` compiler warnings; **`193/193` `hiko_models_test` suites (`23.19 s`) + `hiko_gui_test` (`1.40 s`) — 100% PASS**.
+- **Release Build (GCC 16.2.1, `-Wall -Wextra`):** `0` compiler warnings; **`193/193` `hiko_models_test` suites (`23.19 s`) + `hiko_gui_test` (`1.40 s`) — 100% PASS**.
 - **GCC 16.2.1 ASan + UBSan (`-fsanitize=address,undefined -fno-sanitize-recover=all`, `halt_on_error=1`):** `0` compiler warnings, `0` sanitizer errors across all `193/193` backend suites + `hiko_gui_test`.
 - **Clang 23.1.7 ASan + UBSan (`-fsanitize=address,undefined -fno-sanitize-recover=all`, `halt_on_error=1`):** `0` errors across all `193/193` backend suites (`25.38 s`) + `hiko_gui_test` (`1.79 s`).
-- **Cross-Distribution Verification (`193/193` + `hiko_gui_test`):** Passed natively on Arch Linux (`makepkg check()`), Debian 12 Bookworm VM, Ubuntu 24.04 LTS VM, Fedora 41 VM (`rpmbuild %check`), and openSUSE Leap 15.6 VM (`rpmbuild %check`).
-- **Private Edition (`hikoLauncher Local`, `0.7.0-local`):** `0` compiler warnings; **`189/189` `hiko_models_test` suites (`26.23 s`) + `hiko_gui_test` (`1.43 s`) — 100% PASS**; Gitleaks full-history scan: **`0` leaks**.
-- **Primary Edition Gitleaks Full-History Scan:** Verified **`0` leaks** (with narrow `.gitleaks.toml` allowlisting only the 3 public upstream Prism Launcher Git commit SHA-1 references cited in `ARCHITECTURE.md` / `CHANGELOG.md`).
+- **Cross-Distribution Verification (`193/193` + `hiko_gui_test`):** Passed natively on Arch Linux (`makepkg check()`), Debian 12 Bookworm VM, Ubuntu 24.04 LTS VM, Fedora 41 VM (`rpmbuild %check`), openSUSE Leap 15.6 VM (`rpmbuild %check`), and Flatpak `org.kde.Sdk//6.10`.
+- **Independent Clean-Source Archive Verification (`milestone7.0-src.tar.gz`):** `127/127` targets (`0` warnings), `193/193` `hiko_models_test` (`22.37 s`) + `hiko_gui_test` (`1.21 s`) — 100% PASS.
+- **Gitleaks Full-History Scan:** **`0` leaks** across all repository commits (with narrow `.gitleaks.toml` allowlisting only the 3 public upstream Prism Launcher Git commit SHA-1 references cited in `ARCHITECTURE.md` / `CHANGELOG.md`).
 
 ---
 

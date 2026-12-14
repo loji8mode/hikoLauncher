@@ -24,7 +24,7 @@ hikoLauncher **explicitly refuses** both compromises. Instead, v0.6.0 introduces
    - Intercepts **ONLY** `getPackedTextures` and `unpackTextures` on `MinecraftServicesSessionService` (MC `26.x+`) and `YggdrasilMinecraftSessionService` (MC `1.20`–`1.21.x`), preserving official capes/elytras and leaving `joinServer`, `hasJoinedServer`, `fetchProfile`, and Microsoft tokens 100% untouched.
 
 ### Live Two-Client Verification Across All 3 Target Versions (`archives/screenshots-m6.0/`)
-Verified with two independent Minecraft clients (`PlayerA` Classic 4px vs `PlayerB` Slim 3px) connected to an unmodified `online-mode=false` Vanilla server + TLS `ServerSkinSyncService` bound explicitly to local ZeroTier interface `10.235.134.45` (including live skin updates and full TLS/Minecraft server restart recovery):
+Verified with two independent Minecraft clients (`PlayerA` Classic 4px vs `PlayerB` Slim 3px) connected to an unmodified `online-mode=false` Vanilla server + TLS `ServerSkinSyncService` bound explicitly to local ZeroTier interface `<local-zerotier-ip>` (including live skin updates and full TLS/Minecraft server restart recovery):
 
 | Minecraft Version | Profile Label | Verified Scenarios | Archived Screenshots |
 |---|---|---|---|
@@ -32,7 +32,7 @@ Verified with two independent Minecraft clients (`PlayerA` Classic 4px vs `Playe
 | **Minecraft `26.3`** | `Vanilla + hiko Cosmetic Support` | Client A sees B (Classic), Client B sees A (Slim), live skin update propagation, TLS + MC server restart recovery | `v060_cosmetic_263_*.png` (4 screenshots, visually inspected) |
 | **Minecraft `1.21.4`** | `Vanilla + hiko Cosmetic Support` | Client A sees B (Classic), Client B sees A (Slim), live skin update propagation, TLS + MC server restart recovery | `v060_cosmetic_1214_*.png` (4 native F2 screenshots, visually inspected) |
 
-> **Honest Network Scope Note:** All 12 screenshots were captured over the host's real ZeroTier interface (`10.235.134.45`) with two independent clients and two independent `CosmeticSyncBridge` instances. Verification across two physically separate computers over WAN ZeroTier remains pending availability of an authorized second peer machine.
+> **Honest Network Scope Note:** All 12 screenshots were captured over the host's real ZeroTier interface (`<local-zerotier-ip>`) with two independent clients and two independent `CosmeticSyncBridge` instances. Verification across two physically separate computers over WAN ZeroTier remains pending availability of an authorized second peer machine.
 
 ## 2. Verified Mod Loaders (CustomSkinLoader — Preserved from v0.5.1)
 

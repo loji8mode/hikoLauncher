@@ -19,9 +19,8 @@ hikoLauncher is a free, open-source, local-first Linux desktop application (`GPL
 
 ## Local Data Storage
 
-- Clean installations of the primary edition store all mutable launcher data exclusively in `$XDG_DATA_HOME/hikoLauncher` (`~/.local/share/hikoLauncher`), configuration in `$XDG_CONFIG_HOME/hikoLauncher`, and cache in `$XDG_CACHE_HOME/hikoLauncher`.
+- Clean installations store all mutable launcher data exclusively in `$XDG_DATA_HOME/hikoLauncher` (`~/.local/share/hikoLauncher`), configuration in `$XDG_CONFIG_HOME/hikoLauncher`, and cache in `$XDG_CACHE_HOME/hikoLauncher`.
 - Existing pre-release `~/.local/share/hikoLauncher-dev` installations are preserved non-destructively without moving or deleting files.
-- If you also run the separate private `hikoLauncher Local` development edition (`org.hikolauncher.Local`), it uses completely isolated directories (`~/.local/share/hikoLauncher-Local`, `~/.config/hikoLauncher-Local`) and never shares credentials or overwrites primary-edition files.
 - hikoLauncher never reads, modifies, or borrows credentials from `~/.minecraft`, `~/.tlauncher`, or Prism Launcher.
 - Sensitive local files (such as per-server skin sync credentials) are stored locally with owner-only `0600` permissions and are excluded from profile exports, backups, and diagnostic logs.
 

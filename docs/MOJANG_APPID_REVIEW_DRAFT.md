@@ -50,12 +50,11 @@
 
 ---
 
-## 4. Full Transparency: Project History & Separate Private Local-Profile Edition
+## 4. Full Transparency: Project History & Scope
 
 To provide complete transparency to Mojang's API review team:
 
 - Earlier pre-release development milestones (`v0.1.0`–`v0.6.0`, prior to public production release) included local offline profile workflows during initial launcher prototyping.
-- In **`v0.7.0`**, the project was formally separated into two completely independent codebases with distinct application identities:
-  1. **Primary Public Edition (`hikoLauncher`, `org.hikolauncher.hikoLauncher`, public repo `loji8mode/hikoLauncher`):** Strictly enforces genuine Microsoft authentication and verified Minecraft: Java Edition entitlement across all launch paths and uses the dedicated public Client ID `2fb0f952-2cd4-42e2-9e0e-6de3fdd70087`.
-  2. **Separate Private Local-Profile Development Edition (`hikoLauncher Local`, `org.hikolauncher.Local`, private repo `loji8mode/hikoLauncher-Local`):** Kept strictly private for isolated local development/testing. It has **all** Microsoft OAuth, Xbox Live, XSTS, Minecraft Services API code, credential storage, and Client ID `2fb0f952-2cd4-42e2-9e0e-6de3fdd70087` completely removed, uses separate binaries and XDG directories, and is not publicly distributed.
+- In **`v0.7.0`**, `hikoLauncher` (`org.hikolauncher.hikoLauncher`, public repository `https://github.com/loji8mode/hikoLauncher`) removed local/offline account creation completely and transitioned strictly to genuine Microsoft authentication and verified Minecraft: Java Edition entitlement across all launch paths, configured with hikoLauncher's dedicated public native Client ID (`2fb0f952-2cd4-42e2-9e0e-6de3fdd70087`) and zero embedded client secrets.
+- Any isolated private local development testing maintained separately by the author uses a completely distinct codebase, application identity, and runtime directories with all Microsoft OAuth, Xbox Live, XSTS, Minecraft Services API code, and Client ID `2fb0f952-2cd4-42e2-9e0e-6de3fdd70087` completely removed, and is never publicly distributed.
 - `hikoLauncher` is an independent, unofficial open-source project inspired by Prism Launcher (`GPL-3.0-only`) and MultiMC (`Apache-2.0`), clearly identifying itself as unofficial and not affiliated with or endorsed by Mojang Synergies AB or Microsoft Corporation.

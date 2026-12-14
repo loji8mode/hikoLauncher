@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.7.0] — 2026-12-14 — Milestone 7.0: Edition Separation & Production Release Preparation
+## [0.7.0] — 2026-12-14 — Milestone 7.0: Official Microsoft Edition & Production Release Preparation
 
 ### Changed & Enforced — Official Microsoft-Only Primary Edition (`org.hikolauncher.hikoLauncher`)
 - **Core Microsoft-Only Account & Entitlement Enforcement (`AccountRepository.cpp`, `MinecraftLaunchBuilder.h/.cpp`, `MinecraftLauncherService.cpp`, `SettingsPage.cpp`, `MainWindow.cpp`):**
@@ -15,9 +15,7 @@
 - **Enhanced Linux Keyring Diagnostics (`SecretStore.cpp`, `docs/TROUBLESHOOTING.md`):**
   - Improved desktop environment (`$XDG_CURRENT_DESKTOP`) and Flatpak portal diagnostics for GNOME Keyring, KDE KWallet, KeePassXC Secret Service, minimal window managers, and custom sessions (such as KohikoDE). Never stores refresh tokens in plaintext and never auto-installs or reconfigures user daemons.
 
-### Added — Edition Separation, CI/CD, Maintenance & Production Packaging
-- **Separate Private Local-Profile Edition (`hikoLauncher Local`, `org.hikolauncher.Local`, private repo `loji8mode/hikoLauncher-Local`):**
-  - Created an isolated independent local-profile development edition (`hikoLauncher-local`, `hikoServerSupervisor-local`, `~/.local/share/hikoLauncher-Local`, `~/.config/hikoLauncher-Local`, distinct amber/slate icon) with all Microsoft OAuth, Xbox Live, XSTS, Minecraft Services, `SecretStore`, and Entra Client ID code removed; verified side-by-side coexistence with zero collisions.
+### Added — CI/CD, Maintenance & Production Packaging
 - **GitHub Actions CI & Maintainer-Authorized Release Workflows (`.github/workflows/ci.yml`, `.github/workflows/release.yml`, `.github/ISSUE_TEMPLATE/`, `.gitleaks.toml`):**
   - Added minimal-permission CI workflow running Ubuntu 24.04 GCC Release build + `ctest` (backend + GUI), Clang ASan+UBSan, Gitleaks history scanning, and DEB candidate artifact checksums.
   - Replaced tag-triggered release workflow with explicit `workflow_dispatch`-only release candidate / draft release workflow keeping offline Ed25519 signing keys outside the repository.
@@ -51,7 +49,7 @@
   - Added loopback-only `CosmeticSyncBridge` (`127.0.0.1:0`) gated by per-launch `X-Hiko-Bridge-Token` + loopback `Host:` validation and SHA-256 verified PNG caching.
 - **Optional Lightweight Pure-Java Cosmetic Agent (`java/cosmetic-agent/` → `hiko-cosmetic-agent.jar`, 8.7 KB):**
   - Opt-in per-profile (`Vanilla + hiko Cosmetic Support`) zero-dependency Java instrumentation agent that intercepts ONLY `getPackedTextures` & `unpackTextures` (preserving official capes/elytras and leaving authentication, official JARs, and mod loaders 100% untouched).
-  - **Live Two-Client Verification (12/12 Screenshots in `archives/screenshots-m6.0/`):** Visually verified mutual Classic (4px) / Slim (3px) rendering, live skin update propagation, and full TLS/Minecraft server restart recovery across **Minecraft `26.4`, `26.3`, and `1.21.4`** bound to local ZeroTier interface `10.235.134.45`. *(Physical second-machine ZeroTier test honestly reported as pending an authorized second host.)*
+  - **Live Two-Client Verification (12/12 Screenshots in `archives/screenshots-m6.0/`):** Visually verified mutual Classic (4px) / Slim (3px) rendering, live skin update propagation, and full TLS/Minecraft server restart recovery across **Minecraft `26.4`, `26.3`, and `1.21.4`** bound to local ZeroTier interface `<local-zerotier-ip>`. *(Physical second-machine ZeroTier test honestly reported as pending an authorized second host.)*
 
 ### Added & Verified — Universal Linux Portability, All 9 Package Formats & Cross-Distro VM Verification
 - **Portability & Desktop Integration:**

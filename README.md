@@ -4,7 +4,7 @@
 
 > **Unofficial Project Notice:** hikoLauncher is an independent open-source project and is **not** affiliated with, endorsed by, or approved by Mojang Synergies AB or Microsoft Corporation. The primary public edition (`v0.7.0`, `org.hikolauncher.hikoLauncher`) strictly requires an official Microsoft account with verified **Minecraft: Java Edition** ownership.
 
-## Current Release — Edition Separation & Production Release Preparation (`v0.7.0`, Milestone 7.0)
+## Current Release — Official Microsoft Edition & Production Release Preparation (`v0.7.0`, Milestone 7.0)
 
 Building on sealed `v0.6.0` (`milestone-6.0-universal-linux`), `v0.7.0` prepares the primary public edition for production release, Mojang Game Service API review, and long-term maintenance:
 
@@ -31,7 +31,7 @@ Building on `v0.5.4` (`milestone-5.4-stability-hotfix`), `v0.5.3` (`milestone-5.
 2. **ZeroTier Encrypted TLS Cosmetic Skin Sync & `Vanilla + hiko Cosmetic Support` (`ServerSkinSyncService`, `CosmeticSyncBridge`, `hiko-cosmetic-agent.jar`):**
    - Upgraded `ServerSkinSyncService` to `QSslServer` TLS 1.2/1.3 with persisted ECDSA P-256 certificates, strict constant-time SHA-256 fingerprint pinning, wildcard bind refusal, and HMAC-SHA256 authenticated UUID cosmetic endpoints.
    - Added loopback-only `CosmeticSyncBridge` (`X-Hiko-Bridge-Token` + `Host:` validation) and an opt-in 8.7 KB pure-Java cosmetic agent (`Vanilla + hiko Cosmetic Support`) that intercepts only `getPackedTextures`/`unpackTextures` without modifying Minecraft JARs, authentication, or mod loaders.
-   - **Live-verified in 12 visually inspected two-client screenshots across Minecraft `26.4`, `26.3`, and `1.21.4`** over local ZeroTier interface `10.235.134.45` (Classic/Slim mutual visibility, live skin updates, TLS/MC server restart recovery; physical second-machine WAN ZeroTier test remains pending a second host). Existing modded 4-loader CustomSkinLoader support remains 100% intact.
+   - **Live-verified in 12 visually inspected two-client screenshots across Minecraft `26.4`, `26.3`, and `1.21.4`** over local ZeroTier interface `<local-zerotier-ip>` (Classic/Slim mutual visibility, live skin updates, TLS/MC server restart recovery; physical second-machine WAN ZeroTier test remains pending a second host). Existing modded 4-loader CustomSkinLoader support remains 100% intact.
 3. **Universal Linux Compatibility, All 9 Package Formats & Cross-Distro VM Verification ([`docs/LINUX_COMPATIBILITY.md`](docs/LINUX_COMPATIBILITY.md)):**
    - Audited and removed Arch/X11/KohikoDE assumptions (Flatpak portal-first `DirectoryOpener`, Qt 6.4 compatibility & transfer-timeout normalization, OpenSSL 3.x/4.x portability, Fedora `DEFAULT` crypto-policy `SHA1withRSA` fallback, headless `--version`).
    - Built and cross-distribution verified native packages in `archives/packages-m6.0/`: **Universal `GLIBC_2.34` AppImage** (Debian 12 baseline with X11 + Wayland plugins, verified on Arch, Debian 12, Ubuntu 24.04 LTS, Fedora 41, and openSUSE), **Portable `.tar.gz`**, **Arch `.pkg.tar.zst`**, **AUR source & binary recipes**, **Debian 12 & Ubuntu 24.04 LTS `.deb`**, **Fedora 41 & openSUSE `.rpm`**, and a least-privilege **Flatpak `.flatpak` bundle** (`org.kde.Platform//6.10`).
@@ -124,49 +124,55 @@ Milestone 5.0 completes the full self-hosted desktop & multiplayer feature set w
 
 ### Data Safety, Privacy & Isolation
 - **No existing `~/.minecraft`, `~/.tlauncher`, Prism Launcher, system Java, desktop-environment configuration, or existing ZeroTier network memberships are ever modified or deleted.**
-- Default data is isolated in `~/.local/share/hikoLauncher-dev/` (`database/hiko.sqlite` **schema v12**, overridable with `--data-dir <path>`).
-- **Zero proprietary Minecraft textures, embedded API keys, or release signing private keys in the GPL repository or source archives.**
+- Default data is isolated in `$XDG_DATA_HOME/hikoLauncher` (`~/.local/share/hikoLauncher`, `database/hiko.sqlite` **schema v13**, overridable with `--data-dir <path>`), with non-destructive continuity for pre-release `hikoLauncher-dev` roots and `v0.6.0` legacy accounts.
+- **Zero proprietary Minecraft textures, embedded API keys, embedded OAuth client secrets, or release signing private keys in the GPL repository or source archives.**
 
-## Build & Run (Arch Linux / Qt 6)
+## Build & Run (Linux / Qt 6)
 
 ### Requirements
-- C++20 compiler (`g++` or `clang++`)
+- C++20 compiler (`g++ >= 12` or `clang++ >= 16`)
 - CMake ≥ 3.21, Ninja, and `pkg-config`
-- Qt 6 (`Core`, `Gui`, `Widgets`, `Svg`, `Sql`, `Network` with OpenSSL TLS)
-- OpenSSL (`libcrypto`), `zlib`, and `minizip`
-- `tar` and `unzip`
+- Qt 6 (`Core`, `Gui`, `Widgets`, `Svg`, `Sql`, `Network`, `DBus`, `Test` with OpenSSL TLS)
+- OpenSSL (`libcrypto`, `libssl`), `zlib`, `minizip` / `minizip-ng`, `libxml2`, and `libsecret-1`
+- JDK 17+ (`javac` / `jar`) for optional cosmetic agent compilation
 
 ### Build (Builds both `hikoLauncher` and headless `hikoServerSupervisor`)
 ```bash
 git clone https://github.com/loji8mode/hikoLauncher.git
 cd hikoLauncher
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
-cmake --build build -j4
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j"$(nproc)"
 ```
 
-### Run Automated Tests (165 Suites + Large-Profile 50–500 Mod Benchmarks)
+### Run Automated Tests (`193` Backend Suites + Real Qt GUI Regression Suite)
 ```bash
-ctest --test-dir build --output-on-failure -V
+HIKO_OFFLINE_ONLY=1 ctest --test-dir build --output-on-failure -V
 ```
 
 ### Packaging Builds (Local, Never Auto-Published)
 ```bash
-# Build Linux x86_64 AppImage
+# Build Universal Linux x86_64 AppImage (recommended on Debian 12 for GLIBC_2.34 compatibility)
 ./packaging/appimage/build-appimage.sh
 
-# Build Arch Linux package locally (see packaging/arch/PKGBUILD)
-# Build Flatpak (requires flatpak-builder + org.kde.Sdk//6.8 — see packaging/flatpak/README.md)
+# Build native Debian / Ubuntu .deb package
+./packaging/deb/build-deb.sh
+
+# Arch Linux / AUR / Fedora / openSUSE / Flatpak recipes live in packaging/
 ```
 
 ## Documentation Index
 
-- [ARCHITECTURE.md](ARCHITECTURE.md) — Complete `v0.5.0` architecture (`ServerSkinSyncService`, `BackupService`, `LauncherUpdateService`, `StorageAuditService`, `ServerMetricsService`, `hikoServerSupervisor`, `ZeroTierService`, SQLite schema v12)
-- [GUI_MAP.md](GUI_MAP.md) — Exact GUI location of every feature in the 4-tab layout + native system tray
-- [FEATURE_MATRIX.md](FEATURE_MATRIX.md) — Honest status matrix across all features & compatibility levels
-- [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) — Verified `v0.5.0` build, 165-suite test results, live two-client mutual skin verification, live world backup/restore verification, before/after startup benchmarks, packaging verification & honest limitations
-- [CHANGELOG.md](CHANGELOG.md) — Full milestone changelog
-- [HANDOFF.md](HANDOFF.md) — Fast-start handoff guide
-- [AGENTS.md](AGENTS.md) — Repository rules and safety boundaries
+- [`docs/INSTALLATION.md`](docs/INSTALLATION.md) — Installation instructions across AppImage, Arch/AUR/pacman, Debian/Ubuntu, Fedora/openSUSE, Flatpak, Portable, and Source
+- [`docs/LINUX_COMPATIBILITY.md`](docs/LINUX_COMPATIBILITY.md) — Empirical cross-distribution Linux compatibility matrix (`v0.7.0`)
+- [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md) — Linux keyring setup (GNOME Keyring, KWallet, KeePassXC, minimal WMs, Flatpak), Microsoft auth errors, and `v0.6.0` migration guide
+- [`docs/SECURITY_AUDIT_v0.7.0.md`](docs/SECURITY_AUDIT_v0.7.0.md) — `v0.7.0` security, ownership enforcement, sanitizer, and secret-scan report
+- [`docs/RELEASE_PROCESS.md`](docs/RELEASE_PROCESS.md) — Reproducible builds, offline Ed25519 signing guide, and release authorization checklist
+- [`docs/MOJANG_APPID_REVIEW_DRAFT.md`](docs/MOJANG_APPID_REVIEW_DRAFT.md) — Mojang Game Service API review technical documentation
+- [`FEATURE_MATRIX.md`](FEATURE_MATRIX.md) — Honest status matrix across all features & compatibility levels
+- [`DEVELOPMENT_STATUS.md`](DEVELOPMENT_STATUS.md) — Verified `v0.7.0` build, 193-suite test & sanitizer results, and honest limitations
+- [`CHANGELOG.md`](CHANGELOG.md) — Full milestone changelog
+- [`SECURITY.md`](SECURITY.md) · [`PRIVACY.md`](PRIVACY.md) · [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`docs/THIRD_PARTY_NOTICES.md`](docs/THIRD_PARTY_NOTICES.md)
+- [`ARCHITECTURE.md`](ARCHITECTURE.md) · [`GUI_MAP.md`](GUI_MAP.md) · [`HANDOFF.md`](HANDOFF.md)
 
 ## License & Attribution
 
