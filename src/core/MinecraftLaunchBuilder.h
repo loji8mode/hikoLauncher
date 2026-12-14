@@ -28,6 +28,8 @@ struct LaunchBuildInput {
     QString microsoftClientId;      // Public OAuth Client ID (not a secret)
     QByteArray microsoftAccessToken;// Ephemeral Minecraft Services access token (never stored in SQLite/logs)
     bool microsoftOwnsJava = false; // Must be true for Microsoft account launch; never bypassed!
+    bool allowVerifiedOfflinePlay = false; // Explicit offline-only play for previously authenticated entitled MSA only
+    QString microsoftLastVerifiedAt;       // Non-empty ISO timestamp proving prior genuine Mojang verification
     PlatformRuleContext platform = PlatformRuleContext::currentLinux();
 };
 

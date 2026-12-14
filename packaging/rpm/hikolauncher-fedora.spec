@@ -1,5 +1,5 @@
 Name:           hikolauncher
-Version:        0.6.0
+Version:        0.7.0
 Release:        1%{?dist}
 Summary:        Lightweight native C++20/Qt6 Linux Minecraft launcher and local server manager
 License:        GPL-3.0-only
@@ -74,5 +74,7 @@ DESTDIR=%{buildroot} cmake --install build
 %{_datadir}/metainfo/org.hikolauncher.hikoLauncher.metainfo.xml
 
 %changelog
+* Mon Dec 14 2026 hikoLauncher Maintainers <https://github.com/loji8mode/hikoLauncher> - 0.7.0-1
+- v0.7.0: Primary official Microsoft-only edition, core ownership enforcement, production CI/packaging.
 * Sun Dec 13 2026 hikoLauncher Maintainers <https://github.com/loji8mode/hikoLauncher> - 0.6.0-1
 - v0.6.0: Microsoft OAuth 2.0 + PKCE, ZeroTier TLS cosmetic sync, universal Linux packages.

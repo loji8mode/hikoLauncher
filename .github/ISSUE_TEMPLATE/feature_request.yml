@@ -1,0 +1,25 @@
+name: Feature Request
+description: Propose a Linux-focused improvement for hikoLauncher
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Workflow Need
+      description: What problem does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+    validations:
+      required: true
+  - type: checkboxes
+    id: principles
+    attributes:
+      label: Alignment Check
+      options:
+        - label: Compatible with official Microsoft authentication and verified Minecraft Java Edition ownership
+        - label: No ads, telemetry, or Electron/webview bloat

@@ -894,9 +894,7 @@ void runCaptureV051Screenshots(QApplication& app,
         win.grab().save(outDir + "/" + name);
     };
 
-    const QString accId = state.addLocalAccount("HikoExplorer", "#3EB489");
-    const QByteArray demoSkinPng = makeDistinctSkinPng(0x2F, 0x9E, 0x76, 0xF0, 0x9C, 0xBE, 0x72, 0xD6, 0xA0);
-    state.localSkinService().setAccountSkinFromBytes(accId, demoSkinPng, hiko::SkinModel::Slim);
+    // Primary v0.7.0 edition shows clean Microsoft sign-in prompt on first launch (never creates fictional accounts)
 
     auto makeProf = [&](const QString& name, const QString& ver, hiko::LoaderType loader,
                         const QString& lver, const QString& cover, const QString& icon) {

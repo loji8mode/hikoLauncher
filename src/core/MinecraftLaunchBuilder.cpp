@@ -78,40 +78,45 @@ BuiltLaunchCommand MinecraftLaunchBuilder::buildCommand(const LaunchBuildInput& 
     const auto& cfg = input.effectiveConfig;
     const auto& meta = input.versionMeta;
 
-    // 1. Validate account context (Local offline OR genuinely authenticated Microsoft account)
+    // 1. Strictly enforce official Microsoft account + verified Minecraft: Java Edition entitlement (§5).
+    // No settings flag, environment variable, CLI argument, or legacy/imported local DB record may bypass this!
     if (!cfg.hasAccount || cfg.accountUsername.trimmed().isEmpty()) {
-        res.errorMessage = "No account selected. Create a local account or sign in with Microsoft in Settings → Accounts before launching.";
+        res.errorMessage = "No Microsoft account selected. Sign in with an official Microsoft account owning Minecraft: Java Edition in Settings → Accounts before launching.";
         return res;
     }
-    const bool isMicrosoftAccount = (cfg.accountType == AccountType::Microsoft);
-    QString effectiveUuid;
-    QString effectiveAccessToken = QStringLiteral("0");
-    QString effectiveUserType = QStringLiteral("legacy");
-    QString effectiveXuid;
-    QString effectiveClientId;
-    if (isMicrosoftAccount) {
-        if (!input.microsoftOwnsJava) {
-            res.errorMessage = "This Microsoft account does not have a verified Minecraft: Java Edition entitlement. "
-                               "hikoLauncher does not bypass official entitlement checks.";
-            return res;
-        }
-        const QString cleanUuid = input.microsoftUuid.trimmed().toLower().remove('-');
-        static const QRegularExpression uuidRx(QStringLiteral("^[0-9a-f]{32}$"));
-        if (!uuidRx.match(cleanUuid).hasMatch()) {
-            res.errorMessage = "Microsoft account is missing a valid official Minecraft UUID. Please reauthenticate.";
-            return res;
-        }
-        const QString tokStr = QString::fromUtf8(input.microsoftAccessToken).trimmed();
-        if (tokStr.isEmpty() || tokStr == QStringLiteral("0")) {
-            res.errorMessage = "Microsoft session token is missing or expired. Please refresh or reauthenticate in Settings → Accounts.";
-            return res;
-        }
-        effectiveUuid = cleanUuid;
-        effectiveAccessToken = tokStr;
-        effectiveUserType = QStringLiteral("msa");
-        effectiveXuid = input.microsoftXuid.trimmed();
-        effectiveClientId = input.microsoftClientId.trimmed();
+    if (cfg.accountType != AccountType::Microsoft) {
+        res.errorMessage = "Local offline accounts cannot launch Minecraft in hikoLauncher. "
+                           "Your existing instances, worlds, and backups are preserved — sign in with an official "
+                           "Microsoft account owning Minecraft: Java Edition in Settings → Accounts to launch.";
+        return res;
     }
+    if (!input.microsoftOwnsJava) {
+        res.errorMessage = "This Microsoft account does not have a verified Minecraft: Java Edition entitlement. "
+                           "hikoLauncher does not bypass official entitlement checks.";
+        return res;
+    }
+    const QString cleanUuid = input.microsoftUuid.trimmed().toLower().remove('-');
+    static const QRegularExpression uuidRx(QStringLiteral("^[0-9a-f]{32}$"));
+    if (!uuidRx.match(cleanUuid).hasMatch()) {
+        res.errorMessage = "Microsoft account is missing a valid official Minecraft UUID. Please reauthenticate in Settings → Accounts.";
+        return res;
+    }
+    const QString tokStr = QString::fromUtf8(input.microsoftAccessToken).trimmed();
+    QString effectiveAccessToken;
+    if (!tokStr.isEmpty() && tokStr != QStringLiteral("0")) {
+        effectiveAccessToken = tokStr;
+    } else if (input.allowVerifiedOfflinePlay && !input.microsoftLastVerifiedAt.trimmed().isEmpty()) {
+        // Explicit offline singleplayer continuity strictly for a previously genuinely authenticated & entitled MSA.
+        // Never allows arbitrary usernames, unentitled accounts, or local offline profiles.
+        effectiveAccessToken = QStringLiteral("0");
+    } else {
+        res.errorMessage = "Microsoft session token is missing or expired. Please refresh or reauthenticate in Settings → Accounts.";
+        return res;
+    }
+    const QString effectiveUuid = cleanUuid;
+    const QString effectiveUserType = QStringLiteral("msa");
+    const QString effectiveXuid = input.microsoftXuid.trimmed();
+    const QString effectiveClientId = input.microsoftClientId.trimmed();
 
     // 2. Validate Java & memory
     if (!cfg.javaSelection.found || cfg.javaSelection.executablePath.isEmpty()) {
@@ -188,16 +193,13 @@ BuiltLaunchCommand MinecraftLaunchBuilder::buildCommand(const LaunchBuildInput& 
     }
 
     const QString classpathStr = cpEntries.join(':');
-    res.offlinePlayerUuid = isMicrosoftAccount ? effectiveUuid : offlineUuidForUsername(cfg.accountUsername);
-    if (!isMicrosoftAccount) {
-        effectiveUuid = res.offlinePlayerUuid;
-    }
+    res.offlinePlayerUuid = effectiveUuid;
 
     // 4. Populate official Mojang placeholder mapping (never exposes real credentials in logs)
     QMap<QString, QString> vars;
     vars.insert("natives_directory", input.nativesDirectory);
     vars.insert("launcher_name", "hikoLauncher");
-    vars.insert("launcher_version", "0.6.0");
+    vars.insert("launcher_version", "0.7.0");
     vars.insert("classpath", classpathStr);
     vars.insert("classpath_separator", ":");
     vars.insert("library_directory", input.librariesDirectory);
@@ -219,20 +221,18 @@ BuiltLaunchCommand MinecraftLaunchBuilder::buildCommand(const LaunchBuildInput& 
     vars.insert("clientid", effectiveClientId);
     vars.insert("auth_xuid", effectiveXuid);
 
-    // 5. Build structured JVM arguments
+    // 5. Build structured JVM arguments (unconditionally strip ALL -Dminecraft.api.* authlib overrides!)
     QStringList javaArgs;
-    // User & effective memory/JVM arguments (-Xms, -Xmx, global/profile extra JVM args)
     for (const QString& a : cfg.jvmArguments) {
         if (a.isEmpty()) continue;
-        if (isMicrosoftAccount && a.startsWith("-Dminecraft.api.", Qt::CaseInsensitive)) {
+        if (a.startsWith("-Dminecraft.api.", Qt::CaseInsensitive)) {
             continue;
         }
         javaArgs.push_back(a);
     }
     for (const QString& a : input.extraJvmArguments) {
         if (a.isEmpty()) continue;
-        // Security invariant (§11): Official Microsoft/Mojang accounts must NEVER receive custom local authlib properties!
-        if (cfg.accountType != AccountType::Local && a.startsWith("-Dminecraft.api.", Qt::CaseInsensitive)) {
+        if (a.startsWith("-Dminecraft.api.", Qt::CaseInsensitive)) {
             continue;
         }
         javaArgs.push_back(a);

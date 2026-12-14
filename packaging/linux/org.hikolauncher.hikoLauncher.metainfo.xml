@@ -8,11 +8,11 @@
   <description>
     <p>
       hikoLauncher is a lightweight, native C++20 and Qt 6 Widgets Minecraft launcher built for Linux.
-      It combines unified profile management, Fabric/Forge/NeoForge mod loader installation,
-      multi-provider content browsing with deterministic dependency resolution, accurate 3D Minecraft
-      skin rendering with multiplayer local-account skin synchronization, native system tray integration,
-      local dedicated server hosting with automatic mod classification, persistent background supervision,
-      real-time Linux resource monitoring, ZeroTier private networking, native backups, and signed updates.
+      The primary public edition supports official Microsoft accounts with verified Minecraft Java Edition ownership,
+      unified profile management, Fabric/Forge/NeoForge mod loader installation, Modrinth content browsing with
+      deterministic dependency resolution, native system tray integration, local dedicated server hosting with
+      automatic mod classification, persistent background supervision, real-time Linux resource monitoring,
+      ZeroTier private networking, native backups, and Ed25519 signed updates.
     </p>
   </description>
   <launchable type="desktop-id">org.hikolauncher.hikoLauncher.desktop</launchable>
@@ -25,6 +25,11 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.7.0" date="2026-12-14">
+      <description>
+        <p>v0.7.0 Edition Separation &amp; Production Release Preparation: Transitioned the primary public edition (org.hikolauncher.hikoLauncher) to official Microsoft accounts with verified Minecraft Java Edition entitlement enforced at the core repository, launch-builder, and launch-service levels (GUI, CLI, and imported databases), configured with hikoLauncher's registered Microsoft Entra public native Client ID (zero embedded client secret) and PKCE loopback flow. Added non-destructive v0.6.0 migration preserving legacy profiles, worlds, presets, and backups read-only with clear Microsoft sign-in guidance; enhanced Linux keyring diagnostics (GNOME Keyring, KDE KWallet, KeePassXC, custom DEs, Flatpak); optimized openSUSE RPM packaging by stripping debug bloat; added GitHub Actions CI/release workflows, issue templates, troubleshooting/release documentation, Mojang AppID review readiness, and complete multi-distro Linux production packages.</p>
+      </description>
+    </release>
     <release version="0.6.0" date="2026-12-13">
       <description>
         <p>v0.6.0 Microsoft Authentication, ZeroTier Encrypted Cosmetic Skin Sync &amp; Universal Linux Support: Implemented genuine Microsoft OAuth 2.0 + PKCE (system browser + loopback callback) through Xbox Live, XSTS, Minecraft Services, Java Edition entitlement checks, official profile/skin/cape retrieval, official skin upload, silent refresh, and Linux Secret Service / KWallet / session-only credential storage (zero plaintext disk tokens). Upgraded multiplayer ZeroTier skin synchronization to pinned TLS 1.2/1.3 + scoped HMAC-SHA256 UUID cosmetic endpoints with an optional opt-in pure-Java Vanilla cosmetic agent ("Vanilla + hiko Cosmetic Support"), live-verified in two-client screenshots across Minecraft 26.4, 26.3, and 1.21.4. Delivered and cross-distribution verified native packages across Arch, Debian 12, Ubuntu 24.04 LTS, Fedora 41, openSUSE, a universal GLIBC_2.34 AppImage (X11 + Wayland), portable tarball, AUR recipes, and a least-privilege Flatpak bundle.</p>

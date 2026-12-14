@@ -62,19 +62,19 @@ int main(int argc, char* argv[]) {
     // Handle --version / -v before QApplication so headless terminals / SSH work without DISPLAY.
     for (int i = 1; i < argc; ++i) {
         if (std::string_view(argv[i]) == "--version" || std::string_view(argv[i]) == "-v") {
-            std::cout << "hikoLauncher 0.6.0\n";
+            std::cout << "hikoLauncher 0.7.0\n";
             return 0;
         }
     }
 
     QApplication app(argc, argv);
     app.setApplicationName("hikoLauncher");
-    app.setApplicationVersion("0.6.0");
+    app.setApplicationVersion("0.7.0");
     app.setOrganizationName("hikoLauncher");
     app.setDesktopFileName("org.hikolauncher.hikoLauncher");
 
     QCommandLineParser parser;
-    parser.setApplicationDescription("hikoLauncher — Native Linux-first Minecraft Launcher (v0.6.0)");
+    parser.setApplicationDescription("hikoLauncher — Native Linux-first Minecraft Launcher (v0.7.0)");
     parser.addHelpOption();
     parser.addVersionOption();
 

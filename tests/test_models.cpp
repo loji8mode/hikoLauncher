@@ -133,6 +133,15 @@ int main(int argc, char* argv[]) {
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QGuiApplication app(argc, argv);
 
+    auto seedTestMsAccount = [](hiko::AppState& st, const QString& username, const QString& hexSeed) -> QString {
+        QString uuid = QString::fromLatin1(QCryptographicHash::hash((username + ":" + hexSeed).toUtf8(), QCryptographicHash::Md5).toHex()).toLower();
+        return st.accountRepository().upsertMicrosoftAccount(
+            uuid, username, "2535400000000001",
+            hiko::MicrosoftAccountAuthState::Authenticated, true,
+            QDateTime::currentDateTimeUtc().addSecs(3600).toString(Qt::ISODate),
+            "", "classic", "", "", "session_only");
+    };
+
     QTemporaryDir tmpRoot;
     CHECK(tmpRoot.isValid(), "Failed to create temporary test directory");
 
@@ -435,19 +444,28 @@ int main(int argc, char* argv[]) {
             CHECK(st.accounts().isEmpty(), "Fresh DB must have 0 accounts");
 
             QString err;
-            acc1 = st.addLocalAccount("Nelyvant", "#72D6A0", "", &err);
+            acc1 = seedTestMsAccount(st, "Nelyvant", "1");
             CHECK(!acc1.isEmpty(), "Creating first local account should succeed");
             CHECK(st.activeAccountId() == acc1, "First account should become active");
             CHECK(st.accountRepository().defaultAccount()->id == acc1, "First account should become default");
 
-            acc2 = st.addLocalAccount("Sakura_Builder", "#E99ABB", "", &err);
+            acc2 = seedTestMsAccount(st, "Sakura_Builder", "2");
             CHECK(!acc2.isEmpty() && acc2 != acc1, "Second account must have distinct stable UUID");
             CHECK(st.setDefaultAccount(acc2, &err), "Set default account should succeed");
             CHECK(st.setActiveAccount(acc2), "Set active account should succeed");
 
-            // Rename without changing stable UUID
-            CHECK(st.renameAccount(acc2, "Sakura_Renamed", &err), "Rename local account should succeed");
-            CHECK(st.accountRepository().findById(acc2)->username == "Sakura_Renamed", "Renamed username must update");
+            // Microsoft accounts cannot be renamed locally; updating synced profile username preserves stable ID
+            CHECK(!st.renameAccount(acc2, "FakeLocalRename", &err), "Locally renaming a Microsoft account must be rejected");
+            {
+                const QString uuid2 = st.accountRepository().findById(acc2)->minecraftUuid;
+                const QString sameId = st.accountRepository().upsertMicrosoftAccount(
+                    uuid2, "Sakura_Renamed", "2535400000000001",
+                    hiko::MicrosoftAccountAuthState::Authenticated, true,
+                    QDateTime::currentDateTimeUtc().addSecs(3600).toString(Qt::ISODate),
+                    "", "classic", "", "", "session_only");
+                CHECK(sameId == acc2, "Upserting renamed Microsoft profile preserves stable UUID");
+            }
+            CHECK(st.accountRepository().findById(acc2)->username == "Sakura_Renamed", "Synced Microsoft username must update");
 
             // Bind acc2 as per-profile account override
             hiko::GameProfile gp;
@@ -1084,6 +1102,10 @@ int main(int argc, char* argv[]) {
         in.nativesDirectory = "/tmp/Space Dir — Сакура/natives";
         in.assetsRootDirectory = "/tmp/Space Dir — Сакура/assets";
         in.librariesDirectory = "/tmp/Space Dir — Сакура/libraries";
+        in.effectiveConfig.accountType = hiko::AccountType::Microsoft;
+        in.microsoftUuid = "0123456789abcdef0123456789abcdef";
+        in.microsoftAccessToken = "test_msa_jwt_token_001";
+        in.microsoftOwnsJava = true;
         in.clientJarPath = "/tmp/Space Dir — Сакура/versions/1.21.4/1.21.4.jar";
 
         const auto built = hiko::MinecraftLaunchBuilder::buildCommand(in);
@@ -1267,7 +1289,10 @@ int main(int argc, char* argv[]) {
         lbi.versionMeta = merged;
         lbi.effectiveConfig.hasAccount = true;
         lbi.effectiveConfig.accountUsername = "Nelyvant";
-        lbi.effectiveConfig.accountType = hiko::AccountType::Local;
+        lbi.effectiveConfig.accountType = hiko::AccountType::Microsoft;
+        lbi.microsoftUuid = "0123456789abcdef0123456789abcdef";
+        lbi.microsoftAccessToken = "test_msa_jwt_token_nf";
+        lbi.microsoftOwnsJava = true;
         lbi.effectiveConfig.javaSelection.found = true;
         lbi.effectiveConfig.javaSelection.compatible = true;
         lbi.effectiveConfig.javaSelection.executablePath = "/usr/lib/jvm/java-21-openjdk/bin/java";
@@ -1277,6 +1302,14 @@ int main(int argc, char* argv[]) {
         lbi.nativesDirectory = "/tmp/fab-natives";
         lbi.assetsRootDirectory = "/tmp/assets";
         lbi.librariesDirectory = "/tmp/libs";
+        lbi.effectiveConfig.accountType = hiko::AccountType::Microsoft;
+        lbi.microsoftUuid = "0123456789abcdef0123456789abcdef";
+        lbi.microsoftAccessToken = "test_msa_jwt_token_002";
+        lbi.microsoftOwnsJava = true;
+        lbi.effectiveConfig.accountType = hiko::AccountType::Microsoft;
+        lbi.microsoftUuid = "0123456789abcdef0123456789abcdef";
+        lbi.microsoftAccessToken = "test_msa_jwt_token_002";
+        lbi.microsoftOwnsJava = true;
         lbi.clientJarPath = "/tmp/versions/1.21.1/1.21.1.jar";
         const auto built = hiko::MinecraftLaunchBuilder::buildCommand(lbi);
         CHECK(built.ok, "Merged Fabric launch command must build cleanly: " + built.errorMessage.toStdString());
@@ -1523,7 +1556,10 @@ int main(int argc, char* argv[]) {
         lbi.versionMeta = merged;
         lbi.effectiveConfig.hasAccount = true;
         lbi.effectiveConfig.accountUsername = "Nelyvant";
-        lbi.effectiveConfig.accountType = hiko::AccountType::Local;
+        lbi.effectiveConfig.accountType = hiko::AccountType::Microsoft;
+        lbi.microsoftUuid = "0123456789abcdef0123456789abcdef";
+        lbi.microsoftAccessToken = "test_msa_jwt_token_nf";
+        lbi.microsoftOwnsJava = true;
         lbi.effectiveConfig.javaSelection.found = true;
         lbi.effectiveConfig.javaSelection.compatible = true;
         lbi.effectiveConfig.javaSelection.executablePath = "/usr/lib/jvm/java-21-openjdk/bin/java";
@@ -1583,7 +1619,10 @@ int main(int argc, char* argv[]) {
         lbi.versionMeta = vm;
         lbi.effectiveConfig.hasAccount = true;
         lbi.effectiveConfig.accountUsername = "Nelyvant";
-        lbi.effectiveConfig.accountType = hiko::AccountType::Local;
+        lbi.effectiveConfig.accountType = hiko::AccountType::Microsoft;
+        lbi.microsoftUuid = "0123456789abcdef0123456789abcdef";
+        lbi.microsoftAccessToken = "test_msa_jwt_token_nf";
+        lbi.microsoftOwnsJava = true;
         lbi.effectiveConfig.javaSelection.found = true;
         lbi.effectiveConfig.javaSelection.compatible = true;
         lbi.effectiveConfig.javaSelection.executablePath = "/usr/lib/jvm/java-21-openjdk/bin/java";
@@ -1593,6 +1632,10 @@ int main(int argc, char* argv[]) {
         lbi.nativesDirectory = "/tmp/v-natives";
         lbi.assetsRootDirectory = "/tmp/assets";
         lbi.librariesDirectory = "/tmp/libs";
+        lbi.effectiveConfig.accountType = hiko::AccountType::Microsoft;
+        lbi.microsoftUuid = "0123456789abcdef0123456789abcdef";
+        lbi.microsoftAccessToken = "test_msa_jwt_token_002";
+        lbi.microsoftOwnsJava = true;
         lbi.clientJarPath = "/tmp/versions/1.21.4/1.21.4.jar";
         const auto built = hiko::MinecraftLaunchBuilder::buildCommand(lbi);
         CHECK(built.ok && built.arguments.contains("net.minecraft.client.main.Main"), "Vanilla command builds cleanly");
@@ -5328,8 +5371,8 @@ versionRange="*"
 
         {
             hiko::AppState st(skDir.path(), false);
-            id1 = st.addLocalAccount("SkinTesterA", "#72D6A0");
-            id2 = st.addLocalAccount("SkinTesterB", "#E99ABB");
+            id1 = seedTestMsAccount(st, "SkinTesterA", "a");
+            id2 = seedTestMsAccount(st, "SkinTesterB", "b");
             QString err;
             CHECK(st.localSkinService().setAccountSkinFromFile(id1, srcPng1, hiko::SkinModel::Classic, &err),
                   "Imported Classic skin for SkinTesterA");
@@ -5340,8 +5383,16 @@ versionRange="*"
             QFile::remove(srcPng1);
             QFile::remove(srcPng2);
 
-            // Rename SkinTesterA -> RenamedPlayerA — skin must stay attached to stable accountId! (§15)
-            CHECK(st.accountRepository().renameLocalAccount(id1, "RenamedPlayerA", &err), "Renamed SkinTesterA -> RenamedPlayerA");
+            // Update SkinTesterA -> RenamedPlayerA via Microsoft profile sync — skin must stay attached to stable accountId! (§15)
+            {
+                const QString uuid1 = st.accountRepository().findById(id1)->minecraftUuid;
+                CHECK(st.accountRepository().upsertMicrosoftAccount(
+                          uuid1, "RenamedPlayerA", "2535400000000001",
+                          hiko::MicrosoftAccountAuthState::Authenticated, true,
+                          QDateTime::currentDateTimeUtc().addSecs(3600).toString(Qt::ISODate),
+                          "", "classic", "", "", "session_only") == id1,
+                      "Synced SkinTesterA -> RenamedPlayerA");
+            }
             const auto* a1 = st.accountRepository().findById(id1);
             const auto* a2 = st.accountRepository().findById(id2);
             CHECK(a1 && a1->hasCustomSkin() && a1->skinModel == hiko::SkinModel::Classic && QFileInfo::exists(a1->skinPath),
@@ -5386,8 +5437,8 @@ versionRange="*"
     {
         QTemporaryDir cslDir;
         hiko::AppState st(cslDir.path(), false);
-        const QString idClassic = st.addLocalAccount("ClassicPlayer", "#72D6A0");
-        const QString idSlim = st.addLocalAccount("SlimPlayer", "#E99ABB");
+        const QString idClassic = seedTestMsAccount(st, "ClassicPlayer", "c");
+        const QString idSlim = seedTestMsAccount(st, "SlimPlayer", "s");
 
         QByteArray rgba1(64 * 64 * 4, char(0xFF));
         QByteArray rgba2(64 * 64 * 4, char(0xAA));
@@ -5397,9 +5448,21 @@ versionRange="*"
         CHECK(st.localSkinService().setAccountSkinFromBytes(idSlim, hiko::LocalSkinService::encodeRgbaPng(rgba2, 64, 64), hiko::SkinModel::Slim),
               "Set SlimPlayer skin");
 
+        // Official Microsoft accounts are never overridden by LocalSkinService (use official Mojang skins)
+        CHECK(hiko::LocalSkinService::evaluateProfileSkinSupport(
+                  *st.findTarget(st.addProfile([&]() { hiko::GameProfile p; p.name = "MsCheck"; p.mcVersion = "1.21.4"; p.loader = hiko::LoaderType::Fabric; return p; }(), false)),
+                  st.accountRepository().findById(idClassic), {}, true).status
+                  == hiko::SkinIntegrationStatus::NoCustomSkin,
+              "Official Microsoft accounts are never overridden by LocalSkinService");
+
+        hiko::Account accClassic = *st.accountRepository().findById(idClassic);
+        accClassic.type = hiko::AccountType::Local;
+        hiko::Account accSlim = *st.accountRepository().findById(idSlim);
+        accSlim.type = hiko::AccountType::Local;
+
         // Vanilla profile -> honestly UnsupportedVanilla
         hiko::GameProfile pVan; pVan.name = "Van"; pVan.mcVersion = "1.21.4"; pVan.loader = hiko::LoaderType::Vanilla;
-        const auto repVan = hiko::LocalSkinService::evaluateProfileSkinSupport(pVan, st.accountRepository().findById(idClassic), {}, true);
+        const auto repVan = hiko::LocalSkinService::evaluateProfileSkinSupport(pVan, &accClassic, {}, true);
         CHECK(repVan.status == hiko::SkinIntegrationStatus::UnsupportedVanilla,
               "Vanilla profile honestly classified as UnsupportedVanilla");
 
@@ -5407,16 +5470,16 @@ versionRange="*"
         hiko::GameProfile pFab; pFab.name = "Fab"; pFab.mcVersion = "26.3"; pFab.loader = hiko::LoaderType::Fabric;
         const QString fabId = st.addProfile(pFab, true);
         const auto* fabProf = st.findTarget(fabId);
-        const auto repNeed = hiko::LocalSkinService::evaluateProfileSkinSupport(*fabProf, st.accountRepository().findById(idClassic), {}, true);
+        const auto repNeed = hiko::LocalSkinService::evaluateProfileSkinSupport(*fabProf, &accClassic, {}, true);
         CHECK(repNeed.status == hiko::SkinIntegrationStatus::SupportedNeedsMod,
               "Fabric profile without CustomSkinLoader classified as SupportedNeedsMod");
 
         // Disabled globally / per-profile checks
-        CHECK(hiko::LocalSkinService::evaluateProfileSkinSupport(*fabProf, st.accountRepository().findById(idClassic), {}, false).status
+        CHECK(hiko::LocalSkinService::evaluateProfileSkinSupport(*fabProf, &accClassic, {}, false).status
                   == hiko::SkinIntegrationStatus::DisabledGlobally,
               "Global toggle disables custom skin integration cleanly");
         hiko::GameProfile pDis = *fabProf; pDis.customSkinMode = hiko::CustomSkinProfileMode::Disabled;
-        CHECK(hiko::LocalSkinService::evaluateProfileSkinSupport(pDis, st.accountRepository().findById(idClassic), {}, true).status
+        CHECK(hiko::LocalSkinService::evaluateProfileSkinSupport(pDis, &accClassic, {}, true).status
                   == hiko::SkinIntegrationStatus::DisabledForProfile,
               "Per-profile mode disables custom skin integration cleanly");
 
@@ -5428,12 +5491,12 @@ versionRange="*"
         cslMod.enabled = true;
         const QVector<hiko::InstalledContentItem> modsWithCsl = {cslMod};
 
-        CHECK(hiko::LocalSkinService::evaluateProfileSkinSupport(*fabProf, st.accountRepository().findById(idClassic), modsWithCsl, true).status
+        CHECK(hiko::LocalSkinService::evaluateProfileSkinSupport(*fabProf, &accClassic, modsWithCsl, true).status
                   == hiko::SkinIntegrationStatus::SupportedReady,
               "Fabric profile with CustomSkinLoader classified as SupportedReady");
 
         QString note;
-        CHECK(st.localSkinService().prepareProfileLaunchSkins(*fabProf, st.accountRepository().findById(idClassic), modsWithCsl, true, &note),
+        CHECK(st.localSkinService().prepareProfileLaunchSkins(*fabProf, &accClassic, modsWithCsl, true, &note),
               "Prepared offline CustomSkinLoader LocalSkin for ClassicPlayer");
         const QString cslRoot = fabProf->gameDir + "/CustomSkinLoader";
         CHECK(QFileInfo::exists(cslRoot + "/CustomSkinLoader.json")
@@ -5442,7 +5505,7 @@ versionRange="*"
               "ClassicPlayer synced to LocalSkin/skins/classic/ with CustomSkinLoader.json");
 
         // Switch to SlimPlayer -> cleans ClassicPlayer managed file and syncs SlimPlayer to slim/
-        CHECK(st.localSkinService().prepareProfileLaunchSkins(*fabProf, st.accountRepository().findById(idSlim), modsWithCsl, true, &note),
+        CHECK(st.localSkinService().prepareProfileLaunchSkins(*fabProf, &accSlim, modsWithCsl, true, &note),
               "Prepared offline CustomSkinLoader LocalSkin for SlimPlayer");
         CHECK(!QFileInfo::exists(cslRoot + "/LocalSkin/skins/classic/ClassicPlayer.png")
                   && QFileInfo::exists(cslRoot + "/LocalSkin/skins/slim/SlimPlayer.png"),
@@ -5450,7 +5513,9 @@ versionRange="*"
 
         // Reset SlimPlayer to default -> removes managed skin file cleanly!
         CHECK(st.localSkinService().resetAccountSkin(idSlim), "Reset SlimPlayer to default skin");
-        CHECK(st.localSkinService().prepareProfileLaunchSkins(*fabProf, st.accountRepository().findById(idSlim), modsWithCsl, true, &note),
+        accSlim = *st.accountRepository().findById(idSlim);
+        accSlim.type = hiko::AccountType::Local;
+        CHECK(st.localSkinService().prepareProfileLaunchSkins(*fabProf, &accSlim, modsWithCsl, true, &note),
               "Prepared launch after reset to default");
         CHECK(!QFileInfo::exists(cslRoot + "/LocalSkin/skins/slim/SlimPlayer.png"),
               "Default skin launch removed previous custom skin override cleanly");
@@ -5670,7 +5735,7 @@ versionRange="*"
             f.write(hiko::LocalSkinService::encodeRgbaPng(rgba, 64, 64));
             f.close();
 
-            accId = st.addLocalAccount("DefaultCharUser", "#72D6A0");
+            accId = seedTestMsAccount(st, "DefaultCharUser", "d");
             QString err;
             CHECK(st.localSkinService().setAccountStandardDefaultSkin(accId, "ari", hiko::SkinModel::Slim, &err),
                   "Selected standard Minecraft character Ari (Slim)");
@@ -5697,7 +5762,9 @@ versionRange="*"
             csl.fileName = "CustomSkinLoader_Universal-15.1.jar";
             csl.enabled = true;
             QString note;
-            CHECK(st2.localSkinService().prepareProfileLaunchSkins(*prof, acc, {csl}, true, &note),
+            hiko::Account accLocal = *acc;
+            accLocal.type = hiko::AccountType::Local;
+            CHECK(st2.localSkinService().prepareProfileLaunchSkins(*prof, &accLocal, {csl}, true, &note),
                   "Synced explicitly selected default character Ari (Slim) into CustomSkinLoader LocalSkin");
             CHECK(QFileInfo::exists(prof->gameDir + "/CustomSkinLoader/LocalSkin/skins/slim/DefaultCharUser.png"),
                   "Explicitly selected default character writes authentic PNG into CustomSkinLoader slim/ folder");
@@ -6242,7 +6309,7 @@ versionRange="*"
             CHECK(st.database().schemaVersion() >= 9, "Fresh database initializes cleanly at schema >= v9");
 
             // Create an existing account + profile to confirm zero interference
-            const QString accId = st.addLocalAccount("ServerOwner", "#72D6A0");
+            const QString accId = seedTestMsAccount(st, "ServerOwner", "o");
             hiko::GameProfile gp; gp.name = "ClientProf"; gp.mcVersion = "1.21.1"; gp.loader = hiko::LoaderType::Fabric;
             const QString pid = st.addProfile(gp, true);
             CHECK(!accId.isEmpty() && !pid.isEmpty(), "Client account & profile created alongside server DB");
@@ -7298,7 +7365,7 @@ versionRange="*"
             gs.tray.minimizeToTray = true;
             gs.tray.closeToTray = true;
             s1.saveSettings();
-            s1.addLocalAccount("PreservedUser");
+            seedTestMsAccount(s1, "PreservedUser", "p");
         }
         // Reload fresh AppState against migrated Schema v9 DB & verify all user settings + account survived
         {
@@ -8199,12 +8266,13 @@ versionRange="*"
     {
         QTemporaryDir d;
         hiko::AppState st(d.path(), false);
-        const QString accId = st.addLocalAccount("MultiSkinUser");
+        const QString accId = seedTestMsAccount(st, "MultiSkinUser", "m");
         QByteArray rgba(64 * 64 * 4, static_cast<char>(180));
         CHECK(st.localSkinService().setAccountSkinFromBytes(
                   accId, hiko::LocalSkinService::encodeRgbaPng(rgba, 64, 64), hiko::SkinModel::Slim),
               "Saved local Slim skin");
-        const hiko::Account* acc = st.accountRepository().findById(accId);
+        hiko::Account acc = *st.accountRepository().findById(accId);
+        acc.type = hiko::AccountType::Local;
 
         hiko::GameProfile prof;
         prof.id = "p-csl-mp"; prof.name = "MP"; prof.mcVersion = "26.3"; prof.loader = hiko::LoaderType::Fabric;
@@ -8215,7 +8283,7 @@ versionRange="*"
 
         QString note;
         CHECK(st.localSkinService().prepareProfileLaunchSkins(
-                  prof, acc, {cslMod}, true, &note, "http://127.0.0.1:25665/csl/"),
+                  prof, &acc, {cslMod}, true, &note, "http://127.0.0.1:25665/csl/"),
               "Prepared CustomSkinLoader.json with multiplayer CustomSkinAPI sync URL");
         QFile cf(prof.gameDir + "/CustomSkinLoader/CustomSkinLoader.json");
         CHECK(cf.open(QIODevice::ReadOnly), "CustomSkinLoader.json created");
@@ -8227,7 +8295,7 @@ versionRange="*"
               "Multiplayer CustomSkinAPI endpoint placed at top priority ahead of offline LocalSkin fallback");
 
         // Next singleplayer launch (empty sync URL) removes stale MultiplayerSync entry cleanly!
-        CHECK(st.localSkinService().prepareProfileLaunchSkins(prof, acc, {cslMod}, true, &note, QString()),
+        CHECK(st.localSkinService().prepareProfileLaunchSkins(prof, &acc, {cslMod}, true, &note, QString()),
               "Prepared singleplayer launch cleanly");
         CHECK(cf.open(QIODevice::ReadOnly), "Reopened CustomSkinLoader.json");
         const auto ll2 = QJsonDocument::fromJson(cf.readAll()).object().value("loadlist").toArray();
@@ -8549,7 +8617,7 @@ versionRange="*"
 
         const auto kp = hiko::LauncherUpdateService::generateEphemeralTestEd25519Keypair();
         QJsonObject payload;
-        payload["version"] = "0.7.0";
+        payload["version"] = "0.8.0";
         payload["channel"] = "Stable";
         payload["os"] = "linux";
         payload["arch"] = "x86_64";
@@ -9254,7 +9322,7 @@ versionRange="*"
             CHECK(foundAcc, "v0.2.x local account preserved 100% after v1->v12 migration");
 
             // B. v0.5.0 -> v0.5.1 restart persistence across profiles, accounts, custom skins, presets & servers
-            savedAccId = upgraded.addLocalAccount("UpgradeTester");
+            savedAccId = seedTestMsAccount(upgraded, "UpgradeTester", "u");
             hiko::GameProfile np; np.name = "UpgradePack"; np.mcVersion = "1.21.4"; np.loader = hiko::LoaderType::Fabric;
             savedProfId = upgraded.addProfile(np, true);
             hiko::DedicatedServerRecord sc;
@@ -10818,6 +10886,139 @@ versionRange="*"
               "No-tray desktop fallback NEVER hides the only accessible launcher window");
     }
 
-    std::cout << "hiko_models_test PASSED (all 189 Milestone 2.0–6.0 suites verified)\n";
+    // 190. v0.7.0 Primary Edition Microsoft-Only Account & Entitlement Core Enforcement (§5)
+    {
+        QTemporaryDir d;
+        hiko::AppState st(d.path(), false);
+        QString err;
+        const QString localId = st.addLocalAccount("OfflineHacker", "#72D6A0", "", &err);
+        CHECK(localId.isEmpty() && err.contains("Microsoft"),
+              "Primary edition unconditionally rejects addLocalAccount()");
+        CHECK(st.accounts().isEmpty(), "Rejected local account leaves accounts table empty");
+
+        hiko::LaunchBuildInput in;
+        in.versionMeta.id = "1.21.4";
+        in.versionMeta.mainClass = "net.minecraft.client.main.Main";
+        in.versionMeta.usesModernArguments = true;
+        in.versionMeta.gameArguments = {{{}, {"--username", "${auth_player_name}", "--uuid", "${auth_uuid}", "--accessToken", "${auth_access_token}", "--userType", "${user_type}"}}};
+        in.effectiveConfig.hasAccount = true;
+        in.effectiveConfig.accountUsername = "LocalTest";
+        in.effectiveConfig.accountType = hiko::AccountType::Local;
+        in.effectiveConfig.javaSelection.found = true;
+        in.effectiveConfig.javaSelection.compatible = true;
+        in.effectiveConfig.javaSelection.executablePath = "/usr/bin/java";
+        in.effectiveConfig.memoryValidation.valid = true;
+        in.effectiveConfig.jvmArguments = {"-Xms512M", "-Xmx2048M", "-Dminecraft.api.auth.host=http://127.0.0.1:9999"};
+        in.extraJvmArguments = {"-Dminecraft.api.discovery.host=http://127.0.0.1:9999/discovery"};
+        in.gameDirectory = d.path() + "/game";
+        in.nativesDirectory = d.path() + "/natives";
+        in.assetsRootDirectory = d.path() + "/assets";
+        in.librariesDirectory = d.path() + "/libs";
+        in.clientJarPath = d.path() + "/1.21.4.jar";
+
+        in.allowVerifiedOfflinePlay = true;
+        in.microsoftLastVerifiedAt = "2026-12-13T12:00:00Z";
+        CHECK(!hiko::MinecraftLaunchBuilder::buildCommand(in).ok,
+              "MinecraftLaunchBuilder unconditionally rejects AccountType::Local even with offline flag");
+
+        in.effectiveConfig.accountType = hiko::AccountType::Microsoft;
+        in.microsoftUuid = "0123456789abcdef0123456789abcdef";
+        in.microsoftOwnsJava = false;
+        in.microsoftAccessToken = "valid_jwt_token_xyz";
+        CHECK(!hiko::MinecraftLaunchBuilder::buildCommand(in).ok,
+              "MinecraftLaunchBuilder rejects unentitled Microsoft account");
+
+        in.microsoftOwnsJava = true;
+        in.allowVerifiedOfflinePlay = false;
+        in.microsoftAccessToken = "0";
+        CHECK(!hiko::MinecraftLaunchBuilder::buildCommand(in).ok,
+              "MinecraftLaunchBuilder rejects sentinel '0' token when online");
+
+        in.allowVerifiedOfflinePlay = true;
+        in.microsoftLastVerifiedAt = "2026-12-13T12:00:00Z";
+        const auto offBuilt = hiko::MinecraftLaunchBuilder::buildCommand(in);
+        CHECK(offBuilt.ok && offBuilt.arguments.contains("msa") &&
+                  !offBuilt.arguments.contains("-Dminecraft.api.auth.host=http://127.0.0.1:9999") &&
+                  !offBuilt.arguments.contains("-Dminecraft.api.discovery.host=http://127.0.0.1:9999/discovery"),
+              "Verified offline play permitted ONLY for previously verified entitled MSA and strips all -Dminecraft.api.* overrides");
+    }
+
+    // 191. v0.7.0 Legacy v0.6.0 SQLite Database Migration Safety (Non-Destructive Read-Only Preservation, §6)
+    {
+        QTemporaryDir migDir;
+        QString profileId;
+        {
+            hiko::AppState st(migDir.path(), false);
+            hiko::GameProfile gp;
+            gp.name = "LegacySurvival";
+            gp.mcVersion = "1.21.4";
+            gp.loader = hiko::LoaderType::Vanilla;
+            profileId = st.addProfile(gp, true);
+            const QString worldDir = st.dataPaths().profileGameDir(profileId) + "/saves/MyOldWorld";
+            QDir().mkpath(worldDir);
+            QFile wf(worldDir + "/level.dat");
+            CHECK(wf.open(QIODevice::WriteOnly), "Seed legacy world marker");
+            wf.write("LEGACY_WORLD_DATA");
+            wf.close();
+
+            QSqlQuery q(st.database().connection());
+            q.prepare("INSERT INTO accounts(id, username, account_type, is_default, avatar_color, created_at, updated_at) "
+                      "VALUES ('legacy-local-060', 'OldLocalPlayer', 0, 1, '#72D6A0', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')");
+            CHECK(q.exec(), "Seeded legacy v0.6.0 local account row in SQLite");
+        }
+
+        hiko::AppState st7(migDir.path(), false);
+        CHECK(st7.profileRepository().findById(profileId) != nullptr,
+              "Legacy v0.6.0 profile preserved intact after v0.7.0 upgrade");
+        CHECK(QFileInfo::exists(st7.dataPaths().profileGameDir(profileId) + "/saves/MyOldWorld/level.dat"),
+              "Legacy world saves untouched after v0.7.0 upgrade");
+        const auto* legacyAcc = st7.accountRepository().findById("legacy-local-060");
+        CHECK(legacyAcc != nullptr && legacyAcc->type == hiko::AccountType::Local &&
+                  legacyAcc->statusText.contains("Legacy local profile"),
+              "Legacy local account preserved read-only (never silently deleted or converted to Microsoft)");
+
+        QString launchErr;
+        CHECK(!st7.launcherService().startInstallAndPlay(profileId, &launchErr) &&
+                  launchErr.contains("Microsoft"),
+              "MinecraftLauncherService blocks launching legacy v0.6.0 local account");
+
+        const QString msId = seedTestMsAccount(st7, "RealMojangPlayer", "mig");
+        CHECK(!msId.isEmpty() && st7.activeAccountId() == msId,
+              "Authenticated Microsoft account cleanly supersedes legacy local profile without modifying worlds");
+        const auto* stillLegacy = st7.accountRepository().findById("legacy-local-060");
+        CHECK(stillLegacy != nullptr && stillLegacy->type == hiko::AccountType::Local,
+              "Legacy local account was never forged into a Microsoft account");
+    }
+
+    // 192. v0.7.0 Registered Microsoft Entra Public Client ID & Enhanced Keyring Diagnostics (§7, §10)
+    {
+        hiko::SessionOnlySecretStore memStore;
+        hiko::MicrosoftAuthService authSvc(&memStore);
+        CHECK(authSvc.effectiveClientId() == QStringLiteral("2fb0f952-2cd4-42e2-9e0e-6de3fdd70087"),
+              "Primary edition defaults to registered hikoLauncher Entra public Client ID");
+        CHECK(QString::fromLatin1(hiko::MicrosoftAuthService::kRegisteredRedirectPath) == "/oauth/callback",
+              "Primary edition uses registered /oauth/callback redirect path");
+        const QUrl authUrl = hiko::MicrosoftAuthService::buildAuthorizeUrl(
+            authSvc.endpoints().authorizeUrl, authSvc.effectiveClientId(),
+            "http://127.0.0.1:43210/oauth/callback", "state123", "challenge456");
+        CHECK(authUrl.toString().contains("client_id=2fb0f952-2cd4-42e2-9e0e-6de3fdd70087") &&
+                  !authUrl.toString().contains("client_secret"),
+              "Authorize URL carries registered public Client ID and ZERO client_secret");
+    }
+
+    // 193. v0.7.0 Primary vs Private Edition Coexistence & XDG/Supervisor Isolation (§4, §18)
+    {
+        QTemporaryDir xdgBase;
+        const QString primaryRoot = hiko::DataPaths::defaultProductionDataRoot(xdgBase.path());
+        const QString localEditionRoot = QDir::cleanPath(xdgBase.path() + "/hikoLauncher-Local");
+        CHECK(primaryRoot.endsWith("/hikoLauncher") && primaryRoot != localEditionRoot,
+              "Primary edition XDG data root is isolated from hikoLauncher-Local");
+        const QString primarySock = hiko::ServerSupervisorProtocol::socketPathForDataRoot(primaryRoot);
+        const QString localSock = hiko::ServerSupervisorProtocol::socketPathForDataRoot(localEditionRoot);
+        CHECK(primarySock != localSock && primarySock.endsWith("/supervisor.sock"),
+              "Primary edition supervisor socket is completely isolated from private local edition");
+    }
+
+    std::cout << "hiko_models_test PASSED (all 193 Milestone 2.0–7.0 suites verified)\n";
     return 0;
 }

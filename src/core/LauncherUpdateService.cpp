@@ -87,7 +87,7 @@ LauncherUpdateService::LauncherUpdateService(const DataPaths* paths,
 
 QString LauncherUpdateService::currentLauncherVersion() {
     const QString appVer = QCoreApplication::applicationVersion().trimmed();
-    return appVer.isEmpty() ? QStringLiteral("0.6.0") : appVer;
+    return appVer.isEmpty() ? QStringLiteral("0.7.0") : appVer;
 }
 
 LauncherInstallMode LauncherUpdateService::detectInstallationMode(const QString& executablePath) {
@@ -561,7 +561,7 @@ UpdateApplyResult LauncherUpdateService::applyVerifiedUpdateSync(const SignedUpd
     const QString stageParent = updatesRoot + "/staging";
     const QString rollbackParent = updatesRoot + "/rollback";
     const QString stageDir = stageParent + "/" + manifest.version;
-    const QString curVer = isStrictSemVerString(currentLauncherVersion()) ? currentLauncherVersion() : QStringLiteral("0.6.0");
+    const QString curVer = isStrictSemVerString(currentLauncherVersion()) ? currentLauncherVersion() : QStringLiteral("0.7.0");
     const QString rollbackDir = rollbackParent + "/" + curVer;
     const QString journalPath = updatesRoot + "/update-state.json";
     if (!DataPaths::isPathStrictlyInside(stageParent, stageDir)

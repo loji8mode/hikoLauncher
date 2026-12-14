@@ -1,10 +1,26 @@
 # hikoLauncher
 
-**hikoLauncher** is a lightweight, native, Linux-first Minecraft launcher written in **C++20** and **Qt 6 Widgets**.
+**hikoLauncher** is a free, open-source, independent, lightweight, native Linux-first Minecraft: Java Edition launcher written in **C++20** and **Qt 6 Widgets** (`GPL-3.0-only`).
 
-Its goal is to combine streamlined Minecraft launching with unified profile management, real Fabric/Forge/NeoForge mod loader support, real local installed-content management, simultaneous multi-source online content browsing, deterministic automatic dependency resolution, safe compatible updates, modpack & preset management, accurate 3D Minecraft skin rendering with **multiplayer local-account skin synchronization**, native Linux system tray integration, local dedicated Minecraft server hosting with evidence-based mod classification, real-time Linux resource monitoring, persistent headless background supervision, optional ZeroTier networking, native verified backups & recovery, secure Ed25519 automatic updates, and native Linux packaging — without ads, news feeds, Electron wrappers, web views, or AI assistants.
+> **Unofficial Project Notice:** hikoLauncher is an independent open-source project and is **not** affiliated with, endorsed by, or approved by Mojang Synergies AB or Microsoft Corporation. The primary public edition (`v0.7.0`, `org.hikolauncher.hikoLauncher`) strictly requires an official Microsoft account with verified **Minecraft: Java Edition** ownership.
 
-## Current Release — Microsoft Authentication, ZeroTier Skin Sync & Universal Linux Support (`v0.6.0`, Milestone 6.0)
+## Current Release — Edition Separation & Production Release Preparation (`v0.7.0`, Milestone 7.0)
+
+Building on sealed `v0.6.0` (`milestone-6.0-universal-linux`), `v0.7.0` prepares the primary public edition for production release, Mojang Game Service API review, and long-term maintenance:
+
+1. **Official Microsoft-Only Accounts & Core Ownership Enforcement (`MicrosoftAuthService`, `AccountRepository`, `MinecraftLaunchBuilder`, `MinecraftLauncherService`):**
+   - Configured with hikoLauncher's dedicated registered Microsoft Entra public native Client ID (**`2fb0f952-2cd4-42e2-9e0e-6de3fdd70087`**) and RFC 8252 loopback redirect URI (`http://127.0.0.1/oauth/callback`) — **zero embedded client secret**, RFC 7636 PKCE (`S256`), constant-time `state` validation, and zero password collection.
+   - Local/offline account creation is removed from the primary edition. Core repository, launch-command builder, and launch-service layers unconditionally enforce verified Microsoft authentication and Minecraft: Java Edition entitlement across GUI, CLI, and imported databases, strip all `-Dminecraft.api.*` overrides, and preserve optional verified offline play exclusively for previously genuinely verified entitled Microsoft accounts.
+   - **Non-Destructive `v0.6.0` Migration:** Existing legacy local profiles, Minecraft instances, worlds, mods, presets, dedicated servers, and backups are preserved untouched; legacy local accounts appear read-only with clear Microsoft sign-in migration guidance.
+   - **Honest External Blocker:** Real owner authentication with Client ID `2fb0f952-2cd4-42e2-9e0e-6de3fdd70087` reached `api.minecraftservices.com` and returned `HTTP 403 Invalid App Registration` pending Mojang Game Service API review (`docs/MOJANG_APPID_REVIEW_DRAFT.md`). Live production sign-in and authorized gameplay await Mojang approval.
+2. **Secure Linux Keyring Storage & Diagnostics (`SecretStore`, [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md)):**
+   - Stores Microsoft refresh tokens exclusively in Freedesktop Secret Service (`libsecret-1` — GNOME Keyring, KDE KWallet 6, KeePassXC) or KDE KWallet D-Bus (`Qt6::DBus`), falling back transparently to strict in-memory `SessionOnly` mode (`OPENSSL_cleanse` wiping, zero plaintext disk tokens) with desktop-aware guidance on minimal WMs and custom sessions (e.g. KohikoDE).
+3. **Production Multi-Distro Packaging, CI/CD & Maintenance Infrastructure (`archives/packages-m7.0/`, `.github/`):**
+   - Built and cross-distribution verified all 13 production artifacts: Universal `GLIBC_2.34` AppImage (`33 MB`), Portable `.tar.gz`, native Arch `.pkg.tar.zst`, AUR `hikolauncher` & `hikolauncher-bin`, GPG-signed custom `pacman` repo, Debian 12 `.deb` (`2.9 MB`), Ubuntu 24.04 LTS `.deb` (`3.3 MB`), Fedora 41 `.rpm` (`2.7 MB`), compact stripped openSUSE Leap 15.6 `.rpm` (`2.9 MB`, down from `54 MB`), Flatpak bundle (`org.hikolauncher.hikoLauncher`) + Flathub-ready manifest, verified source archive, and `SHA256SUMS.txt`.
+   - Added GitHub Actions CI (`.github/workflows/ci.yml`), manual maintainer-authorized release workflow (`.github/workflows/release.yml`), Issue Templates, [`docs/INSTALLATION.md`](docs/INSTALLATION.md), [`docs/LINUX_COMPATIBILITY.md`](docs/LINUX_COMPATIBILITY.md), [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md), [`docs/RELEASE_PROCESS.md`](docs/RELEASE_PROCESS.md), [`docs/MOJANG_APPID_REVIEW_DRAFT.md`](docs/MOJANG_APPID_REVIEW_DRAFT.md), and [`docs/SECURITY_AUDIT_v0.7.0.md`](docs/SECURITY_AUDIT_v0.7.0.md).
+   - **193/193 backend suites + `hiko_gui_test`** passing under GCC 16.2.1 Release, GCC 16.2.1 ASan+UBSan, Clang 23.1.7 ASan+UBSan, Arch, Debian 12, Ubuntu 24.04 LTS, Fedora 41, and openSUSE Leap 15.6 (`0` warnings, `0` sanitizer errors, `0` Gitleaks leaks).
+
+## Prior Milestone 6.0 Highlights (`v0.6.0`, Milestone 6.0)
 
 Building on `v0.5.4` (`milestone-5.4-stability-hotfix`), `v0.5.3` (`milestone-5.3-experimental-vanilla-skins`), and sealed `v0.5.2` (`milestone-5.2-release-stable`), `v0.6.0` delivers three major objectives:
 

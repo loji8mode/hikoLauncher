@@ -61,7 +61,7 @@ QString MicrosoftAuthService::effectiveClientId() const {
         return buildId;
     }
 #endif
-    return {};
+    return QString::fromLatin1(kRegisteredPublicClientId);
 }
 
 void MicrosoftAuthService::setConfiguredClientId(const QString& clientId) {

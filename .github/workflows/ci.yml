@@ -1,0 +1,110 @@
+name: CI — Build, Tests, Sanitizers & Security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Ubuntu 24.04 GCC Release + Unit & GUI Tests
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build & runtime dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config \
+            qt6-base-dev qt6-base-dev-tools qt6-svg-dev qt6-wayland \
+            libqt6svg6 libqt6sql6-sqlite libsqlite3-dev libssl-dev \
+            libminizip-dev libsecret-1-dev libxml2-dev libxcb-cursor0 \
+            openjdk-21-jdk-headless xvfb xauth desktop-file-utils
+
+      - name: Configure & compile (Release, -Wall -Wextra)
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j"$(nproc)"
+          ./build/hikoLauncher --version
+
+      - name: Run full offline backend & Qt GUI regression tests
+        run: |
+          HIKO_OFFLINE_ONLY=1 xvfb-run -a ctest --test-dir build --output-on-failure
+
+      - name: Build native Ubuntu 24.04 DEB candidate & checksum
+        run: |
+          ./packaging/deb/build-deb.sh --build-dir build --distro ubuntu2404 --out dist/hikolauncher_ubuntu2404_amd64.deb
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+
+      - name: Upload CI candidate artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hikolauncher-ubuntu2404-ci-candidate
+          path: dist/
+          retention-days: 7
+
+  clang-sanitizers:
+    name: Clang ASan + UBSan Verification
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Clang & Qt6 dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake ninja-build pkg-config \
+            qt6-base-dev qt6-base-dev-tools qt6-svg-dev \
+            libqt6sql6-sqlite libsqlite3-dev libssl-dev \
+            libminizip-dev libsecret-1-dev libxml2-dev \
+            openjdk-21-jdk-headless xvfb xauth
+
+      - name: Build with AddressSanitizer + UndefinedBehaviorSanitizer
+        run: |
+          cmake -S . -B build-asan -G Ninja \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+          cmake --build build-asan -j"$(nproc)" --target hiko_models_test hiko_gui_test hiko_cosmetic_agent
+
+      - name: Execute sanitized tests
+        env:
+          ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+          HIKO_OFFLINE_ONLY: "1"
+        run: |
+          xvfb-run -a ctest --test-dir build-asan --output-on-failure
+
+  security-audit:
+    name: Gitleaks & Security Invariant Scan
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run Gitleaks secret scan
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify zero embedded client secrets or private keys
+        run: |
+          if grep -rnE "BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY" src/ packaging/ docs/; then
+            echo "Private key material detected in repository!"
+            exit 1
+          fi
+          echo "Security static checks passed."

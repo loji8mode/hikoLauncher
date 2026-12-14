@@ -11,8 +11,9 @@ hikoLauncher is licensed under the **GNU General Public License v3.0 only (`GPL-
 
 | Component | License | Purpose in hikoLauncher |
 |---|---|---|
-| **Qt 6** (`Core`, `Gui`, `Widgets`, `Svg`, `Sql`, `Network`) | LGPL-3.0 / GPL-3.0 | Native Linux GUI, SQLite driver, networking, IPC |
-| **OpenSSL** (`libcrypto`) | Apache-2.0 | Ed25519 updater signature verification, HMAC-SHA256 skin auth, TLS |
+| **Qt 6** (`Core`, `Gui`, `Widgets`, `Svg`, `Sql`, `Network`, `DBus`) | LGPL-3.0 / GPL-3.0 | Native Linux GUI, SQLite driver, networking, IPC, KWallet D-Bus integration |
+| **libsecret (`libsecret-1`)** | LGPL-2.1-or-later | FreeDesktop Secret Service (`org.freedesktop.secrets`) secure credential storage |
+| **OpenSSL** (`libcrypto`, `libssl`) | Apache-2.0 | Ed25519 updater signature verification, HMAC-SHA256 skin auth, TLS |
 | **zlib** | Zlib | Compression & archive support |
 | **minizip / minizip-ng** | Zlib | Native safe ZIP extraction & backup creation |
 | **libxml2** | MIT | Native bounded HTML DOM parsing & description sanitization |
@@ -20,9 +21,10 @@ hikoLauncher is licensed under the **GNU General Public License v3.0 only (`GPL-
 
 ## Optional Integrations & Third-Party Ecosystem Services
 
-- **CustomSkinLoader** (`GPL-3.0-only`): Client-side Minecraft mod used for local and multiplayer CustomSkinAPI skin loading (installed on demand from official Modrinth releases; not bundled inside hikoLauncher binaries).
+- **Microsoft Identity Platform / Xbox Live / Minecraft Services**: Official OAuth 2.0 + PKCE authentication and Minecraft Java Edition entitlement/profile verification using hikoLauncher's dedicated public native Client ID (`2fb0f952-2cd4-42e2-9e0e-6de3fdd70087`, zero embedded client secret).
 - **Modrinth API v2**: Open Minecraft mod/pack catalog used for browsing, updates, and dependency resolution.
-- **CurseForge Core API v1**: Optional user-key integration honoring Overwolf/CurseForge Terms of Use (zero embedded keys, zero unauthorized scraping).
+- **CurseForge**: Opened directly in the user's system browser via the compact `CurseForge ↗` button for manual download and local import (zero scraping, zero embedded API keys).
 - **Adoptium Eclipse Temurin**: Official OpenJDK builds installed on demand into isolated user storage.
+- **CustomSkinLoader** (`GPL-3.0-only`): Optional client-side Minecraft mod for CustomSkinAPI server sync (installed on demand from official Modrinth releases; not bundled inside hikoLauncher binaries).
 - **ZeroTier One** (`BSL-1.1` / optional system tool): Optional private virtual networking integration invoked strictly via local CLI when installed by the user.
 - **AppImage `appimagetool` (`1.9.1`)**: Build-time packaging tool (`MIT`) verified by SHA-256 during AppImage creation.

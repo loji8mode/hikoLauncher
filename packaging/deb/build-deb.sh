@@ -8,11 +8,11 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BUILD_DIR="${REPO_ROOT}/build"
-VERSION="0.6.0"
+VERSION="0.7.0"
 RELEASE="1"
 ARCH="amd64"
 DISTRO_TAG="debian-ubuntu"
-OUT_PATH="${REPO_ROOT}/archives/packages-m6.0/hikolauncher_${VERSION}-${RELEASE}_${ARCH}.deb"
+OUT_PATH="${REPO_ROOT}/archives/packages-m7.0/hikolauncher_${VERSION}-${RELEASE}_${ARCH}.deb"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in

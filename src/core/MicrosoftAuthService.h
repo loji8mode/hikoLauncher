@@ -134,6 +134,10 @@ public:
     static constexpr const char* kSecretKeyMsRefresh = "ms_refresh_token";
     static constexpr const char* kSecretKeyMcAccess = "mc_access_token";
     static constexpr const char* kSecretKeyMcExpires = "mc_token_expires_epoch";
+    // Official hikoLauncher Microsoft Entra public native-client ID (zero embedded client secret; §7).
+    // Registered redirect URI: http://127.0.0.1/oauth/callback (RFC 8252 loopback dynamic port).
+    static constexpr const char* kRegisteredPublicClientId = "2fb0f952-2cd4-42e2-9e0e-6de3fdd70087";
+    static constexpr const char* kRegisteredRedirectPath = "/oauth/callback";
     static constexpr const char* kMojangAppReviewUrl =
         "https://help.minecraft.net/hc/en-us/articles/16254801392141-New-Java-Edition-Game-Service-API-Review-or-Application-Process";
     static constexpr int kInteractiveTimeoutMs = 5 * 60 * 1000;

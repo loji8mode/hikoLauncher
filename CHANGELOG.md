@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.7.0] — 2026-12-14 — Milestone 7.0: Edition Separation & Production Release Preparation
+
+### Changed & Enforced — Official Microsoft-Only Primary Edition (`org.hikolauncher.hikoLauncher`)
+- **Core Microsoft-Only Account & Entitlement Enforcement (`AccountRepository.cpp`, `MinecraftLaunchBuilder.h/.cpp`, `MinecraftLauncherService.cpp`, `SettingsPage.cpp`, `MainWindow.cpp`):**
+  - Removed local/offline account creation (`+ Add Local Account` and local skin/Experimental Vanilla Skin UI removed; `AccountRepository::createLocalAccount()` unconditionally disabled).
+  - Enforced genuine Microsoft authentication + verified Minecraft: Java Edition entitlement (`microsoftOwnsJava == true`, valid 32-hex Mojang UUID, valid non-`"0"` access token) at the core `MinecraftLaunchBuilder` and `MinecraftLauncherService` levels across GUI, CLI, and imported databases — zero settings flag, environment variable, hidden menu, or imported SQLite record can bypass ownership verification.
+  - Unconditionally stripped all `-Dminecraft.api.*` overrides from JVM launch arguments and removed local `VanillaSkinSessionService` authlib invocation from the launch path.
+  - Preserved explicit verified offline singleplayer continuity strictly for a previously genuinely authenticated & entitled Microsoft account (`ownsMinecraftJava == true` + `microsoftLastVerifiedAt`).
+- **Configured Registered Microsoft Entra Public Client ID (`MicrosoftAuthService.h/.cpp`):**
+  - Configured primary edition with hikoLauncher's dedicated registered Entra public native Client ID (`2fb0f952-2cd4-42e2-9e0e-6de3fdd70087`) and RFC 8252 loopback redirect path (`/oauth/callback`), with **zero embedded client secret** and full PKCE (`S256`) + constant-time `state` protection. *(Mojang Game Service API review approval remains the external blocker prior to live production sign-in.)*
+- **Non-Destructive `v0.6.0` Data Migration (`AccountRepository.cpp`, `SettingsPage.cpp`):**
+  - Existing `v0.6.0` SQLite local profile rows, Minecraft instances, worlds, mods, presets, dedicated servers, and backups are preserved completely untouched. Legacy local accounts appear read-only (`Legacy local profile (read-only) — Microsoft authentication required to launch`) alongside an amber migration banner in **Settings → Accounts**, and are never silently deleted or converted into Microsoft accounts.
+- **Enhanced Linux Keyring Diagnostics (`SecretStore.cpp`, `docs/TROUBLESHOOTING.md`):**
+  - Improved desktop environment (`$XDG_CURRENT_DESKTOP`) and Flatpak portal diagnostics for GNOME Keyring, KDE KWallet, KeePassXC Secret Service, minimal window managers, and custom sessions (such as KohikoDE). Never stores refresh tokens in plaintext and never auto-installs or reconfigures user daemons.
+
+### Added — Edition Separation, CI/CD, Maintenance & Production Packaging
+- **Separate Private Local-Profile Edition (`hikoLauncher Local`, `org.hikolauncher.Local`, private repo `loji8mode/hikoLauncher-Local`):**
+  - Created an isolated independent local-profile development edition (`hikoLauncher-local`, `hikoServerSupervisor-local`, `~/.local/share/hikoLauncher-Local`, `~/.config/hikoLauncher-Local`, distinct amber/slate icon) with all Microsoft OAuth, Xbox Live, XSTS, Minecraft Services, `SecretStore`, and Entra Client ID code removed; verified side-by-side coexistence with zero collisions.
+- **GitHub Actions CI & Maintainer-Authorized Release Workflows (`.github/workflows/ci.yml`, `.github/workflows/release.yml`, `.github/ISSUE_TEMPLATE/`, `.gitleaks.toml`):**
+  - Added minimal-permission CI workflow running Ubuntu 24.04 GCC Release build + `ctest` (backend + GUI), Clang ASan+UBSan, Gitleaks history scanning, and DEB candidate artifact checksums.
+  - Replaced tag-triggered release workflow with explicit `workflow_dispatch`-only release candidate / draft release workflow keeping offline Ed25519 signing keys outside the repository.
+- **Documentation & Mojang API Review Readiness:**
+  - Added `docs/MOJANG_APPID_REVIEW_DRAFT.md`, `docs/TROUBLESHOOTING.md`, `docs/RELEASE_PROCESS.md`, and `docs/SECURITY_AUDIT_v0.7.0.md`; updated `README.md`, `SECURITY.md`, `PRIVACY.md`, `CONTRIBUTING.md`, `docs/INSTALLATION.md`, `docs/LINUX_COMPATIBILITY.md`, `docs/THIRD_PARTY_NOTICES.md`, and AppStream `metainfo.xml`.
+  - Prepared local official website Downloads page (`downloads.html`, updated `index.html` & `sitemap.xml` in `~/hikoLauncher-website`, held locally prior to publication).
+- **Complete Multi-Distro Production Packages (`archives/packages-m7.0/`):**
+  - Optimized `packaging/rpm/hikolauncher-opensuse.spec` (`%global debug_package %{nil}`, Release build, `strip --strip-unneeded`, `xvfb-run` `%check`), shrinking the openSUSE Leap 15.6 RPM from **54 MB → 2.9 MB**.
+  - Built and cross-distribution verified all production artifacts: Universal `GLIBC_2.34` AppImage (`33 MB`), Portable `.tar.gz`, native Arch `.pkg.tar.zst`, AUR `hikolauncher` & `hikolauncher-bin` recipes, GPG-signed custom `pacman` repository (verified via isolated `fakeroot pacman`), Debian 12 `.deb` (`2.9 MB`), Ubuntu 24.04 LTS `.deb` (`3.3 MB`), Fedora 41 `.rpm` (`2.7 MB`), openSUSE Leap 15.6 `.rpm` (`2.9 MB`), Flatpak bundle + Flathub-ready manifest, verified corresponding source archive, and `SHA256SUMS.txt`.
+- **Expanded Verification (`193/193` Suites + `hiko_gui_test`):**
+  - Added Suites 190–193 covering Microsoft-only core enforcement, legacy `v0.6.0` non-destructive migration, registered Client ID & keyring diagnostics, and edition coexistence isolation — **100% passing** under GCC 16.2.1 Release, GCC 16.2.1 ASan+UBSan, Clang 23.1.7 ASan+UBSan, and all 4 KVM distro VMs (`0` warnings, `0` sanitizer errors, `0` Gitleaks leaks).
+
 ## [0.6.0] — 2026-12-13 — Milestone 6.0: Microsoft Authentication, ZeroTier Skin Synchronization & Universal Linux Support
 
 ### Added — Genuine Microsoft / Minecraft Java Edition Authentication & Credential Security

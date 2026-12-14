@@ -729,10 +729,13 @@ void MainWindow::refreshChrome() {
             avPm = IconFactory::avatarPixmap(a->username, a->avatarColor, a->type == AccountType::Microsoft, 28);
         }
         m_accountBtn->setIcon(QIcon(avPm));
-        m_accountBtn->setText(QString(" %1\n %2").arg(a->username, accountTypeName(a->type)));
+        const QString roleLbl = (a->type == AccountType::Microsoft)
+                                    ? QStringLiteral("Microsoft Account")
+                                    : QStringLiteral("Legacy Local (Sign in)");
+        m_accountBtn->setText(QString(" %1\n %2").arg(a->username, roleLbl));
     } else {
         m_accountBtn->setIcon(QIcon(IconFactory::avatarPixmap("+", "#4B525C", false, 28)));
-        m_accountBtn->setText(" No Account\n Click to add");
+        m_accountBtn->setText(" Sign in\n Microsoft Account");
     }
 
     // 2. Selected Profile + Real Install/Launch Progress in Bottom Launch Panel (§15)

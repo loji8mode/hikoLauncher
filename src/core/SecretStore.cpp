@@ -192,9 +192,24 @@ void LinuxSecretStore::probeBackend(bool allowSystemKeyring) {
     }
 
     m_activeBackend = SecretStoreBackend::SessionOnly;
-    m_statusDescription = QStringLiteral(
-        "No Linux system keyring (Secret Service / KWallet) is available in this desktop session. "
-        "Running in explicit session-only mode — credentials are kept strictly in memory and never written to disk.");
+    const bool inFlatpak = QFileInfo::exists(QStringLiteral("/.flatpak-info"));
+    const QString desktop = qEnvironmentVariable("XDG_CURRENT_DESKTOP").trimmed();
+    if (inFlatpak) {
+        m_statusDescription = QStringLiteral(
+            "Flatpak Secret portal is unavailable in this session. Running in explicit session-only mode "
+            "(credentials stay strictly in memory and are never written to disk). Ensure xdg-desktop-portal "
+            "and a Secret Service keyring (GNOME Keyring, KWallet, or KeePassXC) are active on the host for persistent sign-in.");
+    } else if (!desktop.isEmpty()) {
+        m_statusDescription = QStringLiteral(
+            "No desktop keyring (org.freedesktop.secrets / KDE KWallet) detected in '%1'. "
+            "Running in explicit session-only mode — refresh tokens stay strictly in memory and are never written to disk. "
+            "To stay signed in across restarts, run GNOME Keyring, KDE KWallet, or KeePassXC Secret Service (see docs/TROUBLESHOOTING.md).")
+                                  .arg(desktop);
+    } else {
+        m_statusDescription = QStringLiteral(
+            "No Linux desktop keyring (GNOME Keyring, KDE KWallet, or KeePassXC Secret Service) is active in this session. "
+            "Running in explicit session-only mode — credentials stay strictly in memory and are never written to disk.");
+    }
 }
 
 bool LinuxSecretStore::probeLibSecret(QString* detailOut) const {

@@ -669,20 +669,16 @@ void SettingsPage::rebuildJavaTable() {
 }
 
 void SettingsPage::openAddLocalAccountDialog() {
-    AccountSkinDialog dlg(m_state, nullptr, this);
+    MicrosoftAuthDialog dlg(m_state, QString(), this);
     dlg.exec();
 }
 
 void SettingsPage::openEditLocalAccountDialog(const QString& accountId) {
-    const auto* acc = m_state->accountRepository().findById(accountId);
-    if (!acc) return;
-    if (acc->type != AccountType::Local) {
-        QMessageBox::information(this, "Edit Account", "Only local offline accounts can be edited here.");
-        return;
-    }
-
-    AccountSkinDialog dlg(m_state, acc, this);
-    dlg.exec();
+    Q_UNUSED(accountId);
+    QMessageBox::information(
+        this, "Official Microsoft Account Required",
+        "Local offline account editing is disabled in hikoLauncher. "
+        "Sign in with an official Microsoft account owning Minecraft: Java Edition in Settings → Accounts.");
 }
 
 QWidget* SettingsPage::buildAccountsPage() {
@@ -693,7 +689,7 @@ QWidget* SettingsPage::buildAccountsPage() {
 
     auto* sec = new SettingsSection(
         "Minecraft Accounts",
-        "Manage persistent local offline accounts stored in SQLite. Per-profile account overrides are configured in each Profile Editor.",
+        "Sign in with an official Microsoft account owning Minecraft: Java Edition. Per-profile account selection is configured in each Profile Editor.",
         w);
 
     auto* actionWrap = new QWidget(sec);
@@ -705,9 +701,7 @@ QWidget* SettingsPage::buildAccountsPage() {
     addRow->setSpacing(6);
     auto* addMsBtn = new QPushButton("+ Sign in with Microsoft...", actionWrap);
     addMsBtn->setObjectName("PrimaryBtn");
-    auto* addLocalBtn = new QPushButton("+ Add Local Account", actionWrap);
     addRow->addWidget(addMsBtn);
-    addRow->addWidget(addLocalBtn);
     addRow->addStretch();
     awl->addLayout(addRow);
 
@@ -715,10 +709,10 @@ QWidget* SettingsPage::buildAccountsPage() {
     mgmtRow->setSpacing(6);
     auto* switchBtn = new QPushButton("Set Active", actionWrap);
     auto* defaultBtn = new QPushButton("Set Default", actionWrap);
-    auto* editBtn = new QPushButton("Edit / Skin...", actionWrap);
+    auto* editBtn = new QPushButton("Account Details...", actionWrap);
     auto* reauthBtn = new QPushButton("Reauthenticate", actionWrap);
     auto* officialSkinBtn = new QPushButton("Upload Official Skin...", actionWrap);
-    auto* removeBtn = new QPushButton("Delete", actionWrap);
+    auto* removeBtn = new QPushButton("Remove Account", actionWrap);
     removeBtn->setObjectName("DangerBtn");
     mgmtRow->addWidget(switchBtn);
     mgmtRow->addWidget(defaultBtn);
@@ -735,10 +729,29 @@ QWidget* SettingsPage::buildAccountsPage() {
     keyringInfo->setObjectName("MutedText");
     keyringInfo->setWordWrap(true);
     awl->addWidget(keyringInfo);
+
+    // Non-destructive v0.6.0 legacy local profile migration banner (§6)
+    bool hasLegacyLocal = false;
+    for (const auto& a : m_state->accounts()) {
+        if (a.type == AccountType::Local) { hasLegacyLocal = true; break; }
+    }
+    if (hasLegacyLocal) {
+        auto* migBanner = new QLabel(
+            "Migration Notice: Legacy local offline profile(s) from an earlier version were preserved read-only "
+            "alongside all of your Minecraft instances, worlds, presets, and backups. "
+            "hikoLauncher now requires an official Microsoft account with verified Minecraft: Java Edition ownership to launch. "
+            "Sign in with Microsoft above to launch your existing instances, and optionally remove legacy entries once migrated.",
+            actionWrap);
+        migBanner->setWordWrap(true);
+        migBanner->setStyleSheet(
+            "QLabel { background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.45); "
+            "border-radius: 6px; padding: 8px 10px; font-size: 11px; font-weight: 600; }");
+        awl->addWidget(migBanner);
+    }
     sec->addFullWidget(actionWrap);
 
     m_accountsStack = new QStackedWidget(sec);
-    m_accountsStack->setMinimumHeight(215);
+    m_accountsStack->setMinimumHeight(252);
 
     m_accountsList = new QListWidget(m_accountsStack);
     m_accountsList->setSpacing(3);
@@ -746,53 +759,24 @@ QWidget* SettingsPage::buildAccountsPage() {
 
     auto* emptyAcc = new StatePlaceholderWidget(
         StatePlaceholderWidget::Kind::Empty,
-        "No Local Accounts Configured",
-        "Create a local offline account for singleplayer and offline-compatible servers. "
-        "No fictional accounts are created automatically.",
-        "+ Add Local Account",
+        "No Microsoft Account Signed In",
+        "Sign in with an official Microsoft account that owns Minecraft: Java Edition to play. "
+        "Authentication runs in your system browser via OAuth 2.0 + PKCE and never stores passwords or plaintext tokens.",
+        "+ Sign in with Microsoft...",
         m_accountsStack);
-    connect(emptyAcc, &StatePlaceholderWidget::actionTriggered, this, &SettingsPage::openAddLocalAccountDialog);
+    connect(emptyAcc, &StatePlaceholderWidget::actionTriggered, this, [this]() {
+        MicrosoftAuthDialog dlg(m_state, QString(), this);
+        dlg.exec();
+    });
     m_accountsStack->addWidget(emptyAcc);
 
     sec->addFullWidget(m_accountsStack);
 
-    auto* skinEnableChk = new QCheckBox("Enabled (CustomSkinLoader)", sec);
-    skinEnableChk->setChecked(m_state->settings().enableCustomLocalSkins);
-    connect(skinEnableChk, &QCheckBox::toggled, this, [this](bool v) {
-        m_state->settings().enableCustomLocalSkins = v;
-        m_state->notifySettingsChanged();
-    });
-    sec->addRow("Custom Local Skin Rendering",
-                "Uses open-source CustomSkinLoader (GPL-3.0-only, offline LocalSkin + multiplayer CustomSkinAPI) in supported Fabric, Forge, and NeoForge profiles.",
-                skinEnableChk);
-
-    auto* expVanillaChk = new QCheckBox("Experimental Vanilla Skin Support (Opt-In)", sec);
-    expVanillaChk->setChecked(m_state->settings().experimentalVanillaSkins);
-    connect(expVanillaChk, &QCheckBox::toggled, this, [this](bool v) {
-        m_state->settings().experimentalVanillaSkins = v;
-        m_state->notifySettingsChanged();
-    });
-    sec->addRow("Experimental Vanilla Skin Support",
-                "Experimental (opt-in): Starts a local loopback-only (127.0.0.1) ephemeral RSA-2048 authlib session service when launching Vanilla profiles "
-                "so you see your selected custom skin (Classic/Slim + 3D outer layers) locally in Vanilla singleplayer (verified on MC 1.21.4 & 26.3). "
-                "Zero shared JAR edits, zero mod loaders, and zero external skin uploads.",
-                expVanillaChk);
-
-    auto* expWarnLbl = new QLabel(
-        "Experimental Limitation: Works locally in Vanilla singleplayer without modifying Minecraft JARs. "
-        "Standard offline-mode (online-mode=false) Vanilla servers and unmodified Vanilla peers still render default skins. "
-        "For reliable mutual multiplayer skin visibility across players without external uploads, use Fabric, Forge, or NeoForge with CustomSkinLoader.",
-        sec);
-    expWarnLbl->setWordWrap(true);
-    expWarnLbl->setStyleSheet(
-        "QLabel { background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.45); "
-        "border-radius: 6px; padding: 6px 10px; font-size: 11px; font-weight: 600; }");
-    sec->addFullWidget(expWarnLbl);
-
     auto* notice = new QLabel(
-        "Microsoft accounts use official OAuth 2.0 + PKCE in your system browser and store tokens exclusively in your Linux keyring "
-        "(or explicit session-only memory when no keyring is available) — never in SQLite, logs, or backups. "
-        "Local offline accounts remain strictly separated from Microsoft authentication.",
+        "Official Authentication & Privacy: hikoLauncher authenticates exclusively via Microsoft OAuth 2.0 + PKCE in your system browser "
+        "(registered public Client ID 2fb0f952-2cd4-42e2-9e0e-6de3fdd70087, zero embedded secrets) and verifies Minecraft: Java Edition ownership "
+        "through official Xbox Live, XSTS, and Minecraft Services APIs. Refresh tokens are stored only in your Linux keyring "
+        "(GNOME Keyring, KDE KWallet, or KeePassXC Secret Service) or strictly in-memory in explicit session-only mode — never in SQLite, logs, or backups.",
         sec);
     notice->setObjectName("MutedText");
     notice->setWordWrap(true);
@@ -809,7 +793,6 @@ QWidget* SettingsPage::buildAccountsPage() {
         MicrosoftAuthDialog dlg(m_state, QString(), this);
         dlg.exec();
     });
-    connect(addLocalBtn, &QPushButton::clicked, this, &SettingsPage::openAddLocalAccountDialog);
     connect(switchBtn, &QPushButton::clicked, this, [this, selectedAccId]() {
         const QString id = selectedAccId();
         if (!id.isEmpty()) m_state->setActiveAccount(id);
@@ -834,7 +817,8 @@ QWidget* SettingsPage::buildAccountsPage() {
         const QString id = selectedAccId();
         if (id.isEmpty()) return;
         const auto* acc = m_state->accountRepository().findById(id);
-        if (acc && acc->type == AccountType::Microsoft) {
+        if (!acc) return;
+        if (acc->type == AccountType::Microsoft) {
             QMessageBox::information(
                 this, "Official Microsoft Account",
                 QString("Username: %1\nOfficial UUID: %2\nStatus: %3\nOfficial Skin Model: %4%5\n\n"
@@ -847,7 +831,12 @@ QWidget* SettingsPage::buildAccountsPage() {
                          acc->officialCapeAlias.isEmpty() ? QString() : QString("\nActive Cape: %1").arg(acc->officialCapeAlias)));
             return;
         }
-        openEditLocalAccountDialog(id);
+        QMessageBox::information(
+            this, "Legacy Local Profile (Read-Only)",
+            QString("Legacy local profile '%1' was preserved from an earlier version so your instances and worlds stay intact.\n\n"
+                    "hikoLauncher now requires an official Microsoft account with verified Minecraft: Java Edition ownership to launch. "
+                    "Sign in with Microsoft in Settings → Accounts and optionally remove this legacy record once migrated.")
+                .arg(acc->username));
     });
     connect(reauthBtn, &QPushButton::clicked, this, [this, selectedAccId]() {
         const QString id = selectedAccId();
@@ -979,8 +968,8 @@ void SettingsPage::rebuildAccountsList() {
                 hl->addWidget(new Badge(QStringLiteral("Cape: ") + a.officialCapeAlias, BadgeTone::Neutral, row));
             }
         }
-        hl->addWidget(new Badge(a.type == AccountType::Local ? "Local Offline" : "Microsoft",
-                                a.type == AccountType::Local ? BadgeTone::Neutral : BadgeTone::Info, row));
+        hl->addWidget(new Badge(a.type == AccountType::Local ? "Legacy Local (Migration Required)" : "Microsoft",
+                                a.type == AccountType::Local ? BadgeTone::Warning : BadgeTone::Info, row));
 
         item->setSizeHint(QSize(0, 52));
         m_accountsList->addItem(item);
@@ -2091,7 +2080,7 @@ QWidget* SettingsPage::buildAboutPage() {
     info->setSpacing(6);
     auto* name = new QLabel("hikoLauncher", hero);
     name->setObjectName("HeroTitle");
-    auto* ver = new QLabel("Version 0.6.0 — Microsoft Auth, ZeroTier Cosmetics & Universal Linux", hero);
+    auto* ver = new QLabel("Version 0.7.0 — Official Microsoft Edition (Universal Linux)", hero);
     ver->setObjectName("SecondaryText");
     auto* desc = new QLabel(
         "Lightweight, native, Linux-first Minecraft launcher built with C++20 and Qt 6 Widgets.\n"

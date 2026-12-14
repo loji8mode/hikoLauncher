@@ -17,11 +17,6 @@ static QString nonNullStr(const QString& s) {
     return s.isNull() ? QStringLiteral("") : s;
 }
 
-static QString pickDefaultAvatarColor(int index) {
-    static const QStringList palette = {"#72D6A0", "#E99ABB", "#7FB4E8", "#E6B86A", "#B39DDB", "#80CBC4"};
-    return palette[index % palette.size()];
-}
-
 AccountRepository::AccountRepository(Database* db, const DataPaths* paths, QObject* parent)
     : QObject(parent), m_db(db), m_paths(paths) {}
 
@@ -45,7 +40,7 @@ bool AccountRepository::validateUsername(const QString& username, QString* error
 
 static QString formatAccountStatusText(const Account& a) {
     if (a.type == AccountType::Local) {
-        return QStringLiteral("Local offline account (for offline & offline-compatible servers)");
+        return QStringLiteral("Legacy local profile (read-only) — Microsoft authentication required to launch");
     }
     switch (a.authState) {
         case MicrosoftAccountAuthState::Authenticated:
@@ -173,20 +168,36 @@ void AccountRepository::reconcileActiveAndDefault() {
         return;
     }
 
-    // Ensure at least one default account exists when accounts are present
+    auto firstMicrosoftAccount = [&]() -> Account* {
+        for (auto& a : m_accounts) {
+            if (a.type == AccountType::Microsoft) return &a;
+        }
+        return nullptr;
+    };
+
+    // Prefer an authenticated Microsoft account as default/active when both Microsoft and legacy local rows exist (§6)
+    Account* firstMs = firstMicrosoftAccount();
     if (!defaultAccount()) {
-        m_accounts.first().isDefault = true;
+        Account* chosen = firstMs ? firstMs : &m_accounts.first();
+        chosen->isDefault = true;
         if (m_db && m_db->isOpen()) {
             QSqlQuery q(m_db->connection());
             q.prepare("UPDATE accounts SET is_default = 1 WHERE id = ?");
-            q.addBindValue(m_accounts.first().id);
+            q.addBindValue(chosen->id);
             q.exec();
         }
     }
 
-    if (!findById(m_activeAccountId)) {
+    const Account* curActive = findById(m_activeAccountId);
+    if (!curActive || (curActive->type == AccountType::Local && firstMs != nullptr)) {
         const auto* def = defaultAccount();
-        m_activeAccountId = def ? def->id : m_accounts.first().id;
+        if (def && def->type == AccountType::Microsoft) {
+            m_activeAccountId = def->id;
+        } else if (firstMs) {
+            m_activeAccountId = firstMs->id;
+        } else {
+            m_activeAccountId = def ? def->id : m_accounts.first().id;
+        }
         if (m_db && m_db->isOpen()) {
             m_db->setRelationValue("active_account_id", m_activeAccountId);
         }
@@ -197,72 +208,17 @@ QString AccountRepository::createLocalAccount(const QString& username,
                                               const QString& avatarColor,
                                               const QString& avatarPath,
                                               QString* errorOut) {
-    if (!m_db || !m_db->isOpen()) {
-        if (errorOut) *errorOut = "Database is not available.";
-        return {};
+    Q_UNUSED(username);
+    Q_UNUSED(avatarColor);
+    Q_UNUSED(avatarPath);
+    if (errorOut) {
+        *errorOut = QStringLiteral(
+            "Local offline account creation is not supported in hikoLauncher. "
+            "Sign in with an official Microsoft account owning Minecraft: Java Edition in Settings → Accounts.");
     }
-
-    const QString trimmed = username.trimmed();
-    if (!validateUsername(trimmed, errorOut)) return {};
-
-    Account a;
-    a.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-    a.username = trimmed;
-    a.type = AccountType::Local;
-    a.isDefault = m_accounts.isEmpty();
-    a.avatarColor = avatarColor.trimmed().isEmpty() ? pickDefaultAvatarColor(m_accounts.size()) : avatarColor.trimmed();
-    a.avatarPath = avatarPath;
-    a.createdAt = nowUtcIso();
-    a.updatedAt = a.createdAt;
-    a.statusText = "Local offline account (for offline & offline-compatible servers)";
-
-    const QString storedAvatar = m_paths ? m_paths->toRelativePath(a.avatarPath) : a.avatarPath;
-
-    if (!m_db->beginTransaction()) {
-        if (errorOut) *errorOut = "Failed to begin database transaction.";
-        return {};
-    }
-
-    QSqlQuery q(m_db->connection());
-    q.prepare("INSERT INTO accounts(id, username, account_type, is_default, avatar_color, avatar_path, created_at, updated_at, last_used_at) "
-              "VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)");
-    q.addBindValue(nonNullStr(a.id));
-    q.addBindValue(nonNullStr(a.username));
-    q.addBindValue(static_cast<int>(a.type));
-    q.addBindValue(a.isDefault ? 1 : 0);
-    q.addBindValue(nonNullStr(a.avatarColor));
-    q.addBindValue(nonNullStr(storedAvatar));
-    q.addBindValue(nonNullStr(a.createdAt));
-    q.addBindValue(nonNullStr(a.updatedAt));
-
-    if (!q.exec()) {
-        const QString err = "Failed to create local account: " + q.lastError().text();
-        m_db->rollbackTransaction();
-        if (errorOut) *errorOut = err;
-        return {};
-    }
-
-    const bool makeActive = m_activeAccountId.isEmpty() || m_accounts.isEmpty();
-    if (makeActive) {
-        m_db->setRelationValue("active_account_id", a.id);
-    }
-
-    if (!m_db->commitTransaction()) {
-        m_db->rollbackTransaction();
-        if (errorOut) *errorOut = "Failed to commit local account creation.";
-        return {};
-    }
-
-    m_accounts.push_back(a);
-    if (makeActive) {
-        m_activeAccountId = a.id;
-        emit activeAccountChanged(m_activeAccountId);
-    }
-
-    emit logMessage(LogSeverity::Info, "Accounts",
-                    QString("Created local offline account '%1' [id=%2].").arg(a.username, a.id.left(8)));
-    emit accountsChanged();
-    return a.id;
+    emit logMessage(LogSeverity::Warning, QStringLiteral("Accounts"),
+                    QStringLiteral("Rejected local offline account creation request (Microsoft-only edition)."));
+    return {};
 }
 
 bool AccountRepository::updateLocalAccount(const QString& id,

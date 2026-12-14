@@ -1,0 +1,95 @@
+name: Release Candidate — Maintainer Authorized Only
+
+# Never publishes automatically on commits or tags.
+# Requires explicit manual workflow_dispatch invocation by a maintainer.
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to package (e.g. v0.7.0)"
+        required: true
+        type: string
+      create_draft_release:
+        description: "Create a DRAFT GitHub Release (requires manual maintainer publish)"
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  validate-and-package:
+    name: Build & Package Release Candidate
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout tagged ref
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag }}
+
+      - name: Install build & packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config \
+            qt6-base-dev qt6-base-dev-tools qt6-svg-dev qt6-wayland \
+            libqt6svg6 libqt6sql6-sqlite libsqlite3-dev libssl-dev \
+            libminizip-dev libsecret-1-dev libxml2-dev libxcb-cursor0 \
+            openjdk-21-jdk-headless xvfb xauth dpkg-dev librsvg2-bin \
+            desktop-file-utils curl ca-certificates
+
+      - name: Build Release & run regression suite
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j"$(nproc)"
+          HIKO_OFFLINE_ONLY=1 xvfb-run -a ctest --test-dir build --output-on-failure
+
+      - name: Assemble portable tarball, DEB & source archive with SHA256SUMS
+        run: |
+          VER="${{ inputs.release_tag }}"
+          VER="${VER#v}"
+          mkdir -p release-artifacts
+          git archive --format=tar.gz --prefix="hikoLauncher-${VER}/" HEAD \
+            -o "release-artifacts/hikoLauncher-${VER}-src.tar.gz"
+          ./packaging/deb/build-deb.sh --build-dir build --version "${VER}" --distro ubuntu2404 \
+            --out "release-artifacts/hikolauncher_${VER}-1_ubuntu2404_amd64.deb"
+          STAGE="$(mktemp -d)"
+          DESTDIR="${STAGE}/hikoLauncher-${VER}-linux-x86_64" cmake --install build --prefix /usr
+          install -Dm644 LICENSE "${STAGE}/hikoLauncher-${VER}-linux-x86_64/usr/share/licenses/hikolauncher/LICENSE"
+          strip --strip-unneeded \
+            "${STAGE}/hikoLauncher-${VER}-linux-x86_64/usr/bin/hikoLauncher" \
+            "${STAGE}/hikoLauncher-${VER}-linux-x86_64/usr/bin/hikoServerSupervisor" || true
+          tar -C "${STAGE}" -czf "release-artifacts/hikoLauncher-${VER}-linux-x86_64.tar.gz" "hikoLauncher-${VER}-linux-x86_64"
+          rm -rf "${STAGE}"
+          (cd release-artifacts && sha256sum * > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+
+      - name: Upload release candidate artifacts (for offline Ed25519 maintainer signing)
+        uses: actions/upload-artifact@v4
+        with:
+          name: hikolauncher-rc-${{ inputs.release_tag }}
+          path: release-artifacts/
+          retention-days: 14
+
+  draft-release:
+    name: Create Draft Release (Maintainer Opt-In Only)
+    needs: validate-and-package
+    if: ${{ inputs.create_draft_release == true }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download release candidate artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: hikolauncher-rc-${{ inputs.release_tag }}
+          path: release-artifacts
+
+      - name: Create DRAFT GitHub Release (unpublished until maintainer review & offline Ed25519 signature)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ inputs.release_tag }}" release-artifacts/* \
+            --draft \
+            --title "hikoLauncher ${{ inputs.release_tag }}" \
+            --notes "Draft release candidate generated via maintainer-authorized workflow. Attach Debian 12 GLIBC_2.34 AppImage, Fedora/openSUSE RPMs, Arch package, Flatpak bundle, and offline-signed Ed25519 update manifest before publishing."
